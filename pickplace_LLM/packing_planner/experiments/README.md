@@ -31,8 +31,10 @@ rokey-b3-project1 의 `cobot-native` conda 환경(RoboStack ROS 2 Jazzy: rviz2 �
 packing_planner/experiments/rviz/run_mac.sh --basket s_conflict_04 --strategy 무게순 --bag 320 260
 packing_planner/experiments/rviz/run_mac.sh --seq "cola,cola,snack_bag,egg_pack"
 ```
-배치 계산(numpy · scipy · cv2 가 있는 `python3`, 다르면 `SIM_PYTHON=...`) → RViz 창 → 마커 발행 순서로 돌고, Ctrl+C 로 RViz 까지 닫힙니다.
-로봇 모델은 안 뜹니다 (봉투 · 상품 마커만, Fixed Frame `world`). 로봇 모델까지 보려면 project1 처럼 Docker 컨테이너에서 URDF 를 만들거나 로봇 PC 에서.
+로봇 모델(m0609 + RG2, 대기 자세)과 봉투 · 상품 마커가 같이 뜹니다. `--arm-pose basket` = 봉투 촬영 자세, `--no-robot` = 마커만.
+순서: ① 로봇 URDF (처음 한 번, `make_robot_urdf.py` — rokey-b3-project1 의 xacro · 메시를 Docker 없이 풂, `pip install xacro` 필요, 소스 위치는 `--src` / `COBOT_RG2_SRC`)
+② 배치 계산 (numpy · scipy · cv2 가 있는 `python3`, 다르면 `SIM_PYTHON=...`) ③ robot_state_publisher + RViz ④ 마커 · 관절 발행. Ctrl+C 로 전부 닫힘.
+로봇 모델은 project1 의 `my_m0609_rg2.urdf.xacro` (카메라 브래킷 없는 버전). URDF 를 다시 만들려면 `rviz/.cache/rsp.yaml` 을 지우고 실행.
 
 ### RViz 로 보기 — 로봇 PC (ROS 2)
 ```bash

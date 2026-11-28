@@ -96,10 +96,29 @@ def item_markers(R, sim, sc, upto=None, labels=True):
     return out
 
 
-def rviz_config(data, fixed_frame="world"):
-    """RViz 설정 (Grid · TF · MarkerArray, 봉투를 비스듬히 내려다보는 시점) — YAML 텍스트"""
+def rviz_config(data, fixed_frame="world", robot=False):
+    """RViz 설정 (Grid · TF · MarkerArray [+ RobotModel], 봉투를 비스듬히 내려다보는 시점) — YAML 텍스트"""
     bag = next(m for m in data["static"] if m["ns"] == "bag" and m["type"] == "cube")
     x, y, z = bag["pos"]
+    if robot:                          # 로봇과 봉투가 함께 보이게: 둘 사이를 보고 조금 멀리서
+        x, y, z, dist, model = x / 2, y / 2, 0.25, 1.7, """
+    - Class: rviz_default_plugins/RobotModel
+      Name: RobotModel
+      Enabled: true
+      Value: true
+      Alpha: 1
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Depth: 5
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+      Visual Enabled: true
+      Collision Enabled: false"""
+    else:
+        dist, model = 0.75, ""
+        z += 0.06
     return f"""Panels:
   - Class: rviz_common/Displays
     Name: Displays
@@ -119,10 +138,10 @@ Visualization Manager:
       Reference Frame: <Fixed Frame>
     - Class: rviz_default_plugins/TF
       Name: TF
-      Enabled: true
-      Value: true
+      Enabled: {"false" if robot else "true"}
+      Value: {"false" if robot else "true"}
       Marker Scale: 0.3
-      Show Names: true
+      Show Names: true{model}
     - Class: rviz_default_plugins/MarkerArray
       Name: Packing sim
       Enabled: true
@@ -146,11 +165,11 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 0.75
+      Distance: {dist}
       Focal Point:
         X: {x:.4f}
         Y: {y:.4f}
-        Z: {z + 0.06:.4f}
+        Z: {z:.4f}
       Name: Current View
       Near Clip Distance: 0.01
       Pitch: 0.75
@@ -234,11 +253,25 @@ def compute(args):
         if sc["problems"]:
             lines.append("   배치 문제: " + "; ".join(f"{S.PROBLEMS[k]} {a}" + (f" 위 {c}" if c else "") for k, a, c in sc["problems"]))
         return {"title": title, "sequence": seq, "summary": lines, "frame": args.frame,
+                "arm_poses": {"ready": list(R.config.JREADY), "basket": list(R.config.BASKET_VIEW_POSE)},
                 "static": bag_markers(R),
                 "frames": [item_markers(R, sim, sc, upto=k, labels=not args.no_labels) for k in range(0, len(sim["steps"]) + 1)]}
 
 
-def play(data, interval, hold, once, world_tf=False):
+def joint_values(joints, arm_deg, finger=0.0):
+    """URDF 의 움직이는 관절 → {이름: rad}. 팔 joint_1~6 = arm_deg, 그리퍼 = finger, mimic 관절은 따라감"""
+    vals = {f"joint_{i + 1}": math.radians(v) for i, v in enumerate(arm_deg)}
+    for j in joints:
+        if j["mimic"] is None and j["name"] not in vals:
+            vals[j["name"]] = finger
+    for j in joints:
+        if j["mimic"] is not None:
+            m = j["mimic"]
+            vals[j["name"]] = m["multiplier"] * vals.get(m["joint"], 0.0) + m["offset"]
+    return {j["name"]: vals.get(j["name"], 0.0) for j in joints}
+
+
+def play(data, interval, hold, once, world_tf=False, robot_joints=None, arm_pose="ready"):
     """발행만 (rclpy · visualization_msgs 만 필요 — 로봇 코드 없이 cobot-native 환경에서도 돎)"""
     try:
         import rclpy
@@ -263,6 +296,21 @@ def play(data, interval, hold, once, world_tf=False):
         t.transform.rotation.w = 1.0
         tf_pub.publish(TFMessage(transforms=[t]))
     state = {"k": 0, "wait": 0.0}
+    js_pub = None
+    if robot_joints:                 # 로봇 모델(robot_state_publisher)에 줄 관절 값 — 팔은 고정 자세
+        from sensor_msgs.msg import JointState
+        with open(robot_joints, encoding="utf-8") as f:
+            joints = json.load(f)["joints"]
+        values = joint_values(joints, data["arm_poses"][arm_pose])
+        js_pub = node.create_publisher(JointState, "/joint_states", 10)
+
+        def publish_joints():
+            msg = JointState()
+            msg.header.stamp = node.get_clock().now().to_msg()
+            msg.name, msg.position = list(values), [float(v) for v in values.values()]
+            js_pub.publish(msg)
+        node.create_timer(0.1, publish_joints)
+        publish_joints()
 
     def publish():
         arr = MarkerArray()
@@ -312,13 +360,16 @@ def main(argv=None):
     ap.add_argument("--play", metavar="JSON", help="--export 한 파일을 발행만 (로봇 코드 없이, rclpy 만)")
     ap.add_argument("--world-tf", action="store_true", help="world → base_link 고정 변환도 발행 (로봇 모델 없이 띄울 때)")
     ap.add_argument("--rviz-config", metavar="RVIZ", help="--export 와 함께: 봉투를 보는 RViz 설정 파일도 만듦")
+    ap.add_argument("--robot", action="store_true", help="--rviz-config 에 로봇 모델 표시 추가 (/robot_description)")
+    ap.add_argument("--robot-joints", metavar="JSON", help="--play 와 함께: 이 관절들의 /joint_states 발행 (make_robot_urdf.py 결과)")
+    ap.add_argument("--arm-pose", choices=["ready", "basket"], default="ready", help="로봇 팔 자세: 대기 자세(JREADY) / 봉투 촬영 자세")
     args = ap.parse_args(argv)
 
     if args.play:
         with open(args.play, encoding="utf-8") as f:
             data = json.load(f)
         print("\n".join(data["summary"]), flush=True)
-        return play(data, args.interval, args.hold, args.once, args.world_tf)
+        return play(data, args.interval, args.hold, args.once, args.world_tf, args.robot_joints, args.arm_pose)
     data = compute(args)
     print("\n".join(data["summary"]), flush=True)
     if args.export:
@@ -327,10 +378,10 @@ def main(argv=None):
         print(f"[sim_rviz] → {args.export}")
         if args.rviz_config:
             with open(args.rviz_config, "w", encoding="utf-8") as f:
-                f.write(rviz_config(data))
+                f.write(rviz_config(data, robot=args.robot))
             print(f"[sim_rviz] → {args.rviz_config}")
         return data
-    return play(data, args.interval, args.hold, args.once, args.world_tf)
+    return play(data, args.interval, args.hold, args.once, args.world_tf, args.robot_joints, args.arm_pose)
 
 
 if __name__ == "__main__":
