@@ -92,3 +92,26 @@ def test_light_item_on_fragile_rule(env):
     # 250×150 봉투: 계란이 바닥을 차지 → 과자는 계란 위에만 가능
     assert results[0.0][0] == ["snack_bag"]
     assert results[150.0] == ([], 1)
+
+
+def test_rviz_markers(env):
+    """sim_rviz 의 마커 계산 (ROS 없이) — 봉투 테두리, 넣는 순서대로 늘어나는 상자, 못 넣은 상품 글자"""
+    from packing_planner.experiments import sim_rviz as V
+    R, info = env
+    sim = S.simulate(R, ["egg_pack", "snack_bag", "water_500ml"], info)
+    sc = S.score(R, sim, info)
+    bag = V.bag_markers(R)
+    lines = [m for m in bag if m["type"] == "lines"]
+    assert len(lines[0]["points"]) == 8 + 8 + 8 and len(lines[1]["points"]) == 8   # 바닥 · 최대 높이 테두리 + 세로 4개 / 평소 높이
+    cx, cy, fz = (v / 1000 for v in R.config.BASKET_CENTER[:3])
+    assert all(abs(p[2] - fz) < 1e-9 or p[2] > fz for p in lines[0]["points"])
+    frames = [V.item_markers(R, sim, sc, upto=k) for k in range(4)]
+    cubes = [[m for m in f if m["type"] == "cube"] for f in frames]
+    assert [len(c) for c in cubes] == [0, 1, 2, 2]                    # 생수(210mm)는 못 넣음
+    egg, snack = cubes[2]
+    assert snack["pos"][2] > egg["pos"][2]                              # 과자가 계란 위 (FRAGILE_TOP_MAX_G)
+    assert abs(egg["pos"][2] - (fz + 0.065 / 2)) < 0.002                # 계란 높이 65mm, 바닥 위
+    assert snack["color"] == V.COLORS["stacked"] and egg["color"] == V.COLORS["floor"]
+    skipped = [m for m in frames[3] if m["ns"] == "skipped"]
+    assert skipped and "water_500ml" in skipped[0]["text"]
+    assert all(m["scale"][0] < 0.3 for m in cubes[2])                   # 단위 m (mm 를 그대로 넣지 않았는지)

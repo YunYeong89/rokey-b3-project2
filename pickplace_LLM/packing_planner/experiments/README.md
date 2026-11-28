@@ -25,6 +25,20 @@
 `python3 -m packing_planner.experiments.simulate <실험 폴더> [<실험 폴더> ...] [--bag 320 260]` → `sim.html` (위에서 본 배치 그림), `sim.csv`.
 실제 로봇 코드(prepare_basket · place_in_basket · basket.py)로 가상 봉투에 넣어 보고, 못 넣은 상품 · packing 속성 기준 배치 문제를 셉니다 (API 호출 없음).
 
+### RViz 로 보기 (로봇 PC, ROS 2)
+```bash
+source ~/cobot2_ws/install/setup.bash
+ros2 launch m0609_rg2_bringup bringup.launch.py mode:=virtual          # (선택) 로봇 모델도 같이
+cd ~/corecode/pickplace_LLM
+python3 -m packing_planner.experiments.sim_rviz --seq "cola,cola,snack_bag,egg_pack"
+python3 -m packing_planner.experiments.sim_rviz --basket s_conflict_04 --strategy 무게순
+python3 -m packing_planner.experiments.sim_rviz --basket s_conflict_04 --strategy C --run <실험 결과 폴더>
+```
+RViz: Fixed Frame `base_link` (다르면 `--frame`) → Add → By topic → `/packing_sim/markers`.
+상품이 넣는 순서대로 하나씩 나타남 (`--interval` 초). 청록 = 바닥, 진한 청록 = 다른 상품 위, 빨강 = 배치 문제, 봉투 옆 빨간 글자 = 못 넣은 상품.
+봉투 선: 회색 = 바닥 · 최대 높이, 주황 = 평소 채우는 높이. 팔은 움직이지 않음 (배치만). `--bag 320 260`, `--fragile-top-max 0` 으로 조건 바꾸기.
+실험 결과 폴더는 git 에 없으므로 LLM 순서(A · B · C)를 보려면 결과 폴더를 로봇 PC 로 복사해서 `--run` 으로.
+
 ## 기본 격자
 - 원래 입력 순서: 바구니 × 조건 3 × temperature (0, 0.7) × 반복 5
 - 섞은 입력 순서: 바구니 × 조건 3 × 섞기 3가지 × 1회 (temperature 0) — 원래 순서의 첫 반복과 비교
