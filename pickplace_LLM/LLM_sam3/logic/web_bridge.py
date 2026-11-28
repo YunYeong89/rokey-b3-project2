@@ -44,6 +44,9 @@ class WebBridge:
             raise SystemExit(f"웹 서버 응답 오류 ({code}): {data}")
         self.products = sorted(p["id"] for p in data.get("products", []) if p.get("robot"))
         print(f"[web] {self.url} 연결 (로봇 상품 {len(self.products)}종, 모드 {data.get('mode')})")
+        reply = self.new_bag()                # 음성 주문은 새 봉투에서 시작 (StoreRobot 의 봉투 기록도 빈 상태라 맞춤)
+        if not reply.get("ok"):
+            print(f"[web] ⚠️ 새 봉투 준비 실패: {reply.get('error')}")
         return self
 
     def add(self, items):

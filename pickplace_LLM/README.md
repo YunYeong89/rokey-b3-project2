@@ -358,3 +358,37 @@ cd pickplace_sam3 && python3 main.py --gripper ros --priority llm  # 키보드 �
 `packing` 이 없는 상품(`new_item` 등)은 보수적 기본값 (`rigid` false, `top_only` true, `stack_on_top` "no") 으로 보냅니다.
 담는 규칙을 바꾸려면 `packing_planner/prompts/system_ko.txt` 만 고치면 됩니다.
 
+
+---
+
+## 12. 웹 · 음성 주문 → 로봇 서버 (`pickplace_sam3/robot_server.py`)
+
+웹(pickup_web) 주문과 음성 주문이 **같은 로봇 서버 하나**로 들어갑니다. 로봇 서버가 팔 · 카메라를 혼자 가지고 일을 하나씩 처리하며,
+기본으로 **LLM 이 정한 순서**(`--priority llm`)로 담습니다. 음성 주문도 웹을 거쳐서(`--web`) 웹 주문으로 기록됩니다.
+```
+웹 손님 화면 ── /api/order ──┐
+음성 "자비스, 콜라 둘" ─ /api/voice ─┤ pickup_web ── /order · /bag_command ──▶ robot_server ── LLM 순서 → 매대 → 봉투
+                                     └◀── /order_status (진행 · LLM 순서와 이유 · 완료) · /bag_status ──┘
+```
+| 실행 | 명령 |
+|---|---|
+| 로봇 서버 (실제 로봇) | `cd pickplace_sam3 && python3 robot_server.py --gripper ros` (`--priority weight` 등) |
+| 웹 | `cd pickup_web && python3 web_server.py` (`--mock` 없이 → ROS 로 로봇 서버와 연결) |
+| 음성 | `cd LLM_sam3 && python3 main.py --web http://localhost:8000` (`--text` 키보드, 시작할 때 새 봉투) |
+
+- 웹 주문은 주문마다 새 봉투, 음성 주문은 "새 봉투"라고 할 때까지 같은 봉투에 이어 담습니다.
+- 음성 주문은 재고가 부족하면 있는 만큼만 담고, '빼줘'로 꺼낸 상품은 웹이 창고 재고로 되돌리고 직원 알림을 남깁니다.
+- 예전처럼 음성 앱이 팔을 직접 움직이는 방식(`--web` 없이)도 그대로 됩니다. 단 **로봇 서버와 동시에 쓰면 안 됩니다** (팔이 하나).
+
+### 로봇 없이 맥북에서 전체 시험 (`sim/run_mac.sh`)
+```bash
+pickplace_LLM/sim/run_mac.sh --speed 3 --bag 320 260      # 웹 http://localhost:8000 + RViz (로봇 팔 · 매대 · 봉투)
+pickplace_LLM/sim/voice_mac.sh                            # 다른 터미널: 음성 주문을 키보드로 ("콜라 두 개 넣어줘", "콜라 하나 빼줘")
+```
+- rokey-b3-project1 의 `cobot-native` conda 환경(RoboStack ROS 2 Jazzy: rviz2 · rclpy · robot_state_publisher)을 씁니다.
+  처음 한 번 `.sim_venv` 를 만들어 scipy · opencv · openai · fastapi 등을 설치합니다 (`cobot-native` 는 그대로).
+- **가상 팔** (`robot/sim_arm.py`): 실제 로봇 코드의 집기 · 놓기 동작(DoosanArm.pick · place)을 그대로 쓰고, 관절 이동 · 직선 이동 ·
+  역기구학(m0609)만 계산합니다. 실제 속도 × `--speed`. 직선 이동이 특이점 · 작업 범위에 걸리면 실제처럼 실패합니다.
+- **가상 매대 · 봉투** (`logic/sim_world.py`): 로봇 앞 위 칸(20cm) · 아래 칸(탁자)에 products.json 재고만큼 진열(위치는 가정값),
+  봉투 자리 고르기 · 쌓기 · 눕혀 넣기는 실제 로봇 코드 그대로. 카메라 인식 · 집기 실패 · 상품 밀림은 흉내 내지 않습니다.
+- 웹 데이터는 `.sim_runtime` 에 따로 (실제 주문 · 재고와 섞이지 않게, 로그인 계정만 복사). `--bag` 은 가상에서만.
