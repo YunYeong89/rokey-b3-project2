@@ -27,6 +27,11 @@ pickplace_LLM/
 │       ├── store_robot.py        판단 (판매 품목? 개수? 봉투에 있나?) → 넣기/꺼내기 요청
 │       ├── pickplace_bridge.py   pickplace_sam3 를 따로 띄운 작업 프로세스에서 돌리고 명령을 주고받음
 │       └── order_pickup.py       QR 주문 확인 흐름
+├── packing_planner/              담는 순서를 LLM 이 정함 (--priority llm, 11절) — 로봇 없이도 돎
+│   ├── planner.py                주문 + 상품 속성 → OpenAI → 순서 · 이유 (실패하면 무게 순서)
+│   ├── __main__.py               ▶ 실행: python3 -m packing_planner "cola=2,egg_pack=1"
+│   ├── prompts/system_ko.txt     지시문 (코드 수정 없이 고칠 수 있음)
+│   └── tests/                    pytest (OpenAI 는 가짜)
 └── pickplace_sam3/               카메라 인식 + 로봇 동작
     ├── main.py                   ▶ 실행: 키보드 주문 (음성 없이)
     ├── teach.py                  ▶ 실행: 위치 티칭 (2절)
@@ -48,7 +53,7 @@ pickplace_LLM/
     ├── robot/                    두산 m0609 movej/movel + RG2 (ros / modbus)
     └── data/
         ├── T_gripper2camera.npy  핸드아이 캘리브레이션 결과 (mm)
-        ├── products.json         상품 목록 (웹 pickup_web 과 같은 것)
+        ├── products.json         상품 목록 (웹 pickup_web 것의 복사본 + 로봇용 packing 속성, 11절)
         └── gallery/<상품 id>/    (3절에서 만듦) DINOv3 참조 사진
 ```
 
@@ -161,6 +166,7 @@ python3 main.py --gripper ros --detector gdino   # 인식기 바꾸기
 | `--rule` | OpenAI 없이 규칙으로만 해석 (키가 없으면 `--text` 일 때 자동) |
 | `--detector sam3_dinov3 / gdino / external` | 물체 인식기 (기본 `sam3_dinov3`) |
 | `--yes` | 티칭 안 한 위치가 있어도 예시 좌표로 진행 |
+| `--priority near_heavy / weight / llm` | 담는 순서 (기본 `near_heavy`). `llm` = LLM 이 주문 전체를 보고 정함 (11절). `pickplace_sam3/main.py` 에도 있음 |
 
 말할 수 있는 것: 품목 = 콜라(펩시 포함), 사이다, 쫄병, 빼빼로, 스팸, 참치캔, 라면 / 행동 = 추가(넣어·담아·줘 …), 빼기(빼줘·취소 …) / 개수 = 하나·두 개·3개 …, "다·전부"(빼기만).
 
@@ -194,6 +200,7 @@ python3 main.py --gripper ros [--detector gdino]
 1. **매대 찍기** (`upper` 촬영 자세) → 인식기가 물건마다 상품·점수·마스크를 줌 → 깊이로 로봇 좌표·폭을 잼.
    폭이 그 상품과 안 맞으면 폭이 맞는 다른 주문 상품으로 바로잡음. 앞 물건에 가려진 상품은 앞 물건을 옆으로 치우고 다시 찍어 집음.
 2. **순서**: 로봇에서 가까운 것부터, 거리 차이 50mm(`NEAR_TOL`) 안이면 무거운 것부터. 매대는 한 번 찍은 순서표대로 집고, 방금 집은 자리 근처면 다시 찍음.
+   (`--priority llm` 이면 LLM 이 정한 순서가 먼저, 같은 상품끼리만 가까운 것부터 — 11절)
 3. **봉투 자리 먼저**: 봉투를 찍어 높이 지도 → 바닥 빈자리 → 다른 물건 위(쌓기) → 그래도 없으면 안의 물건을 옮겨 자리 만들기 → 안 되면 그 상품은 건너뜀.
 4. **집기**: 캔·컵라면(`FRONT_GRASP`)은 **정면에서 정중앙을 수평으로**, 손가락은 '상품 폭 + 양쪽 8mm' 만 벌림. 옆 물건에 손가락이 닿으면 그 물건을 잠깐 옆으로 옮겼다가 나중에 제자리로.
    쥔 뒤 상품 뒷면이 선반 끝에서 100mm(`SHELF_CLEARANCE`) 떨어질 때까지 수평으로 뺌.
@@ -257,7 +264,7 @@ SAM3 + DINOv3 인식기의 분류 방식만 바꾸고 싶으면 `vision/sam3_din
 | 인식 기준 | `SAM3_PROMPTS`, `SAM3_THRESHOLD`, `SAM3_MAX_AREA`, `DINOV3_MIN_SIM`, `DINOV3_TEMPERATURE` |
 | Grounding DINO 가 찾을 영어 이름 | `DINO_PROMPTS` (상품 id 목록도 여기 — 새 상품은 `NEW_PRODUCTS` + `PRODUCT_SPECS` 에도) |
 | 상품 무게·크기 (순서·자리 계산) | `PRODUCT_SPECS` (⚠️ 예시값) |
-| 집는 순서 | `PICK_PRIORITY` (`near_heavy` / `weight`), `NEAR_TOL` |
+| 집는 순서 | `PICK_PRIORITY` (`near_heavy` / `weight` / `llm`), `NEAR_TOL` / llm 모드 모델 · 대기 시간 `PLANNER_MODEL`, `PLANNER_TIMEOUT` |
 | 정면 집기 / 눕혀 넣기 상품 | `FRONT_GRASP` / `LAY_DOWN` |
 | 선반에서 띄우는 거리 | `SHELF_CLEARANCE` (100mm) |
 | 옆 물건 치우기 / 가려진 상품 꺼내기 | `CLEAR_NEIGHBORS` / `UNCOVER_HIDDEN` |
@@ -304,3 +311,50 @@ SAM3 + DINOv3 인식기의 분류 방식만 바꾸고 싶으면 `vision/sam3_din
 - git 에 안 올라가는 것 (`.gitignore`): `LLM_sam3/.env`(키), `sounds/cache/`, `data/last_*`, `data/realsense_check.jpg`, `data/gallery/embeddings.npz`, `__pycache__`.
   `positions.json`(티칭 결과)과 `data/gallery/` 사진은 같은 로봇·매대를 쓰면 올려서 같이 쓰면 됩니다.
 - 비닐봉투는 입구를 벌려 세워 두세요 (오므라들면 카메라에 바닥이 안 보임).
+
+---
+
+## 11. 담는 순서를 LLM 이 정하기 (`--priority llm`)
+
+주문 전체를 보고 "무거운 캔으로 바닥 → 세워야 하는 상품 → 위에 못 올리는 상품 → 과자 · 컵라면 · 계란은 맨 위" 같은 **담는 순서와 이유**를
+OpenAI(gpt-4o)에 물어보고, 그 순서대로 담습니다. **놓을 자리는 지금처럼 `basket.py` 가** 봉투를 찍어 정합니다 (이번 버전은 순서만).
+
+```bash
+cd ~/corecode/pickplace_LLM
+python3 -m packing_planner --dry "cola=2,egg_pack=1,snack_bag=1"   # API 없이 LLM 에 줄 입력 JSON 만
+python3 -m packing_planner "cola=2,egg_pack=1,snack_bag=1"         # 로봇 없이 순서 · 이유 표 (키 필요)
+python3 -m pytest packing_planner/tests -q                         # 시험 (OpenAI 는 가짜)
+
+cd LLM_sam3 && python3 main.py --gripper ros --priority llm        # 음성 주문 + LLM 순서
+cd pickplace_sam3 && python3 main.py --gripper ros --priority llm  # 키보드 주문 + LLM 순서
+```
+- 키: `LLM_sam3/.env` 의 `OPENAI_API_KEY` (음성 명령 해석과 같은 파일). 없으면 환경변수 `OPENAI_API_KEY`. 기본값은 `near_heavy` 라 켜지 않으면 동작이 바뀌지 않습니다.
+- 실행하면 먼저 `📋 LLM 담는 순서 (llm, 2.2s): 콜라 → 콜라 → 과자 → 계란 ...` 과 상품마다 이유를 출력합니다.
+- 매대는 near_heavy 처럼 **한 번 찍고**, 순서표에서 **LLM 순서가 가장 앞선 상품**부터 집습니다 (같은 상품이 여러 개 보이면 가까운 것부터).
+  옆 물건 치우기 · 가려진 상품 꺼내기 · 다시 찍기 · 봉투 자리 먼저 확보는 그대로입니다.
+
+**LLM 응답은 두 가지만 확인합니다** (자리 · 쌓기 검사기는 아직 없음):
+1. 주문한 상품이 개수만큼 빠짐없이, 더 많지도 않게 들어 있는지
+2. 맨 위 전용(`top_only`) 상품이 모두 다른 상품보다 뒤에 있는지
+
+어긋나거나 API 오류 · 시간 초과(`PLANNER_TIMEOUT` 20초) · 키 없음이면 **무게 순서(`weight` 모드와 같은 `order_sequence`)로 대신**하고
+`⚠️ LLM 순서를 못 써서 무게 순서로 대체: 이유` 를 출력합니다. 이때도 `top_only` 상품은 뒤로 보냅니다.
+호출마다 `packing_planner/data/plan_log.jsonl` 에 한 줄씩 남습니다 (시각, 주문, 입력, 원본 응답, 최종 순서, source, error, 걸린 시간 — git 제외).
+
+### products.json 의 `packing` 속성
+로봇 상품마다 `"packing": {...}` 이 있습니다 (웹이 쓰는 기존 필드는 그대로). `cider` · `pepero` 는 `pickplace_sam3/config.py` 의 `NEW_PRODUCTS` 에 있습니다.
+무게 · 크기는 `config.PRODUCT_SPECS`, **깨짐(`fragile`)은 로봇이 쓰는 값**(`EXTRA_ROBOT_PRODUCTS` 반영 후 — 컵라면은 `true`)을 그대로 LLM 에 줍니다.
+
+| 속성 | 뜻 | 예 |
+|---|---|---|
+| `rigid` | 단단함 (바닥 · 받침이 될 수 있음) | 캔, 통조림, 비누 |
+| `upright_only` | 세워 둬야 함 | 우유팩, 컵라면, 계란 |
+| `can_lie` | 눕혀도 됨 | 캔, 과자 |
+| `rolls_when_lying` | 눕히면 구름 (참고용) | 콜라, 사이다 |
+| `top_only` | 맨 위 전용 — 반드시 마지막 순서들 | 과자, 컵라면, 계란 |
+| `stack_on_top` | 위에 올려도 되나: `"yes"` / `"light_only"`(가벼운 것만) / `"no"` | 통조림 yes, 캔 · 초콜릿 light_only |
+| `non_food` | 식품 아님 (생활용품끼리 이어서) | 비누, 미니 티슈 |
+
+`packing` 이 없는 상품(`new_item` 등)은 보수적 기본값 (`rigid` false, `top_only` true, `stack_on_top` "no") 으로 보냅니다.
+담는 규칙을 바꾸려면 `packing_planner/prompts/system_ko.txt` 만 고치면 됩니다.
+
