@@ -1,0 +1,15 @@
+{
+  "_note": "실험 전용 상품 (products.json 에 없음). 값은 가정값 — 실측 전",
+  "products": {
+    "water_2l": {
+      "name": "생수 2L", "weight_g": 2100, "size_mm": [110, 110, 310], "fragile": false,
+      "packing": {"rigid": true, "upright_only": false, "can_lie": true, "rolls_when_lying": true,
+                  "top_only": false, "stack_on_top": "light_only", "non_food": false}
+    },
+    "glass_bottle": {
+      "name": "유리병 음료", "weight_g": 300, "size_mm": [60, 60, 150], "fragile": true,
+      "packing": {"rigid": true, "upright_only": true, "can_lie": false, "rolls_when_lying": true,
+                  "top_only": false, "stack_on_top": "no", "non_food": false}
+    }
+  }
+}

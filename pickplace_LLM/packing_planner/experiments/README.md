@@ -1,0 +1,27 @@
+# 기준 성능 실험: 프롬프트만 쓴 LLM 포장 순서
+
+코드의 확인 · 대체(fallback) 없이, **LLM 이 낸 원본 순서**가 사람이 정한 순서 쌍(must_before)을 얼마나 지키는지 잽니다.
+모든 명령은 `pickplace_LLM` 폴더에서 실행합니다.
+
+## 순서
+1. **시험지 검수** — `test_baskets.jsonl` (지금은 `"검수 전"` 초안). 표로 보려면 `test_baskets_review.md`.
+   고친 뒤 `python3 -m packing_planner.experiments.baskets check` → `... baskets review` (표 다시 만들기), 맨 위 `_meta.status` 를 `"검수 완료"` 로.
+2. **두 번째 사람** — `test_baskets_blank.jsonl` 의 `must_before` 를 첫 번째 답을 보지 않고 채움 (평가 때 일치율 계산).
+3. **실행** — `python3 -m packing_planner.experiments.run_baseline` (호출 수 · 예상 비용을 보여 주고 확인). 일부만: `--limit 3`
+4. **평가** — `python3 -m packing_planner.experiments.evaluate packing_planner/experiments/results/baseline_<날짜>` → `report.html`, `summary.csv`
+
+## 파일
+| 파일 | 내용 |
+|---|---|
+| `test_baskets.jsonl` | 시험지 30개 (쉬움 8 · 보통 10 · 충돌 7 · 많음 3 · 새 상품 2). `must_before [a, b]` = a 전부가 b 전부보다 먼저, `free` = 채점 안 함 |
+| `test_baskets_blank.jsonl` | 두 번째 사람용 (must_before · free · note 비움). 다시 만들면 내용이 지워지므로 `baskets blank` 는 `--force` 가 있어야 덮어씀 |
+| `products_extra.json` | 실험 전용 새 상품 `water_2l`, `glass_bottle` (products.json 은 그대로) |
+| `../prompts/baseline/` | 조건 A 이름만 · B 속성 + 목표 · C 속성 + 규칙 8개 (C 는 `prompts/system_ko.txt` 를 고정 복사) |
+| `run_baseline.py` | 호출 → `results/baseline_<날짜>/raw.jsonl` (원본 응답 · 시간 · 토큰), `config.json` (설정 · 지시문 해시) |
+| `evaluate.py` | 형식 오류율 · 쌍 위반율 · 통과율(난이도별) · 일관성 · 입력 순서 민감도 · 사람 일치율 · 실패 사례 |
+
+## 기본 격자
+- 원래 입력 순서: 바구니 × 조건 3 × temperature (0, 0.7) × 반복 5
+- 섞은 입력 순서: 바구니 × 조건 3 × 섞기 3가지 × 1회 (temperature 0) — 원래 순서의 첫 반복과 비교
+- 전체 30바구니면 1,170 호출. 같은 `--out` 으로 다시 돌리면 끝난 호출은 건너뜀
+- 비용은 `run_baseline.PRICES` 의 공개 단가로 계산한 **추정치**
