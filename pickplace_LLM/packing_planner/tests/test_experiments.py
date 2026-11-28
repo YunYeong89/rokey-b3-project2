@@ -192,4 +192,6 @@ def test_run_and_evaluate_end_to_end(tmp_path):
     assert any(p["basket_id"] == "easy_01" and p["passed"] for p in res["parsed"])
     assert all(v["differs_rate"] > 0 for v in res["sensitivity"].values())
     html_text = (out / "report.html").read_text(encoding="utf-8")
-    assert "검수 전" in html_text and "<svg" in html_text
+    assert "검수 전" in html_text and "<svg" in html_text and "details.html" in html_text
+    details = (out / "details.html").read_text(encoding="utf-8")
+    assert "id='easy_01'" in details and "LLM 이 쓴 이유" in details and "섞은 입력 순서" in details

@@ -153,6 +153,22 @@ def call(client, model, system, inp, temperature, timeout):
     return msg.content, getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None)
 
 
+def check_model(client, model):
+    """실행 전에 1토큰 호출로 모델 접근 확인 → 문제 설명 또는 None (권한 없는 모델로 전부 실패하는 것을 막음)"""
+    try:
+        client.chat.completions.create(model=model, messages=[{"role": "user", "content": "1"}], max_tokens=1)
+        return None
+    except Exception as e:
+        return f"{type(e).__name__}: {str(e)[:200]}"
+
+
+def list_models(client):
+    try:
+        return sorted(m.id for m in client.models.list())
+    except Exception:
+        return []
+
+
 def done_keys(raw_path):
     if not os.path.exists(raw_path):
         return set()
@@ -207,7 +223,7 @@ def write_config(out_dir, args, meta, baskets, n_jobs):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m packing_planner.experiments.run_baseline")
-    ap.add_argument("--model", default="gpt-4o", help="gpt-4o (기본) / gpt-4o-mini")
+    ap.add_argument("--model", default="gpt-4o", help="gpt-4o (기본) / gpt-4o-mini 등 — 실행 전에 이 키로 쓸 수 있는지 확인함")
     ap.add_argument("--temps", type=float, nargs="+", default=[0.0, 0.7])
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--shuffles", type=int, default=3, help="입력 순서를 섞은 버전 수 (0 = 안 함)")
@@ -250,6 +266,9 @@ def main(argv=None):
         sys.exit(f"OpenAI 키 없음 ({os.path.normpath(planner.ENV_PATH)} 또는 OPENAI_API_KEY)")
     from openai import OpenAI
     client = OpenAI(api_key=key, timeout=args.timeout, max_retries=3)    # 실험은 일시 오류(429 등)를 재시도
+    problem = check_model(client, args.model)
+    if problem:
+        sys.exit(f"모델 {args.model} 을(를) 쓸 수 없습니다: {problem}\n  이 키로 조회되는 모델: {', '.join(list_models(client)) or '?'}")
     os.makedirs(out_dir, exist_ok=True)
     write_config(out_dir, args, meta, baskets, len(jobs))
     t0 = time.monotonic()

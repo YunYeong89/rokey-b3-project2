@@ -1,0 +1,7 @@
+﻿model,condition,temperature,n_calls,format_error_rate,n_api_error,n_json_error,n_unknown_item,n_missing,n_count_wrong,pair_violation_rate,basket_pass_rate,pass_easy,pass_medium,pass_conflict,pass_many,pass_new,consistency_modal_share,consistency_pair_disagreement,input_order_sensitivity,mean_seconds,input_tokens,output_tokens,cost_usd
+gpt-4o,A_name_only,0.0,15,0.0,0,0,0,0,0,0.0,1.0,1.0,,,,,1.0,0.0,0.0,1.5707,6470,1555,0.0317
+gpt-4o,A_name_only,0.7,15,0.0,0,0,0,0,0,0.0,1.0,1.0,,,,,1.0,0.0,,1.2037,6470,1458,0.0308
+gpt-4o,B_props_frame,0.0,15,0.0,0,0,0,0,0,0.0,1.0,1.0,,,,,1.0,0.0,0.0,1.2583,12745,1529,0.0472
+gpt-4o,B_props_frame,0.7,15,0.0,0,0,0,0,0,0.0,1.0,1.0,,,,,1.0,0.0,,1.3248,12745,1671,0.0486
+gpt-4o,C_props_rules,0.0,15,0.0,0,0,0,0,0,0.0,1.0,1.0,,,,,1.0,0.0,0.0,1.1865,16465,1583,0.057
+gpt-4o,C_props_rules,0.7,15,0.0,0,0,0,0,0,0.0,1.0,1.0,,,,,1.0,0.0,,1.1849,16465,1652,0.0577

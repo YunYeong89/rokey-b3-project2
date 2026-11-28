@@ -343,9 +343,101 @@ temperature {esc(str(a.get('temps')))} × 반복 {a.get('repeats')} · 섞은 �
 
 <h2>사람 두 명의 must_before 일치</h2>{agree}
 
+<p><a href="details.html">바구니별 결과 보기 (details.html) →</a></p>
 <h2>실패 사례 상위 {len(res['failures'])}개</h2>
 <p class=sub>형식은 맞지만 어긴 쌍의 비율이 큰 순서. 같은 바구니 · 조건 · 순서는 한 번만 보여 주고 몇 번 나왔는지 표시.</p>
 {fails}
+</div></body></html>"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(doc)
+
+
+def write_details(path, res, baskets, names, meta):
+    """바구니마다: 넣은 주문 · 정답 쌍 → 조건 × temperature 별로 나온 순서 (몇 번, 통과, 어긴 쌍, 이유)"""
+    esc = html.escape
+    name = lambda pid: names.get(pid, pid)
+    by_b = defaultdict(list)
+    for p in res["parsed"]:
+        by_b[p["basket_id"]].append(p)
+    conds = [c for c in COND_NAMES if any(p["condition"] == c for p in res["parsed"])]
+
+    def seq_text(seq):
+        return " → ".join(esc(name(x)) for x in seq)
+
+    def outcome_rows(ps):
+        """같은 순서끼리 묶어 한 줄씩 (형식 오류는 내용별로)"""
+        groups = {}
+        for p in ps:
+            k = ("ok", tuple(p["seq"])) if p["format"] is None else ("fmt", p["format"], p["detail"])
+            groups.setdefault(k, []).append(p)
+        out = []
+        for k, g in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+            p = g[0]
+            cnt = f"{len(g)}/{len(ps)}"
+            if p["format"] is not None:
+                out.append(f"<tr class=fail><td class=n>{cnt}</td><td>✗ 형식 오류</td><td colspan=2>{esc(FORMAT_NAMES[p['format']])}: {esc(p['detail'])}</td></tr>")
+                continue
+            ok = "✓ 통과" if p["passed"] else f"✗ {len(p['violations'])}쌍 어김"
+            bad = ", ".join(f"{esc(name(a))} → {esc(name(b))}" for a, b in p["violations"]) or "—"
+            reasons = "".join(f"<li><b>{esc(name(s['product_id']))}</b> {esc(s['reason'])}</li>" for s in p["steps"])
+            out.append(f"<tr class={'pass' if p['passed'] else 'fail'}><td class=n>{cnt}</td><td>{ok}</td>"
+                       f"<td>{seq_text(p['seq'])}<details><summary>LLM 이 쓴 이유</summary><ol>{reasons}</ol></details></td>"
+                       f"<td>{bad}</td></tr>")
+        return "".join(out)
+
+    index, sections = [], []
+    for b in baskets:
+        ps = by_b.get(b["id"], [])
+        if not ps:
+            continue
+        cells = []
+        for c in conds:
+            orig = [p for p in ps if p["condition"] == c and p["variant"] == "orig"]
+            rate = sum(p["passed"] for p in orig) / len(orig) if orig else None
+            cls = "" if rate is None else "good" if rate == 1 else "bad" if rate == 0 else "mid"
+            cells.append(f"<td class='n {cls}'>{pct(rate)}</td>")
+        order = ", ".join(f"{esc(name(p))}×{n}" if n > 1 else esc(name(p)) for p, n in b["order"].items())
+        index.append(f"<tr><td><a href='#{esc(b['id'])}'><code>{esc(b['id'])}</code></a></td><td>{esc(B.DIFFICULTY.get(b['difficulty'], ''))}</td>"
+                     f"<td>{order}</td>{''.join(cells)}</tr>")
+        must = "".join(f"<li>{esc(name(a))} → {esc(name(c))}</li>" for a, c in b["must_before"]) or "<li>—</li>"
+        free = ", ".join(f"{esc(name(a))} ~ {esc(name(c))}" for a, c in b["free"]) or "—"
+        body = []
+        for c in conds:
+            for t in sorted({p["temperature"] for p in ps if p["condition"] == c and p["variant"] == "orig"}):
+                g = [p for p in ps if p["condition"] == c and p["temperature"] == t and p["variant"] == "orig"]
+                body.append(f"<tr class=grp><th colspan=4>{esc(COND_NAMES.get(c, c))} · temperature {t:g} · 원래 입력 순서 ({len(g)}회)</th></tr>" + outcome_rows(g))
+            sh = [p for p in ps if p["condition"] == c and p["variant"] != "orig"]
+            if sh:
+                order_note = " / ".join(f"{esc(p['variant'])}: " + ", ".join(esc(name(x)) for x in p.get("input_order", [])) for p in sh)
+                body.append(f"<tr class=grp><th colspan=4>{esc(COND_NAMES.get(c, c))} · 섞은 입력 순서 {len(sh)}가지 "
+                            f"<span class=sub>({order_note})</span></th></tr>" + outcome_rows(sh))
+        sections.append(f"<section id='{esc(b['id'])}'><h2><code>{esc(b['id'])}</code> {esc(B.DIFFICULTY.get(b['difficulty'], ''))}</h2>"
+                        f"<div class=meta><div><b>주문</b> (LLM 에 들어간 원래 순서) {order}</div>"
+                        f"<div><b>먼저 담아야 함</b><ul>{must}</ul></div><div><b>상관없음</b> {free}</div>"
+                        f"<div class=sub>{esc(b.get('note', ''))}</div></div>"
+                        f"<table><tr><th>횟수</th><th>결과</th><th>LLM 순서</th><th>어긴 쌍</th></tr>{''.join(body)}</table>"
+                        f"<p><a href='#top'>↑ 목록</a></p></section>")
+    warn = "" if meta.get("status") == "검수 완료" else f"<div class=warn>⚠️ 시험지 상태: <b>{esc(meta.get('status', '?'))}</b> — 정답 쌍이 검수 전 초안입니다.</div>"
+    doc = f"""<!doctype html><html lang=ko><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>바구니별 결과</title><style>
+:root{{--bg:#fafaf8;--card:#fff;--ink:#1d1f23;--sub:#5b616b;--line:#e3e4e0;--acc:#0f766e;--good:#e8f5ec;--bad:#fdecea;--mid:#fdf3e4;--code:#f1f1ee;--grp:#eef4f3}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#15171a;--card:#1d2024;--ink:#e8e9eb;--sub:#a0a6b0;--line:#30343a;--acc:#5eead4;--good:#163020;--bad:#3a1c1c;--mid:#33280f;--code:#262a2f;--grp:#1a2a28}}}}
+body{{margin:0;background:var(--bg);color:var(--ink);font:14.5px/1.6 -apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}}
+.wrap{{max-width:1050px;margin:0 auto;padding:32px 20px 80px}} h1{{font-size:24px;margin:0 0 6px}} h2{{font-size:18px;margin:36px 0 8px}}
+table{{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);font-size:13.5px;margin:8px 0}}
+th,td{{padding:6px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}} th{{background:var(--code);font-weight:600}}
+tr.grp th{{background:var(--grp);font-weight:600}} tr.pass td:nth-child(2){{color:var(--acc);font-weight:600}} tr.fail td:nth-child(2){{color:#b42318;font-weight:600}}
+td.n{{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}} td.good{{background:var(--good)}} td.bad{{background:var(--bad)}} td.mid{{background:var(--mid)}}
+code{{background:var(--code);padding:1px 5px;border-radius:4px}} .sub{{color:var(--sub);font-weight:400}} .meta{{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px}}
+.meta ul{{margin:2px 0 4px 18px;padding:0}} details summary{{cursor:pointer;color:var(--sub);font-size:12.5px}} details ol{{margin:4px 0 0 18px;padding:0}}
+.warn{{background:var(--mid);padding:10px 14px;border-radius:8px;margin:12px 0}} a{{color:var(--acc)}}
+</style></head><body><div class=wrap id=top>
+<h1>바구니별 결과</h1>
+<p class=sub>통과 = 주문한 상품이 개수만큼 정확히 들어 있고(형식), 시험지의 "먼저 담아야 함" 쌍을 하나도 어기지 않음.
+[A → B] 는 A 가 여러 개면 A 전부가 B 의 처음보다 먼저여야 함. "상관없음"과 표에 없는 쌍은 채점하지 않음.</p>
+{warn}
+<table><tr><th>바구니</th><th>난이도</th><th>주문</th>{''.join(f'<th>{esc(COND_NAMES[c])}<br><span class=sub>원래 순서 통과율</span></th>' for c in conds)}</tr>{''.join(index)}</table>
+{''.join(sections)}
 </div></body></html>"""
     with open(path, "w", encoding="utf-8") as f:
         f.write(doc)
@@ -377,11 +469,12 @@ def main(argv=None):
         names = {}
     write_csv(os.path.join(args.run_dir, "summary.csv"), res["summary"])
     write_report(os.path.join(args.run_dir, "report.html"), res, cfg, meta, baskets, names, agreement)
+    write_details(os.path.join(args.run_dir, "details.html"), res, baskets, names, meta)
     print(f"{'조건 · t':<22} {'호출':>4} {'형식오류':>6} {'쌍위반':>6} {'통과':>6} {'같은순서':>6} {'민감도':>6}")
     for r in res["summary"]:
         print(f"{_label(r):<22} {r['n_calls']:>5} {pct(r['format_error_rate']):>7} {pct(r['pair_violation_rate']):>7} "
               f"{pct(r['basket_pass_rate']):>7} {pct(r['consistency_modal_share']):>7} {pct(r['input_order_sensitivity']):>7}")
-    print(f"→ {os.path.relpath(os.path.join(args.run_dir, 'report.html'))}, summary.csv")
+    print(f"→ {os.path.relpath(os.path.join(args.run_dir, 'report.html'))}, details.html (바구니별), summary.csv")
     return res
 
 
