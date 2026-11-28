@@ -235,6 +235,7 @@ def run(jobs, out_dir, client, model, timeout=60.0, workers=4, progress=True):
 def write_config(out_dir, args, meta, baskets, n_jobs):
     cfg = {"time": datetime.now().isoformat(timespec="seconds"), "args": vars(args), "n_jobs": n_jobs,
            "baskets_status": meta.get("status"), "baskets": [b["id"] for b in baskets],
+           "baskets_file": os.path.relpath(os.path.abspath(getattr(args, "baskets", None) or B.BASKETS_FILE), HERE),
            "prompts": {c: {"file": CONDITIONS[c][0], "sha": sha(read_prompt(c)), "input": CONDITIONS[c][1]}
                        for c in args.conditions},
            "prices_usd_per_1m": PRICES, "note": "코드의 확인 · 대체(fallback)는 끄고 LLM 원본 순서로 평가"}

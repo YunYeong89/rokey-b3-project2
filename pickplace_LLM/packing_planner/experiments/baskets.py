@@ -23,6 +23,12 @@ EXTRA_FILE = os.path.join(HERE, "products_extra.json")
 DIFFICULTY = {"easy": "쉬움", "medium": "보통", "conflict": "충돌", "many": "많음", "new": "새 상품"}
 
 
+def paths_for(path):
+    """시험지 파일 → 같은 이름의 검수표 · blank (test_baskets.jsonl → test_baskets_review.md, test_baskets_blank.jsonl)"""
+    stem = os.path.splitext(os.path.abspath(path))[0]
+    return {"review": stem + "_review.md", "blank": stem + "_blank.jsonl"}
+
+
 def load(path=BASKETS_FILE):
     """→ (meta, [바구니])"""
     meta, baskets = {}, []
@@ -105,15 +111,15 @@ def _has_cycle(pairs):
     return any(n not in state and visit(n) for n in list(graph))
 
 
-def render_review(meta, baskets, names):
+def render_review(meta, baskets, names, filename="test_baskets.jsonl"):
     """사람이 고치기 쉬운 표 (바구니마다 한 줄)"""
     name = lambda pid: names.get(pid, pid)
     lines = [
-        "# 시험지 검수표 (test_baskets.jsonl)",
+        f"# 시험지 검수표 ({filename})",
         "",
         f"> **상태: {meta.get('status', '?')}** — {meta.get('note', '')}",
         "",
-        "고치는 곳은 `test_baskets.jsonl` 입니다 (이 표는 `python3 -m packing_planner.experiments.baskets review` 로 다시 만듦).",
+        f"고치는 곳은 `{filename}` 입니다 (이 표는 `python3 -m packing_planner.experiments.baskets review --file ...` 로 다시 만듦).",
         "`A → B` = A 를 B 보다 먼저 담아야 함. `A ~ B` = 순서 상관없음(채점 안 함). 표에 없는 쌍도 채점하지 않습니다.",
         "",
         "| id | 난이도 | 주문 | 먼저 담아야 함 (must_before) | 상관없음 (free) | 메모 |",
@@ -158,17 +164,18 @@ def main():
         sys.exit(1 if problems else 0)
     if problems:
         sys.exit("먼저 고칠 것:\n" + "\n".join(problems))
+    out = paths_for(args.file)
     if args.cmd == "review":
-        with open(REVIEW_FILE, "w", encoding="utf-8") as f:
-            f.write(render_review(meta, baskets, names))
-        print(f"→ {os.path.relpath(REVIEW_FILE)}")
+        with open(out["review"], "w", encoding="utf-8") as f:
+            f.write(render_review(meta, baskets, names, os.path.basename(args.file)))
+        print(f"→ {os.path.relpath(out['review'])}")
     else:
-        if os.path.exists(BLANK_FILE) and not args.force:
-            sys.exit(f"{os.path.relpath(BLANK_FILE)} 이 이미 있습니다 (두 번째 사람이 적은 내용이 있을 수 있음). 덮어쓰려면 --force")
+        if os.path.exists(out["blank"]) and not args.force:
+            sys.exit(f"{os.path.relpath(out['blank'])} 이 이미 있습니다 (두 번째 사람이 적은 내용이 있을 수 있음). 덮어쓰려면 --force")
         blank_meta = {"status": "두 번째 검수자용 — must_before 를 직접 채우세요",
                       "note": "test_baskets.jsonl 을 보지 말고 바구니마다 [먼저, 나중] 쌍을 적습니다. free · note 는 비워 둠 (첫 번째 사람의 답이 보이지 않게)"}
-        save(BLANK_FILE, blank_meta, [dict(b, must_before=[], free=[], note="") for b in baskets])   # 메모도 비움 (답이 보이지 않게)
-        print(f"→ {os.path.relpath(BLANK_FILE)}")
+        save(out["blank"], blank_meta, [dict(b, must_before=[], free=[], note="") for b in baskets])   # 메모도 비움 (답이 보이지 않게)
+        print(f"→ {os.path.relpath(out['blank'])}")
 
 
 if __name__ == "__main__":

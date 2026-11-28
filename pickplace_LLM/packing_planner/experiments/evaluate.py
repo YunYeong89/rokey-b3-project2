@@ -451,12 +451,14 @@ def load_rows(run_dir):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m packing_planner.experiments.evaluate")
     ap.add_argument("run_dir")
-    ap.add_argument("--baskets", default=B.BASKETS_FILE)
-    ap.add_argument("--blank", default=B.BLANK_FILE, help="두 번째 사람이 채운 시험지")
+    ap.add_argument("--baskets", default=None, help="시험지 (기본: 실행할 때 쓴 파일 — config.json 의 baskets_file)")
+    ap.add_argument("--blank", default=None, help="두 번째 사람이 채운 시험지 (기본: 시험지 이름_blank.jsonl)")
     args = ap.parse_args(argv)
     cfg_path = os.path.join(args.run_dir, "config.json")
     cfg = json.load(open(cfg_path, encoding="utf-8")) if os.path.exists(cfg_path) else {}
-    meta, baskets = B.load(args.baskets)
+    baskets_file = args.baskets or (os.path.join(B.HERE, cfg["baskets_file"]) if cfg.get("baskets_file") else B.BASKETS_FILE)
+    args.blank = args.blank or B.paths_for(baskets_file)["blank"]
+    meta, baskets = B.load(baskets_file)
     ids = set(cfg.get("baskets") or [b["id"] for b in baskets])
     baskets = [b for b in baskets if b["id"] in ids]
     res = evaluate(load_rows(args.run_dir), baskets, shuffle_temp=(cfg.get("args") or {}).get("shuffle_temp", 0.0))

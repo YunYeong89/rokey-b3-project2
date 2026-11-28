@@ -2,7 +2,7 @@
 
 > **상태: 검수 전** — must_before · free 는 Claude 가 지시문 규칙을 보고 만든 초안입니다. 사람이 확인하고 고친 뒤 status 를 '검수 완료' 로 바꾸세요
 
-고치는 곳은 `test_baskets.jsonl` 입니다 (이 표는 `python3 -m packing_planner.experiments.baskets review` 로 다시 만듦).
+고치는 곳은 `test_baskets.jsonl` 입니다 (이 표는 `python3 -m packing_planner.experiments.baskets review --file ...` 로 다시 만듦).
 `A → B` = A 를 B 보다 먼저 담아야 함. `A ~ B` = 순서 상관없음(채점 안 함). 표에 없는 쌍도 채점하지 않습니다.
 
 | id | 난이도 | 주문 | 먼저 담아야 함 (must_before) | 상관없음 (free) | 메모 |

@@ -1,15 +1,19 @@
 {
-  "_note": "실험 전용 상품 (products.json 에 없음). 값은 가정값 — 실측 전",
+  "_note": "실험 전용 상품 (products.json 에 없음). 값은 가정값 — 실측 전. water_2l · glass_bottle 은 test_baskets, 나머지는 test_baskets_more 에서 씀",
   "products": {
-    "water_2l": {
-      "name": "생수 2L", "weight_g": 2100, "size_mm": [110, 110, 310], "fragile": false,
-      "packing": {"rigid": true, "upright_only": false, "can_lie": true, "rolls_when_lying": true,
-                  "top_only": false, "stack_on_top": "light_only", "non_food": false}
-    },
-    "glass_bottle": {
-      "name": "유리병 음료", "weight_g": 300, "size_mm": [60, 60, 150], "fragile": true,
-      "packing": {"rigid": true, "upright_only": true, "can_lie": false, "rolls_when_lying": true,
-                  "top_only": false, "stack_on_top": "no", "non_food": false}
-    }
+    "water_2l": {"name": "생수 2L", "weight_g": 2100, "size_mm": [110, 110, 310], "fragile": false, "packing": {"rigid": true, "upright_only": false, "can_lie": true, "rolls_when_lying": true, "top_only": false, "stack_on_top": "light_only", "non_food": false}},
+    "glass_bottle": {"name": "유리병 음료", "weight_g": 300, "size_mm": [60, 60, 150], "fragile": true, "packing": {"rigid": true, "upright_only": true, "can_lie": false, "rolls_when_lying": true, "top_only": false, "stack_on_top": "no", "non_food": false}},
+    "banana_milk": {"name": "바나나맛 우유 (단지)", "weight_g": 270, "size_mm": [72, 72, 105], "fragile": false, "packing": {"rigid": false, "upright_only": true, "can_lie": false, "rolls_when_lying": false, "top_only": false, "stack_on_top": "no", "non_food": false}},
+    "triangle_kimbap": {"name": "삼각김밥", "weight_g": 110, "size_mm": [100, 90, 35], "fragile": false, "packing": {"rigid": false, "upright_only": false, "can_lie": true, "rolls_when_lying": false, "top_only": true, "stack_on_top": "no", "non_food": false}},
+    "lunchbox": {"name": "도시락", "weight_g": 450, "size_mm": [210, 150, 55], "fragile": false, "packing": {"rigid": false, "upright_only": true, "can_lie": false, "rolls_when_lying": false, "top_only": false, "stack_on_top": "light_only", "non_food": false}},
+    "cup_coffee": {"name": "컵커피", "weight_g": 280, "size_mm": [75, 75, 120], "fragile": true, "packing": {"rigid": false, "upright_only": true, "can_lie": false, "rolls_when_lying": false, "top_only": false, "stack_on_top": "no", "non_food": false}},
+    "ice_cone": {"name": "아이스크림 콘", "weight_g": 120, "size_mm": [70, 70, 190], "fragile": true, "packing": {"rigid": false, "upright_only": false, "can_lie": true, "rolls_when_lying": false, "top_only": true, "stack_on_top": "no", "non_food": false}},
+    "beer_can": {"name": "캔맥주 500mL", "weight_g": 530, "size_mm": [67, 67, 168], "fragile": false, "packing": {"rigid": true, "upright_only": false, "can_lie": true, "rolls_when_lying": true, "top_only": false, "stack_on_top": "light_only", "non_food": false}},
+    "soju_bottle": {"name": "소주 (유리병)", "weight_g": 650, "size_mm": [65, 65, 215], "fragile": true, "packing": {"rigid": true, "upright_only": false, "can_lie": true, "rolls_when_lying": true, "top_only": false, "stack_on_top": "no", "non_food": false}},
+    "bread": {"name": "식빵", "weight_g": 400, "size_mm": [200, 110, 110], "fragile": false, "packing": {"rigid": false, "upright_only": false, "can_lie": true, "rolls_when_lying": false, "top_only": true, "stack_on_top": "no", "non_food": false}},
+    "wet_wipes": {"name": "물티슈 100매", "weight_g": 450, "size_mm": [200, 120, 60], "fragile": false, "packing": {"rigid": false, "upright_only": false, "can_lie": true, "rolls_when_lying": false, "top_only": false, "stack_on_top": "yes", "non_food": true}},
+    "battery_pack": {"name": "건전지 4입", "weight_g": 110, "size_mm": [100, 70, 20], "fragile": false, "packing": {"rigid": true, "upright_only": false, "can_lie": true, "rolls_when_lying": false, "top_only": false, "stack_on_top": "yes", "non_food": true}},
+    "tofu": {"name": "두부", "weight_g": 300, "size_mm": [130, 100, 45], "fragile": true, "packing": {"rigid": false, "upright_only": true, "can_lie": false, "rolls_when_lying": false, "top_only": false, "stack_on_top": "light_only", "non_food": false}},
+    "water_500ml": {"name": "생수 500mL", "weight_g": 530, "size_mm": [65, 65, 210], "fragile": false, "packing": {"rigid": false, "upright_only": false, "can_lie": true, "rolls_when_lying": true, "top_only": false, "stack_on_top": "light_only", "non_food": false}}
   }
 }
