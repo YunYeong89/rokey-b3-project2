@@ -25,7 +25,16 @@
 `python3 -m packing_planner.experiments.simulate <실험 폴더> [<실험 폴더> ...] [--bag 320 260]` → `sim.html` (위에서 본 배치 그림), `sim.csv`.
 실제 로봇 코드(prepare_basket · place_in_basket · basket.py)로 가상 봉투에 넣어 보고, 못 넣은 상품 · packing 속성 기준 배치 문제를 셉니다 (API 호출 없음).
 
-### RViz 로 보기 (로봇 PC, ROS 2)
+### RViz 로 보기 — 맥북 (cobot2_ws 없이)
+rokey-b3-project1 의 `cobot-native` conda 환경(RoboStack ROS 2 Jazzy: rviz2 · rclpy)을 씁니다. 없으면 `conda env create -f rokey-b3-project1/ws_cobot_pjt/native/environment.yml`.
+```bash
+packing_planner/experiments/rviz/run_mac.sh --basket s_conflict_04 --strategy 무게순 --bag 320 260
+packing_planner/experiments/rviz/run_mac.sh --seq "cola,cola,snack_bag,egg_pack"
+```
+배치 계산(numpy · scipy · cv2 가 있는 `python3`, 다르면 `SIM_PYTHON=...`) → RViz 창 → 마커 발행 순서로 돌고, Ctrl+C 로 RViz 까지 닫힙니다.
+로봇 모델은 안 뜹니다 (봉투 · 상품 마커만, Fixed Frame `world`). 로봇 모델까지 보려면 project1 처럼 Docker 컨테이너에서 URDF 를 만들거나 로봇 PC 에서.
+
+### RViz 로 보기 — 로봇 PC (ROS 2)
 ```bash
 source ~/cobot2_ws/install/setup.bash
 ros2 launch m0609_rg2_bringup bringup.launch.py mode:=virtual          # (선택) 로봇 모델도 같이

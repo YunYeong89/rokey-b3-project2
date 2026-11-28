@@ -8,6 +8,10 @@
   python3 -m packing_planner.experiments.sim_rviz --basket s_conflict_04 --strategy C --run <실험 결과 폴더>   # LLM 순서
   python3 -m packing_planner.experiments.sim_rviz --seq "..." --bag 320 260 --fragile-top-max 0           # 조건 바꾸기
 
+맥북 (cobot2_ws 없이, rokey-b3-project1 의 cobot-native conda 환경 — rviz2 · rclpy):
+  packing_planner/experiments/rviz/run_mac.sh --basket s_conflict_04 --strategy 무게순
+  = ① 배치 계산 → JSON (--export, 이 파이썬)  ② rviz2 (설정 rviz/packing_sim.rviz)  ③ 발행 (--play, cobot-native 파이썬)
+
 RViz: Fixed Frame = base_link (--frame 으로 바꿀 수 있음) → Add → By topic → /packing_sim/markers (MarkerArray)
   상품이 넣는 순서대로 --interval 초마다 하나씩 나타나고, 다 넣으면 --hold 초 뒤 처음부터 다시 (--once 면 마지막 모습 유지)
   색: 청록 = 바닥 / 진한 청록 = 다른 상품 위 / 빨강 = 배치 문제 (simulate.py 채점 기준) / 봉투 옆 빨간 글자 = 못 넣은 상품
@@ -16,6 +20,7 @@ RViz: Fixed Frame = base_link (--frame 으로 바꿀 수 있음) → Add → By 
 배치 계산은 simulate.py 와 같음 (실제 로봇 코드 prepare_basket · place_in_basket · basket.py, 가상 봉투)
 """
 import argparse
+import json
 import math
 import sys
 
@@ -91,6 +96,74 @@ def item_markers(R, sim, sc, upto=None, labels=True):
     return out
 
 
+def rviz_config(data, fixed_frame="world"):
+    """RViz 설정 (Grid · TF · MarkerArray, 봉투를 비스듬히 내려다보는 시점) — YAML 텍스트"""
+    bag = next(m for m in data["static"] if m["ns"] == "bag" and m["type"] == "cube")
+    x, y, z = bag["pos"]
+    return f"""Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Value: true
+      Cell Size: 0.1
+      Plane Cell Count: 20
+      Color: 160; 160; 164
+      Alpha: 0.4
+      Reference Frame: <Fixed Frame>
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: true
+      Value: true
+      Marker Scale: 0.3
+      Show Names: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Packing sim
+      Enabled: true
+      Value: true
+      Topic:
+        Value: {TOPIC}
+        Depth: 5
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+  Enabled: true
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: {fixed_frame}
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 0.75
+      Focal Point:
+        X: {x:.4f}
+        Y: {y:.4f}
+        Z: {z + 0.06:.4f}
+      Name: Current View
+      Near Clip Distance: 0.01
+      Pitch: 0.75
+      Target Frame: <Fixed Frame>
+      Value: Orbit (rviz)
+      Yaw: 4.3
+    Saved: ~
+Window Geometry:
+  Height: 900
+  Width: 1400
+"""
+
+
 # ------------------------------------------------------------------ 순서 고르기
 def pick_sequence(args, R, info):
     """→ (순서, 설명)"""
@@ -142,6 +215,86 @@ def to_msgs(markers, frame, stamp):
     return out
 
 
+def compute(args):
+    """배치 계산 → 발행할 내용 (JSON 으로 저장할 수 있는 dict). 로봇 코드(pickplace_sam3)가 필요"""
+    R = S.robot()
+    info, extra = S.world(R)
+    with S._patched(R, extra, args.bag, args.fragile_top_max):
+        seq, title = pick_sequence(args, R, info)
+        sim = S.simulate(R, seq, info)
+        sc = S.score(R, sim, info, never=S.never_fit(R, set(seq), info))
+        lines = [f"[sim_rviz] {title}: {' → '.join(seq)}",
+                 f"           봉투 {R.config.BASKET_SIZE[0]:.0f}×{R.config.BASKET_SIZE[1]:.0f}mm, 중심 {R.config.BASKET_CENTER[:3]} (mm, {args.frame}), "
+                 f"깨지는 상품 위 {R.config.FRAGILE_TOP_MAX_G:.0f}g 이하"]
+        for s in sim["steps"]:
+            p = s["placed"]
+            lines.append(f"   {s['k']}. {s['pid']:<16} " + ("못 넣음" if p is None else
+                         f"{'바닥' if p.base <= R.config.OCCUPIED_HEIGHT else f'{p.base:.0f}mm 위'} ({p.x:.0f}, {p.y:.0f}) 윗면 {p.top:.0f}mm"
+                         + (f" [{s['mode']}]" if s["mode"] not in (None, "top") else "")))
+        if sc["problems"]:
+            lines.append("   배치 문제: " + "; ".join(f"{S.PROBLEMS[k]} {a}" + (f" 위 {c}" if c else "") for k, a, c in sc["problems"]))
+        return {"title": title, "sequence": seq, "summary": lines, "frame": args.frame,
+                "static": bag_markers(R),
+                "frames": [item_markers(R, sim, sc, upto=k, labels=not args.no_labels) for k in range(0, len(sim["steps"]) + 1)]}
+
+
+def play(data, interval, hold, once, world_tf=False):
+    """발행만 (rclpy · visualization_msgs 만 필요 — 로봇 코드 없이 cobot-native 환경에서도 돎)"""
+    try:
+        import rclpy
+        from rclpy.node import Node
+        from visualization_msgs.msg import Marker, MarkerArray
+    except ImportError:
+        sys.exit("ROS 2 (rclpy, visualization_msgs) 가 필요합니다 — 로봇 PC: source ~/cobot2_ws/install/setup.bash / "
+                 "맥북: conda activate cobot-native (rviz/run_mac.sh)")
+    from builtin_interfaces.msg import Time
+    frame, static, frames = data["frame"], data["static"], data["frames"]
+    stamp = Time()                   # 0 = RViz 가 가장 최근 TF 를 씀 (로봇 모델 없이 마커만 띄워도 경고 없음)
+    rclpy.init()
+    node = Node("packing_sim_rviz")
+    pub = node.create_publisher(MarkerArray, TOPIC, 10)
+    if world_tf:                     # 로봇 모델(bringup) 없이 띄울 때: world → base_link 를 그대로(같은 자리) 발행
+        from geometry_msgs.msg import TransformStamped
+        from rclpy.qos import DurabilityPolicy, QoSProfile
+        from tf2_msgs.msg import TFMessage
+        tf_pub = node.create_publisher(TFMessage, "/tf_static", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        t = TransformStamped()
+        t.header.frame_id, t.child_frame_id = "world", frame
+        t.transform.rotation.w = 1.0
+        tf_pub.publish(TFMessage(transforms=[t]))
+    state = {"k": 0, "wait": 0.0}
+
+    def publish():
+        arr = MarkerArray()
+        if state["k"] == 0:              # 처음부터 다시 시작할 때만 지움 (매번 지우면 깜빡임)
+            clear = Marker()
+            clear.header.frame_id, clear.action = frame, Marker.DELETEALL
+            arr.markers.append(clear)
+        arr.markers += to_msgs(static + frames[state["k"]], frame, stamp)
+        pub.publish(arr)
+
+    def tick():
+        publish()
+        last = len(frames) - 1
+        if state["k"] < last:
+            state["k"] += 1
+        elif not once:
+            state["wait"] += interval
+            if state["wait"] >= hold:
+                state["k"], state["wait"] = 0, 0.0
+
+    node.create_timer(interval, tick)
+    print(f"[sim_rviz] {TOPIC} 에 발행 중 (Fixed Frame: {frame}{' 또는 world' if world_tf else ''}) — Ctrl+C 로 끝", flush=True)
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m packing_planner.experiments.sim_rviz")
     ap.add_argument("--seq", help='담는 순서 상품 id, 예: "cola,cola,snack_bag,egg_pack"')
@@ -155,69 +308,29 @@ def main(argv=None):
     ap.add_argument("--hold", type=float, default=4.0, help="다 넣은 뒤 멈춰 있는 시간(초), 그다음 처음부터 다시")
     ap.add_argument("--once", action="store_true", help="다시 반복하지 않고 마지막 모습 유지")
     ap.add_argument("--no-labels", action="store_true", help="이름표 끄기")
+    ap.add_argument("--export", metavar="JSON", help="계산만 해서 파일로 저장 (ROS 없이) — 다른 파이썬에서 --play 로 발행")
+    ap.add_argument("--play", metavar="JSON", help="--export 한 파일을 발행만 (로봇 코드 없이, rclpy 만)")
+    ap.add_argument("--world-tf", action="store_true", help="world → base_link 고정 변환도 발행 (로봇 모델 없이 띄울 때)")
+    ap.add_argument("--rviz-config", metavar="RVIZ", help="--export 와 함께: 봉투를 보는 RViz 설정 파일도 만듦")
     args = ap.parse_args(argv)
 
-    R = S.robot()
-    info, extra = S.world(R)
-    with S._patched(R, extra, args.bag, args.fragile_top_max):
-        seq, title = pick_sequence(args, R, info)
-        sim = S.simulate(R, seq, info)
-        sc = S.score(R, sim, info, never=S.never_fit(R, set(seq), info))
-        print(f"[sim_rviz] {title}: {' → '.join(seq)}")
-        print(f"           봉투 {R.config.BASKET_SIZE[0]:.0f}×{R.config.BASKET_SIZE[1]:.0f}mm, 중심 {R.config.BASKET_CENTER[:3]} (mm, {args.frame})")
-        for s in sim["steps"]:
-            p = s["placed"]
-            print(f"   {s['k']}. {s['pid']:<16} " + ("못 넣음" if p is None else
-                  f"{'바닥' if p.base <= R.config.OCCUPIED_HEIGHT else f'{p.base:.0f}mm 위'} ({p.x:.0f}, {p.y:.0f}) 윗면 {p.top:.0f}mm"
-                  + (f" [{s['mode']}]" if s["mode"] not in (None, "top") else "")))
-        if sc["problems"]:
-            print("   배치 문제: " + "; ".join(f"{S.PROBLEMS[k]} {a}" + (f" 위 {c}" if c else "") for k, a, c in sc["problems"]))
-        static = bag_markers(R)
-        frames = [item_markers(R, sim, sc, upto=k, labels=not args.no_labels) for k in range(0, len(sim["steps"]) + 1)]
-
-    try:
-        import rclpy
-        from rclpy.node import Node
-        from visualization_msgs.msg import Marker, MarkerArray
-    except ImportError:
-        sys.exit("ROS 2 (rclpy, visualization_msgs) 가 필요합니다 — 로봇 PC 에서 source ~/cobot2_ws/install/setup.bash 후 실행")
-
-    rclpy.init()
-    node = Node("packing_sim_rviz")
-    pub = node.create_publisher(MarkerArray, TOPIC, 10)
-    state = {"k": 0, "wait": 0.0}
-
-    from builtin_interfaces.msg import Time
-    stamp = Time()                   # 0 = RViz 가 가장 최근 TF 를 씀 (로봇 모델 없이 마커만 띄워도 경고 없음)
-
-    def publish():
-        arr = MarkerArray()
-        if state["k"] == 0:              # 처음부터 다시 시작할 때만 지움 (매번 지우면 깜빡임)
-            clear = Marker()
-            clear.header.frame_id, clear.action = args.frame, Marker.DELETEALL
-            arr.markers.append(clear)
-        arr.markers += to_msgs(static + frames[state["k"]], args.frame, stamp)
-        pub.publish(arr)
-
-    def tick():
-        publish()
-        last = len(frames) - 1
-        if state["k"] < last:
-            state["k"] += 1
-        elif not args.once:
-            state["wait"] += args.interval
-            if state["wait"] >= args.hold:
-                state["k"], state["wait"] = 0, 0.0
-
-    node.create_timer(args.interval, tick)
-    print(f"[sim_rviz] {TOPIC} 에 발행 중 (Fixed Frame: {args.frame}) — Ctrl+C 로 끝")
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+    if args.play:
+        with open(args.play, encoding="utf-8") as f:
+            data = json.load(f)
+        print("\n".join(data["summary"]), flush=True)
+        return play(data, args.interval, args.hold, args.once, args.world_tf)
+    data = compute(args)
+    print("\n".join(data["summary"]), flush=True)
+    if args.export:
+        with open(args.export, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        print(f"[sim_rviz] → {args.export}")
+        if args.rviz_config:
+            with open(args.rviz_config, "w", encoding="utf-8") as f:
+                f.write(rviz_config(data))
+            print(f"[sim_rviz] → {args.rviz_config}")
+        return data
+    return play(data, args.interval, args.hold, args.once, args.world_tf)
 
 
 if __name__ == "__main__":

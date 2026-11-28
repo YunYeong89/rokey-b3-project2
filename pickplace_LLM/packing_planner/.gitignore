@@ -4,3 +4,5 @@ __pycache__/
 data/plan_log.jsonl
 # 실험 결과 (실행할 때마다 생김 — 공유할 결과만 골라서 올리기)
 experiments/results/
+# run_mac.sh 가 만드는 파일
+experiments/rviz/.cache/
