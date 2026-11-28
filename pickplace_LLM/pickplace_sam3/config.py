@@ -36,10 +36,19 @@ EXTRA_ROBOT_PRODUCTS = {
 # 웹 목록에 아예 없는 상품 (pickplace 에서만 씀)
 NEW_PRODUCTS = [
     {"id": "cider", "name": "사이다", "emoji": "🥤", "category": "음료", "robot": True, "shelf": "upper",
-     "fragile": False, "deformable": False},
+     "fragile": False, "deformable": False,
+     "packing": {"rigid": True, "upright_only": False, "can_lie": True, "rolls_when_lying": True,
+                 "top_only": False, "stack_on_top": "light_only", "non_food": False}},
     {"id": "pepero", "name": "빼빼로", "emoji": "🍫", "category": "과자", "robot": True, "shelf": "upper",
-     "fragile": False, "deformable": False},      # LLM 음성 품목 '빼빼로' (크기는 예시값 — 실물로 재기)
+     "fragile": False, "deformable": False,      # LLM 음성 품목 '빼빼로' (크기는 예시값 — 실물로 재기)
+     "packing": {"rigid": False, "upright_only": False, "can_lie": True, "rolls_when_lying": False,
+                 "top_only": False, "stack_on_top": "no", "non_food": False}},
 ]
+# packing = 담는 순서를 정할 때 LLM 에 주는 담기 속성 (PICK_PRIORITY = "llm" 에서만 씀, products.json 상품도 같은 이름의 필드)
+#   rigid 단단함 / upright_only 세워야 함 / can_lie 눕혀도 됨 / rolls_when_lying 눕히면 구름 / top_only 맨 위 전용
+#   stack_on_top 위에 올려도 되나 ("yes" / "light_only" 가벼운 것만 / "no") / non_food 식품 아님
+#   깨짐(fragile)은 packing 에 넣지 않고 로봇이 쓰는 fragile 값(EXTRA_ROBOT_PRODUCTS 반영 후)을 그대로 씀
+#   packing 이 없는 상품은 보수적 기본값 (rigid false, top_only true, stack_on_top "no")
 # 키보드·명령에서 쓰는 다른 이름 → 상품 id
 PRODUCT_ALIASES = {
     "펩시": "cola", "pepsi": "cola", "코카콜라": "cola", "코크": "cola", "coke": "cola",
@@ -243,7 +252,13 @@ DEFAULT_SPEC = dict(weight=100, size=(80, 80, 80))   # 표에 없는 상품
 # ==================================================================== 8. 집는 우선순위 (가까운 → 무거운)
 # "near_heavy": 매대를 찍어서 주문 상품을 전부 찾은 뒤 ① 로봇에서 가까운 것 → ② 무거운 것 순서로 하나씩 집는다
 # "weight":     예전 방식 — 찍기 전에 7번 표(무게·크기)만 보고 순서를 정함
+# "llm":        LLM(../packing_planner)이 주문 전체를 보고 담는 순서를 정함 → 매대는 near_heavy 처럼 한 번 찍고,
+#               순서표에서 'LLM 순서가 가장 앞선 상품' 부터 집음 (같은 상품끼리는 가까운 것부터). LLM 실패 시 weight 순서
+#               (--priority llm 으로도 고를 수 있음, OpenAI 키: ../LLM_sam3/.env 또는 OPENAI_API_KEY)
 PICK_PRIORITY = "near_heavy"
+PRIORITIES = ("near_heavy", "weight", "llm")
+PLANNER_MODEL = "gpt-4o"           # llm 모드: 담는 순서를 정하는 모델
+PLANNER_TIMEOUT = 20.0             # llm 모드: 응답을 기다리는 최대 시간(초) — 넘으면 weight 순서로
 NEAR_ORIGIN = (0.0, 0.0)           # 거리를 재는 기준점 (base x, y mm) — (0, 0) = 로봇 받침 중심
 NEAR_TOL = 50.0                    # 가장 가까운 것과 거리 차이가 이 안(mm)이면 '똑같이 가깝다'고 보고 무거운 것을 먼저
 # 매대는 한 번 찍은 순서표대로 집는다 (상품마다 DINO 를 다시 돌리지 않음 — RViz 와 같이 돌리면 한 번에 20~45초)
