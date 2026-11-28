@@ -2,6 +2,8 @@
 
   python3 -m packing_planner.experiments.run_baseline                 # 전체 (호출 수 · 예상 비용을 보여 주고 확인)
   python3 -m packing_planner.experiments.run_baseline --limit 3       # 앞 바구니 3개만
+  python3 -m packing_planner.experiments.run_baseline --per-difficulty 1   # 난이도마다 1개씩 (파일 순서로 앞에서부터)
+  python3 -m packing_planner.experiments.run_baseline --ids medium_04 conflict_01   # 바구니 직접 고르기
   python3 -m packing_planner.experiments.run_baseline --model gpt-4o-mini --temps 0
   python3 -m packing_planner.experiments.evaluate results/baseline_<날짜>   # 그다음 평가
 
@@ -92,6 +94,25 @@ def sha(text):
 
 
 # ------------------------------------------------------------------ 호출 목록
+def select_baskets(baskets, ids=None, per_difficulty=None, limit=None):
+    """--ids (그 순서대로) → --per-difficulty (난이도마다 앞에서 N 개, 파일 순서 유지) → --limit"""
+    if ids:
+        by_id = {b["id"]: b for b in baskets}
+        missing = [i for i in ids if i not in by_id]
+        if missing:
+            sys.exit(f"시험지에 없는 바구니: {', '.join(missing)}")
+        baskets = [by_id[i] for i in dict.fromkeys(ids)]
+    if per_difficulty:
+        seen = {}
+        picked = []
+        for b in baskets:
+            seen[b["difficulty"]] = seen.get(b["difficulty"], 0) + 1
+            if seen[b["difficulty"]] <= per_difficulty:
+                picked.append(b)
+        baskets = picked
+    return baskets[:limit] if limit else baskets
+
+
 def plan_jobs(baskets, conditions, temps, repeats, n_shuffles, shuffle_temp, world):
     jobs = []
     for b in baskets:
@@ -229,7 +250,9 @@ def main(argv=None):
     ap.add_argument("--shuffles", type=int, default=3, help="입력 순서를 섞은 버전 수 (0 = 안 함)")
     ap.add_argument("--shuffle-temp", type=float, default=0.0)
     ap.add_argument("--conditions", nargs="+", default=list(CONDITIONS), choices=list(CONDITIONS))
-    ap.add_argument("--limit", type=int, default=None, help="앞에서부터 바구니 N 개만")
+    ap.add_argument("--limit", type=int, default=None, help="앞에서부터 바구니 N 개만 (--ids · --per-difficulty 를 고른 뒤 적용)")
+    ap.add_argument("--ids", nargs="+", default=None, help="이 바구니들만 (id)")
+    ap.add_argument("--per-difficulty", type=int, default=None, help="난이도마다 N 개씩 (파일 순서로 앞에서부터)")
     ap.add_argument("--baskets", default=B.BASKETS_FILE)
     ap.add_argument("--out", default=None, help="결과 폴더 (같은 폴더면 이어서 돌림)")
     ap.add_argument("--workers", type=int, default=4, help="동시 호출 수")
@@ -242,14 +265,16 @@ def main(argv=None):
     problems = B.check(baskets, set(world[0]))
     if problems:
         sys.exit("시험지 문제:\n" + "\n".join(problems))
-    if args.limit:
-        baskets = baskets[:args.limit]
+    baskets = select_baskets(baskets, args.ids, args.per_difficulty, args.limit)
     jobs = plan_jobs(baskets, args.conditions, args.temps, args.repeats, args.shuffles, args.shuffle_temp, world)
-    out_dir = args.out or os.path.join(RESULTS_DIR, f"baseline_{datetime.now():%Y%m%d_%H%M}" + (f"_limit{args.limit}" if args.limit else ""))
+    tag = "".join([f"_ids{len(args.ids)}" if args.ids else "", f"_per{args.per_difficulty}" if args.per_difficulty else "",
+                   f"_limit{args.limit}" if args.limit else ""])
+    out_dir = args.out or os.path.join(RESULTS_DIR, f"baseline_{datetime.now():%Y%m%d_%H%M}{tag}")
     todo = len(jobs) - len(done_keys(os.path.join(out_dir, "raw.jsonl")))
     tin, tout, cost = estimate([j for j in jobs], args.model)
     n_orig = sum(j["variant"] == "orig" for j in jobs)
     print(f"시험지: {len(baskets)}개 바구니 (상태: {meta.get('status', '?')}) / 조건 {', '.join(args.conditions)} / 모델 {args.model}")
+    print("바구니: " + ", ".join(f"{b['id']}({B.DIFFICULTY[b['difficulty']]})" for b in baskets))
     print(f"호출: 전체 {len(jobs)} (원래 순서 {n_orig} = 바구니 × 조건 × temperature {args.temps} × 반복 {args.repeats}"
           f" [+기준], 섞은 순서 {len(jobs) - n_orig}) / 이번에 할 것 {todo}")
     print(f"예상 토큰: 입력 약 {tin:,} · 출력 약 {tout:,} → 예상 비용 약 "

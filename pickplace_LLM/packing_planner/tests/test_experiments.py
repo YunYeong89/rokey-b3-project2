@@ -195,3 +195,15 @@ def test_run_and_evaluate_end_to_end(tmp_path):
     assert "검수 전" in html_text and "<svg" in html_text and "details.html" in html_text
     details = (out / "details.html").read_text(encoding="utf-8")
     assert "id='easy_01'" in details and "LLM 이 쓴 이유" in details and "섞은 입력 순서" in details
+
+
+def test_select_baskets():
+    from packing_planner.experiments import run_baseline as R
+    _, baskets = B.load()
+    per1 = R.select_baskets(baskets, per_difficulty=1)
+    assert [b["id"] for b in per1] == ["easy_01", "medium_01", "conflict_01", "many_01", "new_01"]
+    assert len(R.select_baskets(baskets, per_difficulty=2)) == 10
+    assert [b["id"] for b in R.select_baskets(baskets, ids=["new_02", "easy_03"])] == ["new_02", "easy_03"]
+    assert [b["id"] for b in R.select_baskets(baskets, per_difficulty=1, limit=2)] == ["easy_01", "medium_01"]
+    with pytest.raises(SystemExit):
+        R.select_baskets(baskets, ids=["없음"])

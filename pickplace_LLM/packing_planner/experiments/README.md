@@ -8,7 +8,8 @@
    고친 뒤 `python3 -m packing_planner.experiments.baskets check` → `... baskets review` (표 다시 만들기), 맨 위 `_meta.status` 를 `"검수 완료"` 로.
 2. **두 번째 사람** — `test_baskets_blank.jsonl` 의 `must_before` 를 첫 번째 답을 보지 않고 채움 (평가 때 일치율 계산).
 3. **실행** — `python3 -m packing_planner.experiments.run_baseline` (호출 수 · 예상 비용을 보여 주고 확인). 일부만: `--limit 3`
-4. **평가** — `python3 -m packing_planner.experiments.evaluate packing_planner/experiments/results/baseline_<날짜>` → `report.html`, `summary.csv`
+3-1. 일부만 고르기: `--per-difficulty 1` (난이도마다 1개), `--ids medium_04 conflict_01` (직접 고르기), `--limit N` (앞에서 N개)
+4. **평가** — `python3 -m packing_planner.experiments.evaluate packing_planner/experiments/results/baseline_<날짜>` → `report.html`, `details.html` (바구니별 결과), `summary.csv`
 
 ## 파일
 | 파일 | 내용 |
