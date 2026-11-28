@@ -94,11 +94,14 @@ def item_markers(R, sim, sc, upto=None, labels=True):
         h = max(p.top - p.base, 1.0) / 1000
         z = fz + p.base / 1000 + h / 2
         kind = "bad" if p.pid in bad else "stacked" if sc["supports"][i] else "floor"
-        if p.pid in ROUND and s["mode"] == "lying":               # 눕힌 캔: 축 = 자리의 긴 변 방향, 지름 = 놓인 높이
+        it = R.pp.item_spec(p.pid) if p.pid in ROUND else None     # 원통은 상품 표의 실제 크기 (자리는 여유가 붙어 더 큼)
+        if it is not None and s["mode"] == "lying":               # 눕힌 캔: 축 = 자리의 긴 변 방향
             axis = cfg.BASKET_YAW + (0.0 if du >= dv else 90.0)
-            shape = {"type": "cylinder", "quat": _quat_lying(axis), "scale": (h, h, max(du, dv))}
-        elif p.pid in ROUND:                                       # 세운 원통: 지름 = 자리의 짧은 변
-            shape = {"type": "cylinder", "quat": (0.0, 0.0, 0.0, 1.0), "scale": (min(du, dv), min(du, dv), h)}
+            d = it.width / 1000
+            shape = {"type": "cylinder", "quat": _quat_lying(axis), "scale": (d, d, max(it.length, it.height) / 1000)}
+        elif it is not None:                                       # 세운 원통
+            d = it.width / 1000
+            shape = {"type": "cylinder", "quat": (0.0, 0.0, 0.0, 1.0), "scale": (d, d, h)}
         else:
             shape = {"type": "cube", "quat": _quat_yaw(cfg.BASKET_YAW), "scale": (du, dv, h)}
         out.append({"ns": "items", "id": s["k"], "pos": (p.x / 1000, p.y / 1000, z), "color": COLORS[kind], **shape})
