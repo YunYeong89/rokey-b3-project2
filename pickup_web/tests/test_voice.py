@@ -23,7 +23,7 @@ class FakeRobot:
     def __init__(self):
         self.sent, self.svc, self.bag_reply = [], None, None
 
-    def send_order(self, oid, items, source="web"): self.sent.append(("order", oid, items, source))
+    def send_order(self, oid, items, source="web", stock=None): self.sent.append(("order", oid, items, source)); self.stock = stock
     def send_choice(self, data): self.sent.append(("choice", data))
     def request_scan(self): pass
     def send_pickup(self, oid, code): self.sent.append(("pickup", oid, code))
@@ -53,6 +53,7 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(o["source"], "voice")
         self.assertEqual(self.robot.sent[0], ("order", o["order_id"], {"cola": 2, "tuna_can": 1}, "voice"))
         self.assertEqual(self.svc.orders.get(o["order_id"])["items"], {"cola": 2, "tuna_can": 1})
+        self.assertEqual(self.robot.stock, {"cola": self.stock("cola")[0], "tuna_can": self.stock("tuna_can")[0]})   # 장부 진열 재고도 보냄
         with self.assertRaises(BusyError):                                     # 로봇이 바쁘면 다음 주문은 거절
             self.svc.place_order({"cider": 1}, source="voice")
 

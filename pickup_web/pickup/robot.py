@@ -37,8 +37,9 @@ class RobotLink:
     def _pub(self, pub, data):
         pub.publish(self.String(data=json.dumps(data, ensure_ascii=False)))
 
-    def send_order(self, oid, items, source="web"):   # source: web(주문마다 새 봉투) / voice(같은 봉투에 이어 담기)
-        self._pub(self.pub_order, {"order_id": oid, "items": items, "source": source})
+    def send_order(self, oid, items, source="web", stock=None):
+        """source: web(주문마다 새 봉투) / voice(같은 봉투에 이어 담기). stock: 장부 진열 재고 (가상 로봇이 매대를 맞춤)"""
+        self._pub(self.pub_order, {"order_id": oid, "items": items, "source": source, "stock": stock or {}})
     def send_choice(self, data):      self._pub(self.pub_choice, data)
     def request_scan(self):           self._pub(self.pub_scan, {"reason": "manual"})
     def send_pickup(self, oid, code): self._pub(self.pub_pickup, {"order_id": oid, "pickup_code": code})
@@ -55,7 +56,7 @@ class MockRobot:
         self.choice = None
         print("[web] 데모 모드 (로봇 없음)")
 
-    def send_order(self, oid, items, source="web"):
+    def send_order(self, oid, items, source="web", stock=None):
         threading.Thread(target=self._run, args=(oid, dict(items)), daemon=True).start()
 
     def send_choice(self, data):

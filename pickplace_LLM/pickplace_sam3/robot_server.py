@@ -7,7 +7,8 @@
   python3 robot_server.py --sim --speed 5 --priority weight
 
 웹과 주고받는 토픽 (std_msgs/String, JSON) — pickup_web/pickup/robot.py 와 같음
-  받기  /order {order_id, items, source}    → 재고 확인 → (부족하면 /order_choice 기다림) → LLM 순서 → 집어 담기
+  받기  /order {order_id, items, source, stock}  → 재고 확인 → (부족하면 /order_choice 기다림) → LLM 순서 → 집어 담기
+                                            stock: 웹 장부의 진열 재고 — 가상(--sim)에서만 매대를 여기에 맞춤 (실제 로봇은 카메라로 셈)
                                             source: web = 주문마다 새 봉투 / voice = 같은 봉투에 이어 담기 ("새 봉투" 명령 전까지)
         /order_choice {order_id, choice, substitute}     choice: cancel / substitute / 그 밖(있는 만큼)
         /scan_request                       → /vision_count {pid: 매대 개수}
@@ -96,7 +97,8 @@ class SimBackend:
         for shelf in sorted({self.info[p].get("shelf", "upper") for p in pids if p in self.info}):
             self.pp.move_to_view(shelf)                      # 실제처럼 매대를 보러 감
         self.arm.home()
-        return {pid: len(self.shelf.slots.get(pid, [])) for pid in pids}
+        counts = self.shelf.counts()
+        return {pid: counts.get(pid, 0) for pid in pids}
 
     def sequence(self, items):
         if config.PICK_PRIORITY == "llm":
@@ -301,6 +303,10 @@ class RobotServer:
                 if kind == "order":
                     if data.get("source", "web") != "voice":      # 웹 주문은 손님마다 봉투가 따로
                         self.backend.new_bag()
+                    if data.get("stock") and hasattr(self.backend, "shelf"):   # 가상: 매대를 웹 장부 진열 재고에 맞춤
+                        changed = self.backend.shelf.sync(data["stock"])
+                        if changed:
+                            self.node.get_logger().info("가상 매대를 웹 재고에 맞춤: " + ", ".join(f"{p} {a}→{b}" for p, (a, b) in changed.items()))
                     self.run_order(data["order_id"], data["items"])
                 elif kind == "scan":
                     self.send(self.pub_vision, self.backend.counts(sorted(self.robot_ids)))

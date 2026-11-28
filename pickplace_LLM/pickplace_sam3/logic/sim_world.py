@@ -43,11 +43,14 @@ def virtual_map(placed):
 
 
 class VirtualShelf:
-    """products 의 shelf · stock 대로 진열. 상품마다 한 줄(y), 같은 상품은 앞에서 뒤로(x). 긴 변은 앞뒤(x) 방향"""
+    """products 의 shelf · stock 대로 진열. 상품마다 한 줄(y), 같은 상품은 앞에서 뒤로(x). 긴 변은 앞뒤(x) 방향.
+    편의점 음료 냉장고처럼 '앞으로 밀려 나오는' 매대: 깊이에 다 안 들어가는 재고는 뒤에 숨어 있다가 앞의 것을 꺼내면 앞으로 나옴
+    (그래서 개수는 웹 재고와 같고, 화면에는 깊이에 들어가는 만큼만 보임)"""
 
     def __init__(self, products, item_spec, stock=None):
         self.item_spec = item_spec
-        self.slots = {}                                  # pid → [슬롯 dict, ...] (앞쪽부터)
+        self.cols = {}                                   # pid → 줄 정보 (칸 · y · 첫 상품 x · 크기 · 보이는 개수)
+        self.count = {}                                  # pid → 매대 개수 (숨은 재고 포함)
         shown = [p for p in products if (p.get("shelf") or "upper") in SHELF_Z and p.get("registered", True)]   # 시험 상품은 빼고
         front = [p for p in shown if front_grasp.is_front(p["id"])]       # 정면 상품은 줄의 양 끝으로
         rest = [p for p in shown if not front_grasp.is_front(p["id"])]
@@ -59,30 +62,46 @@ class VirtualShelf:
         for p in shown:
             shelf = p.get("shelf") or "upper"
             it = item_spec(p["id"], p)
-            n = int((stock or {}).get(p["id"], p.get("stock", 0)))
-            width = it.width
-            cy = y[shelf] + width / 2
-            y[shelf] += width + COLUMN_GAP
-            back = FRONT_GRASP_BACK if front_grasp.is_front(p["id"]) else 0.0
-            slots, x = [], SHELF_FRONT_X[shelf] + 20.0 + back
-            for _ in range(n):
-                if x + it.length > SHELF_FRONT_X[shelf] + SHELF_DEPTH[shelf] + back:
-                    break
-                slots.append({"pid": p["id"], "shelf": shelf, "x": x + it.length / 2, "y": cy, "z": SHELF_Z[shelf],
-                              "length": it.length, "width": it.width, "height": it.height})
-                x += it.length + ROW_GAP
-            self.slots[p["id"]] = slots
+            cy = y[shelf] + it.width / 2
+            y[shelf] += it.width + COLUMN_GAP
+            x0 = SHELF_FRONT_X[shelf] + 20.0 + (FRONT_GRASP_BACK if front_grasp.is_front(p["id"]) else 0.0)
+            room = SHELF_DEPTH[shelf] - 20.0
+            visible = max(1, int((room + ROW_GAP) // (it.length + ROW_GAP)))
+            self.cols[p["id"]] = {"shelf": shelf, "y": cy, "x0": x0, "length": it.length, "width": it.width,
+                                  "height": it.height, "visible": visible}
+            self.count[p["id"]] = int((stock or {}).get(p["id"], p.get("stock", 0)))
+
+    def slot(self, pid, k=0):
+        """앞에서 k 번째 상품 자리"""
+        c = self.cols[pid]
+        return {"pid": pid, "shelf": c["shelf"], "x": c["x0"] + k * (c["length"] + ROW_GAP) + c["length"] / 2, "y": c["y"],
+                "z": SHELF_Z[c["shelf"]], "length": c["length"], "width": c["width"], "height": c["height"]}
+
+    def visible_slots(self):
+        """화면에 보이는 상품 (깊이에 들어가는 만큼)"""
+        return [self.slot(pid, k) for pid, n in self.count.items() for k in range(min(n, self.cols[pid]["visible"]))]
 
     def counts(self, pids=None):
-        return {pid: len(s) for pid, s in self.slots.items() if pids is None or pid in pids}
+        return {pid: n for pid, n in self.count.items() if pids is None or pid in pids}
 
     def take(self, pid):
-        """맨 앞 상품 하나를 꺼냄 → 슬롯 또는 None"""
-        s = self.slots.get(pid) or []
-        return s.pop(0) if s else None
+        """맨 앞 상품 하나를 꺼냄 → 슬롯 또는 None (뒤의 것이 앞으로 밀려 나옴)"""
+        if self.count.get(pid, 0) <= 0:
+            return None
+        self.count[pid] -= 1
+        return self.slot(pid, 0)
 
     def put_back(self, slot):
-        self.slots.setdefault(slot["pid"], []).insert(0, slot)
+        self.count[slot["pid"]] = self.count.get(slot["pid"], 0) + 1
+
+    def sync(self, stock):
+        """웹 재고(장부)에 맞춤 → 바뀐 것 {pid: (전, 후)} (가상에서만 — 직원이 웹에서 진열을 채운 것을 반영)"""
+        changed = {}
+        for pid, n in stock.items():
+            if pid in self.count and int(n) != self.count[pid]:
+                changed[pid] = (self.count[pid], max(int(n), 0))
+                self.count[pid] = max(int(n), 0)
+        return changed
 
     def grasp(self, slot, fragile=False):
         """슬롯 상품을 집는 pick 인자 — 캔 · 컵라면은 정면에서 수평, 나머지는 위에서"""
@@ -120,21 +139,20 @@ COLORS = {"shelf_item": (0.55, 0.62, 0.75, 0.9), "held": (0.95, 0.75, 0.15, 0.95
 def world_markers(shelf, placed, lying_ids, held=None, tcp=None, status=""):
     """매대 판 · 매대 상품 · 봉투 테두리 · 넣은 상품 · 쥔 상품 · 상태 글자 → 마커 dict 목록 (단위 m, base_link)"""
     out = []
-    for name, z in SHELF_Z.items():                                   # 매대 판
-        ys = [s["y"] for slots in shelf.slots.values() for s in slots if s["shelf"] == name] or [0.0]
+    for name, z in SHELF_Z.items():                                   # 매대 판 (상품이 다 팔려도 판은 그대로)
+        cols = [(pid, c) for pid, c in shelf.cols.items() if c["shelf"] == name]
+        ys = [c["y"] for _, c in cols] or [0.0]
         y0, y1 = min(ys) - 80, max(ys) + 80
-        deep = SHELF_DEPTH[name] + (FRONT_GRASP_BACK if any(front_grasp.is_front(s["pid"]) for slots in shelf.slots.values()
-                                                             for s in slots if s["shelf"] == name) else 0.0)
+        deep = SHELF_DEPTH[name] + (FRONT_GRASP_BACK if any(front_grasp.is_front(pid) for pid, _ in cols) else 0.0)
         out.append({"ns": "plank", "id": len(out), "type": "cube",
                     "pos": ((SHELF_FRONT_X[name] + deep / 2) / 1000, (y0 + y1) / 2000, (z - 10) / 1000),
                     "quat": (0, 0, 0, 1), "scale": (deep / 1000, (y1 - y0) / 1000, 0.02), "color": COLORS["plank"]})
-    k = 0
-    for slots in shelf.slots.values():                                # 매대 상품
-        for s in slots:
-            t, sc = _shape(s["pid"], s["length"], s["width"], s["height"])
-            out.append({"ns": "shelf", "id": k, "type": t, "pos": (s["x"] / 1000, s["y"] / 1000, (s["z"] + s["height"] / 2) / 1000),
-                        "quat": (0, 0, 0, 1), "scale": sc, "color": COLORS["shelf_item"]})
-            k += 1
+    for k, s in enumerate(shelf.visible_slots()):                     # 매대 상품 (보이는 것만)
+        t, sc = _shape(s["pid"], s["length"], s["width"], s["height"])
+        out.append({"ns": "shelf", "id": k, "type": t, "pos": (s["x"] / 1000, s["y"] / 1000, (s["z"] + s["height"] / 2) / 1000),
+                    "quat": (0, 0, 0, 1), "scale": sc, "color": COLORS["shelf_item"]})
+    for k in range(len(shelf.visible_slots()), 80):                   # 줄어든 매대 상품 마커는 지움
+        out.append({"ns": "shelf", "id": k, "type": "delete"})
     # 봉투
     cx, cy, fz = (v / 1000 for v in config.BASKET_CENTER[:3])
     L, W = (v / 1000 for v in config.BASKET_SIZE)
