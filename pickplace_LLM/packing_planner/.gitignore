@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+# 호출 기록 (실행할 때마다 늘어남)
+data/plan_log.jsonl
