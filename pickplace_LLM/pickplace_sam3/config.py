@@ -29,25 +29,14 @@ LAST_BASKET_IMAGE = os.path.join(DATA_DIR, "last_basket.png")         # 마지�
 #   이 폴더 밖 파일은 읽지 않는다 (pickplace_LLM 폴더 하나만 있으면 돌게)
 LOCAL_PRODUCTS_FILE = os.path.join(DATA_DIR, "products.json")
 # 웹 목록에서 robot: false 지만 pickplace 로봇이 집을 상품 → products.json 값 위에 덮어쓸 값 (웹 파일은 바꾸지 않음)
-EXTRA_ROBOT_PRODUCTS = {
-    "cola":      {"shelf": "upper"},                    # 콜라 범주 = 코카콜라 + 펩시 (DINO_PROMPTS 에 두 이름)
-    "cup_ramen": {"shelf": "upper", "fragile": True},   # 종이컵이라 세게 쥐면 찌그러짐 → 약하게·천천히, 위에 안 쌓음
-}
-# 웹 목록에 아예 없는 상품 (pickplace 에서만 씀)
-NEW_PRODUCTS = [
-    {"id": "cider", "name": "사이다", "emoji": "🥤", "category": "음료", "robot": True, "shelf": "upper",
-     "fragile": False, "deformable": False,
-     "packing": {"rigid": True, "upright_only": False, "can_lie": True, "rolls_when_lying": True,
-                 "top_only": False, "stack_on_top": "light_only", "non_food": False}},
-    {"id": "pepero", "name": "빼빼로", "emoji": "🍫", "category": "과자", "robot": True, "shelf": "upper",
-     "fragile": False, "deformable": False,      # LLM 음성 품목 '빼빼로' (크기는 예시값 — 실물로 재기)
-     "packing": {"rigid": False, "upright_only": False, "can_lie": True, "rolls_when_lying": False,
-                 "top_only": False, "stack_on_top": "no", "non_food": False}},
-]
+#   (콜라 · 컵라면은 이제 웹 목록에서도 robot: true — 비워 둠. 예: {"water": {"shelf": "lower"}})
+EXTRA_ROBOT_PRODUCTS = {}
+# 웹 목록에 아예 없는 상품 (pickplace 에서만 씀) — 사이다 · 빼빼로는 이제 웹 목록에 있음. 형식은 products.json 항목과 같음
+NEW_PRODUCTS = []
 # packing = 담는 순서를 정할 때 LLM 에 주는 담기 속성 (PICK_PRIORITY = "llm" 에서만 씀, products.json 상품도 같은 이름의 필드)
 #   rigid 단단함 / upright_only 세워야 함 / can_lie 눕혀도 됨 / rolls_when_lying 눕히면 구름 / top_only 맨 위 전용
 #   stack_on_top 위에 올려도 되나 ("yes" / "light_only" 가벼운 것만 / "no") / non_food 식품 아님
-#   깨짐(fragile)은 packing 에 넣지 않고 로봇이 쓰는 fragile 값(EXTRA_ROBOT_PRODUCTS 반영 후)을 그대로 씀
+#   깨짐(fragile)은 packing 에 넣지 않고 로봇이 쓰는 fragile 값(products.json, EXTRA_ROBOT_PRODUCTS 반영 후)을 그대로 씀
 #   packing 이 없는 상품은 보수적 기본값 (rigid false, top_only true, stack_on_top "no")
 # 키보드·명령에서 쓰는 다른 이름 → 상품 id
 PRODUCT_ALIASES = {
