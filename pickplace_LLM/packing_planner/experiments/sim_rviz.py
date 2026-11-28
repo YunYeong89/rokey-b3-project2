@@ -33,10 +33,22 @@ COLORS = {"floor": (0.18, 0.62, 0.56, 0.85), "stacked": (0.05, 0.40, 0.36, 0.90)
           "skip": (0.95, 0.25, 0.20, 1.0), "plate": (0.75, 0.75, 0.75, 0.25)}
 
 
+# 둥근 상품 → 원통으로 그림 (나머지는 상자). 컵라면 · 바나나우유는 원통으로 근사
+ROUND = {"tuna_can", "cola", "cider", "cup_ramen", "beer_can", "water_500ml", "water_2l", "soju_bottle",
+         "glass_bottle", "banana_milk", "cup_coffee"}
+
+
 # ------------------------------------------------------------------ 마커 계산 (ROS 없이 — 테스트 가능)
 def _quat_yaw(deg):
     a = math.radians(deg) / 2
     return (0.0, 0.0, math.sin(a), math.cos(a))
+
+
+def _quat_lying(deg):
+    """원통 축(마커의 z)을 수평 방향 deg 로 눕힘 = z 축으로 deg 돌린 뒤 y 축으로 90°"""
+    a = math.radians(deg) / 2
+    k = math.sqrt(0.5)
+    return (-math.sin(a) * k, math.cos(a) * k, math.sin(a) * k, math.cos(a) * k)
 
 
 def bag_markers(R):
@@ -82,8 +94,14 @@ def item_markers(R, sim, sc, upto=None, labels=True):
         h = max(p.top - p.base, 1.0) / 1000
         z = fz + p.base / 1000 + h / 2
         kind = "bad" if p.pid in bad else "stacked" if sc["supports"][i] else "floor"
-        out.append({"ns": "items", "id": s["k"], "type": "cube", "pos": (p.x / 1000, p.y / 1000, z),
-                    "quat": _quat_yaw(cfg.BASKET_YAW), "scale": (du, dv, h), "color": COLORS[kind]})
+        if p.pid in ROUND and s["mode"] == "lying":               # 눕힌 캔: 축 = 자리의 긴 변 방향, 지름 = 놓인 높이
+            axis = cfg.BASKET_YAW + (0.0 if du >= dv else 90.0)
+            shape = {"type": "cylinder", "quat": _quat_lying(axis), "scale": (h, h, max(du, dv))}
+        elif p.pid in ROUND:                                       # 세운 원통: 지름 = 자리의 짧은 변
+            shape = {"type": "cylinder", "quat": (0.0, 0.0, 0.0, 1.0), "scale": (min(du, dv), min(du, dv), h)}
+        else:
+            shape = {"type": "cube", "quat": _quat_yaw(cfg.BASKET_YAW), "scale": (du, dv, h)}
+        out.append({"ns": "items", "id": s["k"], "pos": (p.x / 1000, p.y / 1000, z), "color": COLORS[kind], **shape})
         if labels:
             # 띄어쓰기 없이: RViz2 글자 마커는 (맥 등에서) 띄어쓰기를 아주 넓게 그려 '1' 과 'bread' 가 멀리 떨어져 보임
             mode = {"lying": "[lying]", "upright": "[side_grip]", "drop": "[drop]"}.get(s["mode"], "")
@@ -215,7 +233,7 @@ def to_msgs(markers, frame, stamp):
     from geometry_msgs.msg import Point
     from std_msgs.msg import ColorRGBA
     from visualization_msgs.msg import Marker
-    types = {"cube": Marker.CUBE, "lines": Marker.LINE_LIST, "text": Marker.TEXT_VIEW_FACING}
+    types = {"cube": Marker.CUBE, "cylinder": Marker.CYLINDER, "lines": Marker.LINE_LIST, "text": Marker.TEXT_VIEW_FACING}
     out = []
     for m in markers:
         msg = Marker()

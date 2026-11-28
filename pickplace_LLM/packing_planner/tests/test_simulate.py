@@ -106,7 +106,7 @@ def test_rviz_markers(env):
     cx, cy, fz = (v / 1000 for v in R.config.BASKET_CENTER[:3])
     assert all(abs(p[2] - fz) < 1e-9 or p[2] > fz for p in lines[0]["points"])
     frames = [V.item_markers(R, sim, sc, upto=k) for k in range(4)]
-    cubes = [[m for m in f if m["type"] == "cube"] for f in frames]
+    cubes = [[m for m in f if m["ns"] == "items"] for f in frames]
     assert [len(c) for c in cubes] == [0, 1, 2, 2]                    # 생수(210mm)는 못 넣음
     egg, snack = cubes[2]
     assert snack["pos"][2] > egg["pos"][2]                              # 과자가 계란 위 (FRAGILE_TOP_MAX_G)
@@ -125,3 +125,24 @@ def test_rviz_labels_have_no_spaces(env):
     texts = [m["text"] for m in V.item_markers(R, sim, S.score(R, sim, info)) if m["type"] == "text"]
     assert texts and all(" " not in t for t in texts)
     assert "1.cola[lying]" in texts
+
+
+def test_rviz_round_items_are_cylinders(env):
+    """참치캔(세움) · 콜라(눕힘)는 원통, 계란은 상자. 크기는 상품 실제 크기 (자리의 안전 여유 뺌)"""
+    import math
+    from packing_planner.experiments import sim_rviz as V
+    R, info = env
+    sim = S.simulate(R, ["tuna_can", "cola", "egg_pack"], info)
+    items = {m["id"]: m for m in V.item_markers(R, sim, S.score(R, sim, info)) if m["ns"] == "items"}
+    tuna, cola = items[1], items[2]
+    assert tuna["type"] == "cylinder" and tuna["scale"][0] == pytest.approx(0.085) and tuna["scale"][2] == pytest.approx(0.045)
+    assert tuna["quat"] == (0.0, 0.0, 0.0, 1.0)
+    assert sim["steps"][1]["mode"] == "lying" and cola["type"] == "cylinder"
+    assert cola["scale"][0] == pytest.approx(0.066, abs=0.002) and cola["scale"][2] > 0.11    # 지름 66, 길이 ≈ 캔 높이
+    x, y, z, w = cola["quat"]
+    assert abs(x * x + y * y + z * z + w * w - 1) < 1e-9 and abs(w) < 0.99                     # 눕힘 (단위 쿼터니언)
+    egg_sim = S.simulate(R, ["egg_pack"], info)                                                  # (작은 봉투라 위 주문에선 계란 자리 없음)
+    egg = [m for m in V.item_markers(R, egg_sim, S.score(R, egg_sim, info)) if m["ns"] == "items"][0]
+    assert egg["type"] == "cube"
+    # 눕힌 원통의 축(마커 z) 이 수평인지: 회전한 z 축의 z 성분 = 1 - 2(x² + y²)
+    assert abs(1 - 2 * (x * x + y * y)) < 1e-9
