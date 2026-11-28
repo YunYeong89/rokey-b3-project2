@@ -74,7 +74,7 @@ def item_markers(R, sim, sc, upto=None, labels=True):
             break
         p = s["placed"]
         if p is None:
-            skipped.append(f"{s['k']} {s['pid']}")
+            skipped.append(f"{s['k']}.{s['pid']}")
             continue
         i = index[id(p)]
         du = max(p.du - 2 * cfg.SPOT_SAFETY, 5.0) / 1000     # 자리(안전 여유 포함) → 상품 크기
@@ -85,14 +85,15 @@ def item_markers(R, sim, sc, upto=None, labels=True):
         out.append({"ns": "items", "id": s["k"], "type": "cube", "pos": (p.x / 1000, p.y / 1000, z),
                     "quat": _quat_yaw(cfg.BASKET_YAW), "scale": (du, dv, h), "color": COLORS[kind]})
         if labels:
-            mode = {"lying": " (lying)", "upright": " (side grip)", "drop": " (drop)"}.get(s["mode"], "")
+            # 띄어쓰기 없이: RViz2 글자 마커는 (맥 등에서) 띄어쓰기를 아주 넓게 그려 '1' 과 'bread' 가 멀리 떨어져 보임
+            mode = {"lying": "[lying]", "upright": "[side_grip]", "drop": "[drop]"}.get(s["mode"], "")
             out.append({"ns": "labels", "id": s["k"], "type": "text", "pos": (p.x / 1000, p.y / 1000, fz + p.top / 1000 + 0.02),
-                        "scale": (0, 0, 0.018), "color": COLORS["text"], "text": f"{s['k']} {p.pid}{mode}"})
+                        "scale": (0, 0, 0.018), "color": COLORS["text"], "text": f"{s['k']}.{p.pid}{mode}"})
     if skipped:
         cx, cy = (v / 1000 for v in cfg.BASKET_CENTER[:2])
         out.append({"ns": "skipped", "id": 0, "type": "text",
                     "pos": (cx, cy - cfg.BASKET_SIZE[1] / 2000 - 0.06, fz + 0.03), "scale": (0, 0, 0.02),
-                    "color": COLORS["skip"], "text": "NOT PLACED: " + ", ".join(skipped)})
+                    "color": COLORS["skip"], "text": "NOT_PLACED:" + ",".join(skipped)})
     return out
 
 

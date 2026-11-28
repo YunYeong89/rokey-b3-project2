@@ -115,3 +115,13 @@ def test_rviz_markers(env):
     skipped = [m for m in frames[3] if m["ns"] == "skipped"]
     assert skipped and "water_500ml" in skipped[0]["text"]
     assert all(m["scale"][0] < 0.3 for m in cubes[2])                   # 단위 m (mm 를 그대로 넣지 않았는지)
+
+
+def test_rviz_labels_have_no_spaces(env):
+    """RViz2 글자 마커는 띄어쓰기를 아주 넓게 그려서 라벨이 둘로 갈라져 보임 → 라벨에 띄어쓰기 없음"""
+    from packing_planner.experiments import sim_rviz as V
+    R, info = env
+    sim = S.simulate(R, ["cola", "egg_pack", "snack_bag", "water_500ml"], info)
+    texts = [m["text"] for m in V.item_markers(R, sim, S.score(R, sim, info)) if m["type"] == "text"]
+    assert texts and all(" " not in t for t in texts)
+    assert "1.cola[lying]" in texts
