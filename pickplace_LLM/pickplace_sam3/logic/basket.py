@@ -371,7 +371,8 @@ class BasketMap:
         return None
 
     def _stack_allowed(self, item, a, b, cu, cv, base):
-        """쌓을 때: 받침이 되는 '우리가 넣은 물건' 중 깨지기 쉬운 것 / 더 가벼운 것이 있으면 안 됨"""
+        """쌓을 때: 받침이 되는 '우리가 넣은 물건' 중 깨지기 쉬운 것 / 더 가벼운 것이 있으면 안 됨
+        (깨지기 쉬운 것 위라도 FRAGILE_TOP_MAX_G 이하로 아주 가벼운 상품은 됨 — 계란 위 과자)"""
         if base <= config.OCCUPIED_HEIGHT or not self.placed:
             return True
         area = np.zeros((self.nu, self.nv), bool)
@@ -380,7 +381,7 @@ class BasketMap:
         for p in self.placed:
             if abs(p.top - base) > config.SUPPORT_TOL + 10 or not (self._footprint_mask(p.x, p.y, p.du, p.dv) & area).any():
                 continue                                                  # 이 물건 위에 얹히는 게 아님
-            if config.NO_STACK_ON_FRAGILE and p.fragile:
+            if config.NO_STACK_ON_FRAGILE and p.fragile and item.weight > config.FRAGILE_TOP_MAX_G:
                 return False
             if config.NO_HEAVIER_ON_LIGHTER and p.weight < item.weight:
                 return False

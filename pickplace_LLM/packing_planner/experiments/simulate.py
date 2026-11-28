@@ -73,11 +73,13 @@ class FakeArm:
 
 
 @contextlib.contextmanager
-def _patched(R, extra_specs, bag=None):
+def _patched(R, extra_specs, bag=None, fragile_top_max=None):
     """실험용 상품의 무게 · 크기를 로봇 표(PRODUCT_SPECS)에 잠깐 넣고, 봉투 그림 저장은 끔. bag=(가로, 세로) 면 봉투 크기도 잠깐 바꿈"""
-    old_bag = R.config.BASKET_SIZE
+    old_bag, old_ft = R.config.BASKET_SIZE, getattr(R.config, "FRAGILE_TOP_MAX_G", 0.0)
     if bag:
         R.config.BASKET_SIZE = tuple(float(v) for v in bag)
+    if fragile_top_max is not None:                    # 깨지는 상품 위에 올려도 되는 무게 (로봇 config 값 대신)
+        R.config.FRAGILE_TOP_MAX_G = float(fragile_top_max)
     specs = R.config.PRODUCT_SPECS
     added = {pid: s for pid, s in extra_specs.items() if pid not in specs}
     specs.update(added)
@@ -90,6 +92,7 @@ def _patched(R, extra_specs, bag=None):
             specs.pop(pid, None)
         R.basket.BasketMap.draw = draw
         R.config.BASKET_SIZE = old_bag
+        R.config.FRAGILE_TOP_MAX_G = old_ft
 
 
 def world(R):
@@ -339,7 +342,7 @@ svg .t{{font-size:11px;fill:var(--ink);font-weight:600}} svg .s{{font-size:10px;
 </style></head><body><div class=wrap id=top>
 <h1>배치 시뮬레이션 — 순서대로 넣으면 봉투 안이 어떻게 되나 (봉투 {cfg.BASKET_SIZE[0]:.0f}×{cfg.BASKET_SIZE[1]:.0f}mm)</h1>
 <p class=sub>실제 로봇 코드(prepare_basket · place_in_basket · basket.py)로 가상 봉투 {cfg.BASKET_SIZE[0]:.0f}×{cfg.BASKET_SIZE[1]:.0f}mm
-(평소 {cfg.CONTAINER_DEPTH:.0f} · 최대 {cfg.CONTAINER_MAX:.0f}mm)에 넣은 결과. 상품 크기는 표의 값 그대로, 밀림 · 변형 없음.
+(평소 {cfg.CONTAINER_DEPTH:.0f} · 최대 {cfg.CONTAINER_MAX:.0f}mm)에 넣은 결과. 깨지는 상품 위에는 {cfg.FRAGILE_TOP_MAX_G:.0f}g 이하만. 상품 크기는 표의 값 그대로, 밀림 · 변형 없음.
 그림은 위에서 본 모습: 연한 색 = 바닥, 진한 색(점선) = 다른 상품 위, 빨간 테두리 = 문제 있는 상품.
 '가벼운 것만' 기준 {light_max}g (가정). 시험지 상태: {esc(meta.get('status', '?'))}. 만든 시각 {datetime.now():%Y-%m-%d %H:%M}</p>
 <h2>요약 (바구니 {len(by_basket)}개)</h2>
@@ -353,12 +356,12 @@ svg .t{{font-size:11px;fill:var(--ink);font-weight:600}} svg .s{{font-size:10px;
         f.write(doc)
 
 
-def run(run_dirs, out_dir, light_max=LIGHT_ONLY_MAX_G, bag=None):
+def run(run_dirs, out_dir, light_max=LIGHT_ONLY_MAX_G, bag=None, fragile_top_max=None):
     R = robot()
     info, extra_specs = world(R)
     names = B.product_names()
     rows, meta = [], {}
-    with _patched(R, extra_specs, bag):
+    with _patched(R, extra_specs, bag, fragile_top_max):
         loaded = [llm_sequences(d) for d in run_dirs]
         never = never_fit(R, {p for _, bs, _ in loaded for b in bs for p in b["order"]}, info)
         for meta, baskets, seqs in loaded:
@@ -389,9 +392,11 @@ def main(argv=None):
     ap.add_argument("--light-max", type=float, default=LIGHT_ONLY_MAX_G)
     ap.add_argument("--bag", type=float, nargs=2, default=None, metavar=("가로", "세로"),
                     help="봉투 바닥 크기(mm)를 바꿔서 (기본: pickplace_sam3 config.BASKET_SIZE)")
+    ap.add_argument("--fragile-top-max", type=float, default=None,
+                    help="깨지는 상품 위에 올려도 되는 무게 g (기본: pickplace_sam3 config.FRAGILE_TOP_MAX_G, 0 = 예전 규칙)")
     args = ap.parse_args(argv)
     out = args.out or os.path.join(args.run_dirs[0], "sim")
-    rows = run(args.run_dirs, out, args.light_max, args.bag)
+    rows = run(args.run_dirs, out, args.light_max, args.bag, args.fragile_top_max)
     print(f"{'순서 방식':<10} {'바구니':>4} {'문제없음':>6} {'못넣음':>5} {'(안들어감)':>6} {'배치문제':>6} {'옮김':>4} {'쌓음':>4}")
     for s in STRATEGIES:
         rs = [r for r in rows if r["strategy"] == s]

@@ -75,3 +75,20 @@ def test_score_problems(env):
     assert [k for k, *_ in S.score(R, sim([milk], {0: "lying"}), info)["problems"]] == ["upright_lying"]
     ramen = Placed("cup_ramen", x, y, 110, 110, 0.0, 98.0, 80, True, stackable=False)
     assert S.score(R, sim([ramen], {0: "lying"}), info)["problems"] == []      # 컵라면은 눕혀도 됨 (검수 기준)
+
+
+def test_light_item_on_fragile_rule(env):
+    """깨지는 계란 위: 과자(60g)는 FRAGILE_TOP_MAX_G 150 이면 됨, 0 이면 안 됨 (실제 basket._stack_allowed)"""
+    R, info = env
+    old = R.config.FRAGILE_TOP_MAX_G
+    try:
+        results = {}
+        for limit in (0.0, 150.0):
+            R.config.FRAGILE_TOP_MAX_G = limit
+            sim = S.simulate(R, ["egg_pack", "snack_bag"], info)
+            results[limit] = (sim["skipped"], S.score(R, sim, info)["n_stacked"])
+    finally:
+        R.config.FRAGILE_TOP_MAX_G = old
+    # 250×150 봉투: 계란이 바닥을 차지 → 과자는 계란 위에만 가능
+    assert results[0.0][0] == ["snack_bag"]
+    assert results[150.0] == ([], 1)
