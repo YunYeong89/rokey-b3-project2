@@ -307,7 +307,7 @@ class RobotServer:
     def run_bag(self, data):
         cmd = data.get("cmd")
         reply = self.backend.bag(cmd, data.get("pid"), data.get("count", 1))
-        reply.update(req_id=data.get("req_id"), cmd=cmd, in_bag=bag_counts(self.backend.pp))
+        reply.update(req_id=data.get("req_id"), cmd=cmd, pid=data.get("pid"), in_bag=bag_counts(self.backend.pp))
         self.send(self.pub_bag, reply)
 
     def run_order(self, oid, items):

@@ -12,6 +12,16 @@ class OrderReq(BaseModel):
     rec_attrib: dict[str, dict] | None = None  # 추천을 눌러 담은 상품 {pid: {"slot","algo","rec_id","rank"}}
 
 
+class VoiceOrderReq(BaseModel):
+    items: dict[str, int]                      # 음성 주문 {pid: 개수} (LLM_sam3)
+
+
+class VoiceBagReq(BaseModel):
+    cmd: str                                   # remove / new_bag / clear_returned / status
+    pid: str | None = None
+    count: int = 1
+
+
 class ChoiceReq(BaseModel):
     choice: str
     substitute: str | None = None

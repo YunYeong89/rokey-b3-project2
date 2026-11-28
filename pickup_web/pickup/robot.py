@@ -27,6 +27,8 @@ class RobotLink:
         self.pub_choice = self.node.create_publisher(String, "/order_choice", 10)
         self.pub_scan = self.node.create_publisher(String, "/scan_request", 10)
         self.pub_pickup = self.node.create_publisher(String, "/pickup", 10)
+        self.pub_bag = self.node.create_publisher(String, "/bag_command", 10)       # 음성 '빼줘' · '새 봉투' (robot_server)
+        self.node.create_subscription(String, "/bag_status", lambda m: svc.handle_bag_status(json.loads(m.data)), 10)
         self.node.create_subscription(String, "/order_status", lambda m: svc.handle_status(json.loads(m.data)), 10)
         self.node.create_subscription(String, "/vision_count", lambda m: svc.handle_vision(json.loads(m.data)), 10)
         threading.Thread(target=rclpy.spin, args=(self.node,), daemon=True).start()
@@ -39,6 +41,7 @@ class RobotLink:
     def send_choice(self, data):      self._pub(self.pub_choice, data)
     def request_scan(self):           self._pub(self.pub_scan, {"reason": "manual"})
     def send_pickup(self, oid, code): self._pub(self.pub_pickup, {"order_id": oid, "pickup_code": code})
+    def send_bag(self, data):         self._pub(self.pub_bag, data)
 
 
 class MockRobot:
@@ -73,6 +76,16 @@ class MockRobot:
 
     def send_pickup(self, oid, code):
         print("[mock] /pickup " + json.dumps({"order_id": oid, "pickup_code": code}, ensure_ascii=False))
+
+    def send_bag(self, data):
+        """봉투 명령 흉내: 빼기는 요청한 개수만큼 꺼냈다고 답함"""
+        def run():
+            time.sleep(1.0)
+            reply = {"req_id": data.get("req_id"), "cmd": data.get("cmd"), "ok": True, "pid": data.get("pid"), "in_bag": {}}
+            if data.get("cmd") == "remove":
+                reply.update(removed=int(data.get("count", 1)), note="")
+            self.svc.handle_bag_status(reply)
+        threading.Thread(target=run, daemon=True).start()
 
     def _st(self, **kw):
         self.svc.handle_status(kw)
