@@ -21,6 +21,10 @@
 | `run_baseline.py` | 호출 → `results/baseline_<날짜>/raw.jsonl` (원본 응답 · 시간 · 토큰), `config.json` (설정 · 지시문 해시) |
 | `evaluate.py` | 형식 오류율 · 쌍 위반율 · 통과율(난이도별) · 일관성 · 입력 순서 민감도 · 사람 일치율 · 실패 사례 |
 
+## 배치 시뮬레이터
+`python3 -m packing_planner.experiments.simulate <실험 폴더> [<실험 폴더> ...] [--bag 320 260]` → `sim.html` (위에서 본 배치 그림), `sim.csv`.
+실제 로봇 코드(prepare_basket · place_in_basket · basket.py)로 가상 봉투에 넣어 보고, 못 넣은 상품 · packing 속성 기준 배치 문제를 셉니다 (API 호출 없음).
+
 ## 기본 격자
 - 원래 입력 순서: 바구니 × 조건 3 × temperature (0, 0.7) × 반복 5
 - 섞은 입력 순서: 바구니 × 조건 3 × 섞기 3가지 × 1회 (temperature 0) — 원래 순서의 첫 반복과 비교
