@@ -7,7 +7,8 @@
   python3 robot_server.py --sim --speed 5 --priority weight
 
 웹과 주고받는 토픽 (std_msgs/String, JSON) — pickup_web/pickup/robot.py 와 같음
-  받기  /order {order_id, items}            → 재고 확인 → (부족하면 /order_choice 기다림) → LLM 순서 → 집어 담기
+  받기  /order {order_id, items, source}    → 재고 확인 → (부족하면 /order_choice 기다림) → LLM 순서 → 집어 담기
+                                            source: web = 주문마다 새 봉투 / voice = 같은 봉투에 이어 담기 ("새 봉투" 명령 전까지)
         /order_choice {order_id, choice, substitute}     choice: cancel / substitute / 그 밖(있는 만큼)
         /scan_request                       → /vision_count {pid: 매대 개수}
         /pickup {order_id, pickup_code}     (기록만)
@@ -63,6 +64,9 @@ class RealBackend:
 
     def bag(self, cmd, pid=None, count=1):
         return _bag_command(self.pp, cmd, pid, count)
+
+    def new_bag(self):
+        self.pp.new_bag()
 
 
 # ------------------------------------------------------------------ 가상 (로봇 없이)
@@ -155,7 +159,14 @@ class SimBackend:
         return done, skipped
 
     def bag(self, cmd, pid=None, count=1):
+        if cmd == "new_bag":
+            self.lying.clear()
         return _bag_command(self.pp, cmd, pid, count)
+
+    def new_bag(self):
+        """새 봉투 (가상: 봉투 안을 비움 — 실제로는 직원 · 다음 공정이 봉투를 바꿈)"""
+        self.pp.new_bag()
+        self.lying.clear()
 
     def markers(self):
         held = self.arm.held
@@ -288,6 +299,8 @@ class RobotServer:
             kind, data = self.jobs.get()
             try:
                 if kind == "order":
+                    if data.get("source", "web") != "voice":      # 웹 주문은 손님마다 봉투가 따로
+                        self.backend.new_bag()
                     self.run_order(data["order_id"], data["items"])
                 elif kind == "scan":
                     self.send(self.pub_vision, self.backend.counts(sorted(self.robot_ids)))

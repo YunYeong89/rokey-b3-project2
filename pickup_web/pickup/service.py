@@ -131,7 +131,7 @@ class PickupService:
             self.track("order_created", o)   # 분석: 주문 시점 가격·수량 기록
             store.status = {"order_id": oid, "state": "checking", "message": "주문을 로봇에게 보냈어요",
                             "done": 0, "total": sum(split_items(items)[0].values())}
-        self.robot.send_order(oid, items)
+        self.robot.send_order(oid, items, source)
         return o
 
     # ------------------------------------------------------------ 봉투 명령 (음성 "빼줘" · "새 봉투")
