@@ -200,6 +200,7 @@ class PickPlace:
         self.returned = []              # 봉투에서 꺼내 내려놓은 상품 [(pid, 자리 번호)] — 내려놓는 곳 자리 관리
         self.remove_note = ""           # 마지막 remove_from_bag 에서 다 못 꺼낸 이유
         self.last_plan = None           # llm 모드: 마지막 주문의 담는 순서 계획 (packing_planner.plan_order 결과)
+        self.on_progress = None         # 상품 하나를 넣을 때마다 on_progress(pid, 지금까지 넣은 개수) — 웹 진행 상황용 (robot_server)
 
     def prompt(self, pid):
         return config.prompts_of(pid)[0]
@@ -662,6 +663,8 @@ class PickPlace:
                 continue
             self.place_in_basket(pid)
             done[pid] = done.get(pid, 0) + 1
+            if getattr(self, "on_progress", None):
+                self.on_progress(pid, sum(done.values()))
         self.arm.home()
         return done
 
@@ -905,6 +908,8 @@ class PickPlace:
             if self._grasp(c.pid, c.box, c.u, c.v, c.z, c.depth, c.intrinsics, c.posx, image):
                 self.place_in_basket(c.pid)
                 done[c.pid] = done.get(c.pid, 0) + 1
+                if getattr(self, "on_progress", None):
+                    self.on_progress(c.pid, sum(done.values()))
             else:
                 self.reserved_spot = None
                 print(f"  🛍 {self.info[c.pid]['name']}: 잡지 못했습니다")
