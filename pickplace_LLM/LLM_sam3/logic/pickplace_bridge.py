@@ -4,7 +4,7 @@
 서로 덮어쓴다. 그래서 pickplace_sam3 는 '작업 프로세스' 하나에서 계속 돌리고 (모델은 처음 한 번만 로드),
 LLM 쪽은 Pipe 로 명령만 보낸다.
 
-  bridge = PickplaceBridge(gripper="ros", detector=None)
+  bridge = PickplaceBridge(gripper="ros", detector=None, priority=None)   # priority: near_heavy / weight / llm (None = config)
   bridge.start()                          # 로봇·카메라·인식기 준비 — 끝날 때까지 기다림
   bridge.add({"cola": 2})                 → {"ok": True, "done": {"cola": 2}, "skipped": [["cola", "이유"], ...], "in_bag": {...}}
   bridge.remove("cola", 1)                → {"ok": True, "removed": 1, "note": "다 못 꺼낸 이유", "in_bag": {...}}
@@ -42,6 +42,10 @@ def _worker(conn, root, opts):
         import config as pp_config                    # 이제 pickplace_sam3 의 config
         if not os.path.abspath(pp_config.__file__).startswith(root):
             raise RuntimeError(f"pickplace_sam3 의 config 가 아님: {pp_config.__file__}")
+        if opts.get("priority"):                     # --priority (llm 모드: 담는 순서를 ../packing_planner 가 정함)
+            if opts["priority"] not in getattr(pp_config, "PRIORITIES", ()):
+                raise RuntimeError(f"모르는 담는 순서: {opts['priority']}")
+            pp_config.PICK_PRIORITY = opts["priority"]
         if not opts["yes"] and pp_config.UNTAUGHT_POSITIONS:
             raise RuntimeError(f"아직 티칭하지 않은 위치: {', '.join(pp_config.UNTAUGHT_POSITIONS)} "
                                f"— {root}/teach.py 로 티칭하거나, 예시 좌표로 해 보려면 --yes")
@@ -102,12 +106,12 @@ def _worker(conn, root, opts):
 
 
 class PickplaceBridge:
-    def __init__(self, gripper="ros", detector=None, yes=False, root=None):
+    def __init__(self, gripper="ros", detector=None, yes=False, root=None, priority=None):
         self.root = os.path.abspath(root or config.PICKPLACE_DIR)
         if not os.path.exists(os.path.join(self.root, "logic", "pick_place.py")):
             raise SystemExit(f"pickplace_sam3 폴더를 찾지 못했습니다: {self.root} "
                              "(pickplace_LLM 폴더 안에 LLM_sam3 와 pickplace_sam3 가 함께 있어야 함)")
-        self.opts = {"gripper": gripper, "detector": detector, "yes": yes}
+        self.opts = {"gripper": gripper, "detector": detector, "yes": yes, "priority": priority}
         self.proc = self.conn = None
         self.products = []
 

@@ -12,9 +12,12 @@
 넣는 순서:
   order_sequence(items) 주문 {상품: 개수} → ① 무거운 물품 → ② 큰 물품 → ③ 가볍고 작은 물품 순서의 목록 (config.PICK_PRIORITY="weight")
   run_nearest(items)    매대를 찍어 보고 ① 가까운 물품 → ② 무거운 물품 순서로 하나씩 집어 넣기 (config.PICK_PRIORITY="near_heavy")
+  llm_order(items)      LLM(../packing_planner)이 정한 담는 순서 → run_nearest(items, sequence) 가 그 순서대로 (PICK_PRIORITY="llm")
 """
 import json
 import math
+import os
+import sys
 import time
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -110,13 +113,63 @@ def pick_first(candidates):
     return max(near, key=lambda c: (c.weight, -c.dist))
 
 
-def rank_candidates(candidates):
-    """pick_first 를 되풀이한 전체 순서 (로그·확인용)"""
+def rank_candidates(candidates, sequence=None):
+    """pick_first 를 되풀이한 전체 순서 (로그·확인용)
+    sequence (llm 모드: LLM 이 정한 '남은' 담는 순서 [pid, ...]) 를 주면 ① 그 순서에서 앞선 상품 → ② 가까운 → ③ 무거운
+    (순서표를 만들며 한 개씩 소비하므로 '콜라, 스팸, 콜라' 처럼 같은 상품이 떨어져 있어도 그 순서대로)"""
     rest, ranked = list(candidates), []
+    seq = list(sequence) if sequence is not None else None
     while rest:
-        ranked.append(pick_first(rest))
+        pool = rest
+        if seq is not None:
+            pos = {c.pid: seq.index(c.pid) if c.pid in seq else len(seq) for c in rest}
+            pool = [c for c in rest if pos[c.pid] == min(pos.values())]
+        ranked.append(pick_first(pool))
         rest.remove(ranked[-1])
+        if seq is not None and ranked[-1].pid in seq:
+            seq.remove(ranked[-1].pid)
     return ranked
+
+
+# ------------------------------------------------------------ llm 모드: 담는 순서를 LLM 이 정함 (../packing_planner)
+def _packing_planner():
+    """옆 폴더 packing_planner 를 불러온다 (LLM_sam3 가 ../pickplace_sam3 를 쓰는 것처럼 pickplace_LLM 을 sys.path 뒤에)"""
+    root = os.path.dirname(config.BASE_DIR)
+    if root not in sys.path:
+        sys.path.append(root)
+    from packing_planner import planner
+    return planner
+
+
+def planner_inputs(items, info):
+    """플래너에 줄 (상품, 무게·크기·fragile, 봉투) — 무게·크기·fragile 은 로봇이 실제로 쓰는 item_spec 값"""
+    planner = _packing_planner()
+    specs = {}
+    for pid in items:
+        it = item_spec(pid, info.get(pid))
+        specs[pid] = {"weight_g": it.weight, "size_mm": [it.length, it.width, it.height], "fragile": it.fragile}
+    bag = planner.make_bag(config.BASKET_SIZE, config.CONTAINER_DEPTH, config.CONTAINER_MAX)
+    return {pid: info.get(pid, {}) for pid in items}, specs, bag
+
+
+def llm_order(items, info, **kw):
+    """주문 {pid: 개수} → planner.plan_order 결과 (LLM 이 실패하면 order_sequence 순서, top_only 는 뒤로)"""
+    planner = _packing_planner()
+    products, specs, bag = planner_inputs(items, info)
+    return planner.plan_order(items, products, specs, bag, fallback=lambda order: order_sequence(order, info),
+                              model=config.PLANNER_MODEL, timeout=config.PLANNER_TIMEOUT, **kw)
+
+
+def describe_plan(plan, info):
+    """출력용 줄 목록"""
+    name = lambda pid: info.get(pid, {}).get("name", pid)
+    lines = [f"  📋 LLM 담는 순서 ({plan['source']}, {plan['seconds']:.1f}s): " + " → ".join(name(p) for p in plan["sequence"])]
+    if plan.get("error"):
+        lines.append(f"     ⚠️ LLM 순서를 못 써서 무게 순서로 대체: {plan['error']}")
+    lines += [f"     {k}. {name(s['product_id'])} — {s['reason']}" for k, s in enumerate(plan["steps"], 1)]
+    if plan.get("notes"):
+        lines.append(f"     메모: {plan['notes']}")
+    return lines
 
 
 def close_axis_angle(posx):
@@ -146,6 +199,7 @@ class PickPlace:
         self.skipped = []               # 마지막 주문에서 못 넣은 상품 [(pid, 이유)]
         self.returned = []              # 봉투에서 꺼내 내려놓은 상품 [(pid, 자리 번호)] — 내려놓는 곳 자리 관리
         self.remove_note = ""           # 마지막 remove_from_bag 에서 다 못 꺼낸 이유
+        self.last_plan = None           # llm 모드: 마지막 주문의 담는 순서 계획 (packing_planner.plan_order 결과)
 
     def prompt(self, pid):
         return config.prompts_of(pid)[0]
@@ -613,7 +667,12 @@ class PickPlace:
 
     def run_order(self, items):
         """주문 {pid: 개수} 를 config.PICK_PRIORITY 순서로 넣는다 → {pid: 넣은 개수}
-        near_heavy: ① 가까운 → ② 무거운 (매대를 보고 정함) / weight: ① 무거운 → ② 큰 → ③ 가볍고 작은"""
+        near_heavy: ① 가까운 → ② 무거운 (매대를 보고 정함) / weight: ① 무거운 → ② 큰 → ③ 가볍고 작은
+        llm: LLM 이 정한 담는 순서 → 같은 상품끼리는 가까운 것부터 (run_nearest 를 그대로 씀: 한 번 찍기·옆 물건 치우기·가려진 상품 꺼내기)"""
+        if config.PICK_PRIORITY == "llm":
+            self.last_plan = llm_order(items, self.info)
+            print("\n".join(describe_plan(self.last_plan, self.info)))
+            return self.run_nearest(items, sequence=self.last_plan["sequence"])
         if config.PICK_PRIORITY == "near_heavy":
             return self.run_nearest(items)
         return self.run_sequence(order_sequence(items, self.info))
@@ -760,8 +819,9 @@ class PickPlace:
             found += self.look_shelf(shelf, pids)
         return found
 
-    def run_nearest(self, items):
+    def run_nearest(self, items, sequence=None):
         """주문 {pid: 개수} 를 ① 가까운 물품 → ② 무거운 물품 순서로 집어서 봉투에 넣는다 → {pid: 넣은 개수}
+        sequence (llm 모드): LLM 이 정한 담는 순서 [pid, ...] — 순서표에서 이 순서가 가장 앞선 상품부터 집는다 (나머지 동작은 같음)
 
         매대를 '한 번' 찍어 순서표(queue)를 만들고, 그 사진의 좌표로 차례로 집는다 (상품마다 DINO 를 다시 돌리지 않음).
         다시 찍는 때 (집기 직전, 이미 그 촬영 자세에 와 있으므로 로봇 이동은 늘지 않음):
@@ -774,18 +834,22 @@ class PickPlace:
         queue, touched = [], []         # 순서표 / 찍은 뒤 집은(건드린) 자리 [(매대, xyz)]
         picked = []                     # 찍은 뒤 집어 간 물건의 앞면 자리 [(매대, xyz)] — 사진엔 있지만 지금은 없음
         uncovered = {}                  # 가려진 상품을 꺼내려고 치운 앞 물건 {상품: [되돌릴 기록]} — 그 상품을 넣은 뒤 되돌림
+        seq = list(sequence) if sequence is not None else None   # llm 모드: 아직 안 담은 LLM 순서
 
         def give_up(pid, why):
             self.skipped += [(pid, why)] * remaining.pop(pid)
+            if seq is not None:
+                seq[:] = [p for p in seq if p != pid]
 
         def show(ranked):
-            print("  📋 집는 순서 (① 가까운 → ② 무거운): " + " → ".join(
+            rule = "① LLM 순서 → ② 가까운 → ③ 무거운" if seq is not None else "① 가까운 → ② 무거운"
+            print(f"  📋 집는 순서 ({rule}): " + " → ".join(
                 f"{self.info[c.pid]['name']}({c.dist:.0f}mm, {c.weight:.0f}g)" for c in ranked))
 
         while remaining:
             queue = [c for c in queue if c.pid in remaining]
             if not queue:                                   # 처음 / 찍어 둔 것을 다 썼는데 남은 상품이 있음
-                queue, touched, picked = rank_candidates(self.survey(list(remaining))), [], []
+                queue, touched, picked = rank_candidates(self.survey(list(remaining)), seq), [], []
                 for pid in [p for p in remaining if not any(c.pid == p for c in queue)]:
                     # 보이는 건 없지만 앞 물건 뒤에 가려진 게 있으면: 앞 물건을 치우고 다시 찍음
                     hid = [h for h in getattr(self, "last_hidden", []) if h[0] == pid]
@@ -798,7 +862,7 @@ class PickPlace:
                     shelf = hid[0][1]
                     self.move_to_view(shelf)
                     fresh = self.look_shelf(shelf, list(remaining))
-                    queue = rank_candidates(fresh + [q for q in queue if q.shelf != shelf])
+                    queue = rank_candidates(fresh + [q for q in queue if q.shelf != shelf], seq)
                     touched = [(s_, p_) for s_, p_ in touched if s_ != shelf] + [(shelf, r[1]) for r in moved]
                     picked = [(s_, p_) for s_, p_ in picked if s_ != shelf]
                 for pid in [p for p in remaining if not any(c.pid == p for c in queue)]:
@@ -822,7 +886,7 @@ class PickPlace:
                 print("    [vision] " + ("매번 다시 찍기 설정" if config.RESURVEY_EACH_PICK else
                                          f"방금 집은 자리 {config.RELOOK_RADIUS:.0f}mm 안이라 밀렸을 수 있음") + " → 다시 찍어 확인")
                 fresh = self.look_shelf(c.shelf, list(remaining))
-                queue = rank_candidates(fresh + [q for q in queue if q.shelf != c.shelf])
+                queue = rank_candidates(fresh + [q for q in queue if q.shelf != c.shelf], seq)
                 touched = [(s, p) for s, p in touched if s != c.shelf]
                 picked = [(s, p) for s, p in picked if s != c.shelf]
                 if not queue or (queue[0].pid, queue[0].shelf) != (c.pid, c.shelf):
@@ -850,6 +914,8 @@ class PickPlace:
             if c.pid in uncovered:                          # 가려진 상품을 꺼냈음 → 치웠던 앞 물건을 제자리로
                 self.restore_neighbors(uncovered.pop(c.pid))
             remaining[c.pid] -= 1
+            if seq is not None and c.pid in seq:
+                seq.remove(c.pid)
             if remaining[c.pid] == 0:
                 remaining.pop(c.pid)
         for moved in uncovered.values():                    # 끝내 못 집은 상품 때문에 치웠던 물건도 제자리로

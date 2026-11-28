@@ -5,6 +5,7 @@
   python3 main.py --gripper ros --yes      # m0609_rg2_bringup (가상: 예시 좌표 확인 생략)
   python3 main.py --gripper ros            # 실제 로봇 (먼저 teach.py 로 위치 티칭)
   python3 main.py --gripper ros --detector gdino
+  python3 main.py --gripper ros --priority llm   # 담는 순서를 LLM 이 정함 (../packing_planner, 키: ../LLM_sam3/.env)
 
 입력:  2                     → 2번 상품 1개
        콜라 2, 컵라면 2       → 여러 개 주문 (쉼표로 구분) — 매대를 찍어 보고 ① 가까운 → ② 무거운 순서로 집어 넣음
@@ -91,12 +92,16 @@ def main():
                     help="modbus: 실제 RG2 직결(기본값) / ros: /onrobot/sendCommand (m0609_rg2_bringup 의 가상·실제 그리퍼)")
     ap.add_argument("--yes", action="store_true", help="예시 좌표 사용 확인을 건너뜀 (가상 로봇용)")
     add_detector_arg(ap)
+    ap.add_argument("--priority", choices=config.PRIORITIES, default=None,
+                    help=f"담는 순서: near_heavy(가까운→무거운) / weight(무거운→큰→가벼운) / llm(LLM 이 정함) (기본: config {config.PICK_PRIORITY})")
     args = ap.parse_args()
+    if args.priority:
+        config.PICK_PRIORITY = args.priority
 
     confirm_positions(args)
     products = load_products()
     info = {p["id"]: p for p in products}
-    print(f"[main] 상품 목록: {config.products_file()} (로봇이 집는 실물 {len(products)}종)")
+    print(f"[main] 상품 목록: {config.products_file()} (로봇이 집는 실물 {len(products)}종) / 담는 순서: {config.PICK_PRIORITY}")
 
     arm = DoosanArm(gripper=args.gripper)
     camera = Camera()
@@ -136,7 +141,9 @@ def main():
                     continue
                 if not items:
                     continue
-                if config.PICK_PRIORITY == "near_heavy":
+                if config.PICK_PRIORITY == "llm":
+                    print("  📋 담는 순서: LLM 이 주문 전체를 보고 정합니다 (같은 상품끼리는 매대를 찍어 보고 가까운 것부터)")
+                elif config.PICK_PRIORITY == "near_heavy":
                     print("  📋 집는 순서: 매대를 찍어 보고 ① 가까운 → ② 무거운 순서로 정합니다")
                 else:
                     print("  📋 넣는 순서 (① 무거운 → ② 큰 → ③ 가볍고 작은): "
