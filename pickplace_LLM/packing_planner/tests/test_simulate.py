@@ -68,5 +68,10 @@ def test_score_problems(env):
     choco = Placed("choco_box", x, y, 150, 85, 0.0, 25.0, 80, False)
     cola_on_choco = Placed("cola", x, y, 130, 80, 25.0, 91.0, 370, False)
     assert [k for k, *_ in S.score(R, sim([choco, cola_on_choco]), info)["problems"]] == ["on_light_only"]
+    lunch = Placed("lunchbox", x, y, 220, 160, 0.0, 55.0, 450, False)
+    bread_on_lunch = Placed("bread", x, y, 210, 120, 55.0, 165.0, 400, False)
+    assert S.score(R, sim([lunch, bread_on_lunch]), info)["problems"] == []    # 도시락 위 식빵은 됨 (검수 기준)
+    milk = Placed("milk_pack", x, y, 110, 65, 0.0, 55.0, 215, False, stackable=False)
+    assert [k for k, *_ in S.score(R, sim([milk], {0: "lying"}), info)["problems"]] == ["upright_lying"]
     ramen = Placed("cup_ramen", x, y, 110, 110, 0.0, 98.0, 80, True, stackable=False)
-    assert [k for k, *_ in S.score(R, sim([ramen], {0: "lying"}), info)["problems"]] == ["upright_lying"]
+    assert S.score(R, sim([ramen], {0: "lying"}), info)["problems"] == []      # 컵라면은 눕혀도 됨 (검수 기준)

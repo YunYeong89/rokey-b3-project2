@@ -348,8 +348,8 @@ cd pickplace_sam3 && python3 main.py --gripper ros --priority llm  # 키보드 �
 | 속성 | 뜻 | 예 |
 |---|---|---|
 | `rigid` | 단단함 (바닥 · 받침이 될 수 있음) | 캔, 통조림, 비누 |
-| `upright_only` | 세워 둬야 함 | 우유팩, 컵라면, 계란 |
-| `can_lie` | 눕혀도 됨 | 캔, 과자 |
+| `upright_only` | 세워 둬야 함 | 우유팩, 계란 |
+| `can_lie` | 눕혀도 됨 | 캔, 과자, 컵라면 |
 | `rolls_when_lying` | 눕히면 구름 (참고용) | 콜라, 사이다 |
 | `top_only` | 맨 위 전용 — 반드시 마지막 순서들 | 과자, 컵라면, 계란 |
 | `stack_on_top` | 위에 올려도 되나: `"yes"` / `"light_only"`(가벼운 것만) / `"no"` | 통조림 yes, 캔 · 초콜릿 · 계란 light_only (계란 위에 과자 · 컵라면은 됨) |

@@ -19,7 +19,7 @@
 
 로봇 코드가 보지 않는 것을 따로 채점 (packing 속성 기준):
   못 올리는 상품 위      stack_on_top = "no" 인 상품 위에 다른 상품
-  가벼운 것만 위        stack_on_top = "light_only" 인 상품 위에 LIGHT_ONLY_MAX_G 넘는 상품
+  가벼운 것만 위        stack_on_top = "light_only" 인 상품 위에 LIGHT_ONLY_MAX_G 넘는 상품 (맨 위 전용은 무게와 상관없이 됨 — 예: 도시락 위 식빵)
   맨 위 전용 아래       top_only 상품 위에 top_only 가 아닌 상품 (맨 위 전용끼리는 상관없음)
   세워야 하는데 눕힘     upright_only 상품을 눕혀서 넣음
 """
@@ -175,7 +175,7 @@ def score(R, sim, info, light_max=LIGHT_ONLY_MAX_G, never=frozenset()):
                     problems.append(("top_only_buried", below.pid, p.pid))
             elif s == "no":
                 problems.append(("on_no_stack", below.pid, p.pid))
-            elif s == "light_only" and p.weight > light_max:
+            elif s == "light_only" and p.weight > light_max and not pk(p.pid).get("top_only"):   # 맨 위 전용(말랑 · 가벼움)은 무게와 상관없이 됨
                 problems.append(("on_light_only", below.pid, p.pid))
     lying = {id(s["placed"]) for s in sim["steps"] if s["mode"] == "lying"}
     for p in placed:
