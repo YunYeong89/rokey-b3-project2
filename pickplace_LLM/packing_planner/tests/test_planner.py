@@ -150,3 +150,8 @@ def test_log_line_written(tmp_path):
     for key in ("time", "order", "input", "raw_response", "sequence", "source", "error", "seconds"):
         assert key in rows[0]
     assert rows[1]["raw_response"] is None and "TimeoutError" in rows[1]["error"]
+
+
+def test_fallback_has_no_llm_notes():
+    res = plan(FakeClient({"steps": [{"product_id": "cola", "reason": "r"}], "notes": "쓰지 않은 메모"}))
+    assert res["source"] == "fallback" and res["notes"] == ""

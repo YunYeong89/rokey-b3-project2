@@ -195,7 +195,7 @@ def plan_order(order, products, specs, bag, *, fallback=None, model=DEFAULT_MODE
     if error is None:
         source, sequence = "llm", [s["product_id"] for s in steps]
     else:
-        source = "fallback"
+        source, notes = "fallback", ""           # 쓰지 않은 LLM 응답의 메모는 출력하지 않음 (원문은 기록에 남음)
         base = list(fallback(order)) if fallback else _default_fallback(order, inp)
         sequence = top_only_last(base, top_only)
         steps = [{"product_id": pid, "reason": "LLM 대신 무게 기준 순서" + (" (맨 위 전용이라 뒤로)" if pid in top_only else "")}
