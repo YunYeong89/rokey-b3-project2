@@ -394,6 +394,8 @@ pickplace_LLM/sim/voice_mac.sh                            # 다른 터미널: �
 - 웹 데이터는 `.sim_runtime` 에 따로 (실제 주문 · 재고와 섞이지 않게, 로그인 계정만 복사). `--bag` 은 가상에서만.
 
 ### 카메라 없이 실제 팔로 시험 (`--fixed-shelf`, 인식 준비 전)
+> 실제 팔로 웹 주문 → 봉투까지 성공한 실행 순서 · 설정 · 문제 해결: **[README_web_robot.md](README_web_robot.md)**
+
 매대 상품 위치를 카메라로 찾는 대신 **직접 잰 좌표**(`pickplace_sam3/data/fixed_shelf.json`)에서 집습니다.
 웹 주문 → LLM 순서 → 집어서 봉투에 넣기까지는 그대로이고, 인식 코드(`vision/`)는 쓰지 않습니다.
 ```bash
