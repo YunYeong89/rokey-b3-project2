@@ -140,8 +140,8 @@ const Dash = (() => {
       <span ${use.has("range") && F.range === "custom" ? "" : "hidden"}><input type="date" id="anStart" value="${F.start}"> ~ <input type="date" id="anEnd" value="${F.end}"></span>
       <label ${use.has("product") ? "" : "hidden"}>상품 <select id="anProduct"><option value="">전체</option>${o.products.map(p => `<option value="${p.id}" ${F.product === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
       <label ${use.has("category") ? "" : "hidden"}>카테고리 <select id="anCategory"><option value="">전체</option>${o.categories.map(c => `<option ${F.category === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label>
-      <label ${use.has("source") ? "" : "hidden"} title="mock = 데모 로봇(--mock)으로 만든 데이터, robot = 실제 로봇">데이터 <select id="anSource">
-        ${[["all", "전체"], ["robot", "실제 로봇"], ["mock", "데모(mock)"]].map(([k, t]) => `<option value="${k}" ${F.source === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label ${use.has("source") ? "" : "hidden"} title="mock = 데모 로봇(--mock)으로 만든 데이터, robot = 실제 로봇, replay = Instacart 손님 재생 시뮬레이션">데이터 <select id="anSource">
+        ${[["all", "전체"], ["robot", "실제 로봇"], ["mock", "데모(mock)"], ["replay", "시뮬레이션(replay)"]].map(([k, t]) => `<option value="${k}" ${F.source === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <div class="r"><span class="upd" id="anUpd">-</span>
         <button class="btn sm ghost" id="anReload" title="지금 다시 불러오기">↻</button>
         <button class="btn sm" id="anCsv">⬇ CSV</button></div>`;
@@ -187,6 +187,8 @@ const Dash = (() => {
       destroyCharts();
       csv = null;
       $("#anBody").innerHTML = "";
+      if (d.replay || (F.source === "replay" && USES[tab].includes("source")))
+        body(`<div class="banner sim">🧪 시뮬레이션 데이터 (Instacart 손님 재생) — 실제 매장 기록이 아니에요</div>`);
       RENDER[tab](d);
       $("#anUpd").textContent = `마지막 갱신 ${hms(d.generated_at)}`;
       if (manual) toast("최신 데이터로 갱신했어요");

@@ -47,7 +47,7 @@ class Filters:
     """쿼리 파라미터 -> 필터
     range   today / 7d / 30d / all / custom(start, end: YYYY-MM-DD 한국 날짜)
     product 상품 id (쉼표로 여러 개),  category 카테고리 이름
-    source  all / robot(실제 로봇) / mock(데모 로봇)"""
+    source  all / robot(실제 로봇) / mock(데모 로봇) / replay(Instacart 손님 재생 시뮬레이션)"""
     range: str = "30d"
     start: str | None = None
     end: str | None = None
@@ -62,7 +62,7 @@ class Filters:
                 start=start or None, end=end or None,
                 products=tuple(p for p in (product or "").split(",") if p),
                 category=category or None,
-                source=source if source in ("all", "robot", "mock") else "all",
+                source=source if source in ("all", "robot", "mock", "replay") else "all",
                 now=now or time.time())
         for d in (f.start, f.end):  # 날짜 형식 확인 (틀리면 ValueError -> 400)
             if d:

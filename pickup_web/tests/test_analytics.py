@@ -309,6 +309,75 @@ class AnalyticsTest(unittest.TestCase):
         self.assertEqual({r["source"] for r in db.query("SELECT DISTINCT source FROM orders")}, {"mock"})
         db.db.close()
 
+    def test_instacart_replay(self):
+        """Instacart 손님 재생: 작은 Instacart 형식 데이터(매핑 파일의 실제 product_id)로 실제 웹 코드를 돌림"""
+        import csv as _csv
+        import random as _random
+        from pickup.analytics.common import KST
+        from pickup.analytics.replay import load_customers, load_mapping, replay
+        mp = load_mapping()
+        by_ours = {}
+        for ic, ours in mp.items():
+            by_ours.setdefault(ours, ic)
+        pool = [by_ours[p] for p in ("cola", "snack_bag", "milk_pack", "bread", "cup_ramen", "water", "yogurt")]
+        d = Path(tempfile.mkdtemp(prefix="pickup_instacart_test_"))
+        self.addCleanup(shutil.rmtree, d, True)
+        rnd = _random.Random(1)
+        orders, prior, train = [], [], []
+        oid = 0
+        for u in range(1, 16):
+            fav = rnd.sample(pool, 3)
+            for k in range(1, 6):
+                oid += 1
+                ev = "train" if k == 5 else "prior"
+                orders.append([oid, u, ev, k, rnd.randint(0, 6), rnd.randint(8, 21), "" if k == 1 else 7])
+                items = fav[:2] + ([999999] if u % 5 else [])       # 999999 = 매핑 없는 상품 (버려짐)
+                if u == 15 and ev == "train":
+                    items = [fav[0]]                                # 마지막 주문이 우리 상품 1개 -> 이 손님 제외
+                (train if ev == "train" else prior).extend([[oid, p, i + 1, 0] for i, p in enumerate(items)])
+
+        def w(name, head, rows):
+            with open(d / name, "w", newline="") as f:
+                _csv.writer(f).writerows([head, *rows])
+        w("orders.csv", ["order_id", "user_id", "eval_set", "order_number", "order_dow", "order_hour_of_day",
+                         "days_since_prior_order"], orders)
+        w("order_products__prior.csv", ["order_id", "product_id", "add_to_cart_order", "reordered"], prior)
+        w("order_products__train.csv", ["order_id", "product_id", "add_to_cart_order", "reordered"], train)
+
+        cs = load_customers(d, n=12, seed=3, log=lambda *a: None)
+        self.assertEqual(len(cs), 12)
+        self.assertNotIn(15, [c["user_id"] for c in cs])
+        target = {f"ic{c['user_id']}": set(c["target"]["items"]) for c in cs}
+        st = replay(self.svc, cs, days=30, seed=3, log=lambda *a: None)
+        self.assertEqual(st["replayed_orders"], 12)
+        self.assertEqual(st["history_orders"], 12 * 4)
+        db = self.an.db
+        self.assertEqual({r["source"] for r in db.query("SELECT DISTINCT source FROM orders")}, {"replay"})
+        for r in db.query("SELECT customer_id, product_id FROM rec_events WHERE event='click'"):
+            self.assertIn(r["product_id"], target[r["customer_id"]])    # 클릭은 실제로 산 상품만
+        n = {r["event"]: r["n"] for r in db.query("SELECT event, COUNT(*) AS n FROM rec_events GROUP BY event")}
+        self.assertGreater(n["impression"], n.get("click", 0))
+        self.assertEqual(n.get("click", 0), n.get("purchase", 0))           # 클릭한 상품은 모두 담겨 팔림
+        self.assertGreater(n.get("click", 0), 0)
+        # 재생 주문 시각: 최근 30일 · Instacart 요일과 시간
+        now = time.time()
+        when = {f"ic{c['user_id']}": (c["target"]["dow"], c["target"]["hour"]) for c in cs}
+        from datetime import datetime as _dt
+        for o in self.svc.orders.orders.values():
+            self.assertTrue(now - 31 * 86400 < o["created_at"] < now)
+            self.assertEqual(o["status"], "picked_up")
+            t = _dt.fromtimestamp(o["created_at"], KST)
+            dow, hour = when[o["customer_id"]]
+            self.assertEqual(((t.weekday() + 1) % 7, t.hour), (dow, hour))   # Instacart 0 = 일요일
+        rows = db.query("SELECT created_at FROM orders WHERE order_uid NOT LIKE 'replay-%'")
+        self.assertEqual(len(rows), 12)
+        s = self.an.sales(F(source="replay"))
+        self.assertTrue(s["replay"])
+        self.assertGreater(s["kpi"]["orders"], 12)                          # 재생 주문 + 과거 주문(최근 30일 안)
+        self.assertEqual(self.an.sales(F(source="robot"))["kpi"]["orders"], 0)
+        self.assertFalse(self.an.sales(F(source="robot"))["replay"])
+        self.assertEqual(self.an.robot(F(source="replay"))["kpi"]["success_rate"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

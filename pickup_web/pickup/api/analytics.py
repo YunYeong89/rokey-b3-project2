@@ -3,7 +3,7 @@
 공통 쿼리 파라미터
   range    today / 7d / 30d / all / custom   (custom 이면 start, end = YYYY-MM-DD 한국 날짜)
   product  상품 id (쉼표로 여러 개)   category  카테고리 이름
-  source   all / robot(실제 로봇) / mock(데모 로봇)
+  source   all / robot(실제 로봇) / mock(데모 로봇) / replay(Instacart 손님 재생 시뮬레이션)
 탭: overview(오늘 운영) · sales(판매 · 고객) · inventory(재고) · recommendations(추천) · robot(로봇 · 포장) · experiments(실험)
 원본 주문·고객 기록은 내려보내지 않고 서버에서 집계한 결과만 JSON 으로 반환
 """

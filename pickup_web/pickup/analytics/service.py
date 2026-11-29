@@ -118,8 +118,14 @@ class Analytics:
             t0 = time.time()
             data = fn()
             return {"tab": tab, "generated_at": time.time(), "version": self.db.tag(),
-                    "compute_ms": round((time.time() - t0) * 1000, 1), **data}
+                    "compute_ms": round((time.time() - t0) * 1000, 1), "replay": self.has_replay(f), **data}
         return self._cached((tab, f.key(), extra), run)
+
+    def has_replay(self, f):
+        """보고 있는 데이터에 Instacart 손님 재생(시뮬레이션)이 들어 있는지 -> 화면 위 띠"""
+        if f.source not in ("all", "replay"):
+            return False
+        return bool(self.db.query("SELECT 1 FROM orders WHERE source='replay' LIMIT 1"))
 
     def sales(self, f):
         """판매 · 고객 탭: 매출 · 평균 주문 금액 · 재구매 고객 비율 · 만료, 상품별 매출 순위, 요일 × 시간대, 신규 · 재구매"""
