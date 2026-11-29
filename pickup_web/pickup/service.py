@@ -3,9 +3,12 @@
 
 API(pickup/api)와 로봇 연결(pickup/robot.py)은 이 PickupService 하나만 받아서 사용합니다.
 """
+import itertools
 import secrets
+import threading
 
 from .analytics import Analytics
+from .catalog import split_items
 from .auth import Accounts
 from .config import HISTORY_FILE, ORDERS_FILE, PICKUP_EXPIRE_MIN, RUNTIME
 from .history import CustomerHistory
@@ -14,6 +17,10 @@ from .orders import Orders, order_uid
 from .recommender import Recommender
 
 ACTIVE_STATES = ("checking", "picking", "need_choice")   # 로봇이 주문을 처리 중인 상태
+
+
+class BusyError(RuntimeError):
+    """로봇이 다른 주문을 처리 중"""
 
 
 class PickupService:
@@ -40,6 +47,9 @@ class PickupService:
         # 추천: 재고는 store 의 실시간 값 사용 (store.lock 을 잡은 상태에서 호출)
         self.rec = Recommender(stock_fn=self.store.stock)
         self.robot = None   # robot.connect_robot() 이 채움 (RobotLink / MockRobot)
+        self.last_status = {}            # 주문별 마지막 로봇 상태 (음성 주문이 결과를 물어볼 때)
+        self.bag_pending = {}            # 봉투 명령 req_id → {"event", "reply"}
+        self.bag_ids = itertools.count(1)
 
     @property
     def mode(self):
@@ -100,6 +110,59 @@ class PickupService:
                                  for i, it in enumerate(items)])
         return items, rec_id
 
+    # ------------------------------------------------------------ 주문 (손님 화면 · 음성 공통)
+    def place_order(self, items, customer_id=None, rec_attrib=None, source="web"):
+        """주문을 만들어 로봇에 보냄 → 주문 dict. 잘못된 주문은 ValueError(메시지), 로봇이 바쁘면 BusyError"""
+        items = {k: int(v) for k, v in items.items() if int(v) > 0}
+        if not items:
+            raise ValueError("담은 상품이 없어요")
+        store, orders = self.store, self.orders
+        with store.lock:
+            if store.status.get("state") in ACTIVE_STATES:
+                raise BusyError("로봇이 다른 주문을 처리 중이에요. 잠시 후 다시 시도해 주세요")
+            for pid, n in items.items():
+                p = store.get(pid)
+                if not p:
+                    raise ValueError(f"없는 상품: {pid}")
+                if not p.get("robot") and n > p["stock"]:  # 가상 상품은 카메라 확인이 없으므로 장부로 확인
+                    raise ValueError(f"{p['name']} 재고가 부족해요 (남은 {p['stock']}개)")
+            o = orders.new(items, customer_id=customer_id, rec_attrib=rec_attrib or {}, source=source)
+            shelf = {pid: store.get(pid)["stock"] for pid in items if store.get(pid).get("robot")}   # 장부 진열 재고 (가상 매대 맞춤용)
+            oid = o["order_id"]
+            self.track("order_created", o)   # 분석: 주문 시점 가격·수량 기록
+            store.status = {"order_id": oid, "state": "checking", "message": "주문을 로봇에게 보냈어요",
+                            "done": 0, "total": sum(split_items(items)[0].values())}
+        self.robot.send_order(oid, items, source, shelf)
+        return o
+
+    # ------------------------------------------------------------ 봉투 명령 (음성 "빼줘" · "새 봉투")
+    def bag_command(self, cmd, pid=None, count=1, timeout=300.0):
+        """로봇 서버에 봉투 명령을 보내고 답을 기다림 → 답 dict (시간 초과면 ok False)"""
+        req_id = next(self.bag_ids)
+        wait = {"event": threading.Event(), "reply": None, "pid": pid}
+        self.bag_pending[req_id] = wait
+        self.robot.send_bag({"req_id": req_id, "cmd": cmd, "pid": pid, "count": int(count)})
+        try:
+            if not wait["event"].wait(timeout):
+                return {"ok": False, "cmd": cmd, "error": "로봇 서버가 답하지 않아요 (시간 초과)"}
+            return wait["reply"]
+        finally:
+            self.bag_pending.pop(req_id, None)
+
+    def handle_bag_status(self, st):
+        """로봇의 /bag_status. 봉투에서 꺼낸 상품은 창고 재고로 되돌리고 직원 알림"""
+        if st.get("cmd") == "remove" and st.get("removed"):
+            pid = st.get("pid") or (self.bag_pending.get(st.get("req_id")) or {}).get("pid")
+            with self.store.lock:
+                p = self.store.get(pid or "")
+                if p is not None:
+                    self.store.restock(p["id"], int(st["removed"]), "receive")
+                    self.store.alert("warn", f"음성 빼기: {p['name']} {st['removed']}개를 봉투에서 꺼내 내려놓는 곳에 둠 — 직원이 매대에 다시 진열")
+        wait = self.bag_pending.get(st.get("req_id"))
+        if wait is not None:
+            wait["reply"] = st
+            wait["event"].set()
+
     # ------------------------------------------------------------ 로봇 -> 웹
     def handle_status(self, st):
         """로봇의 /order_status (RobotLink, MockRobot 이 호출)"""
@@ -111,10 +174,14 @@ class PickupService:
             oid = st.get("order_id")
             cur = orders.get(oid) if oid is not None else None
             uid = order_uid(cur) if cur else None
+            if oid is not None:
+                self.last_status[oid] = st
+            auto_choice = False
             if state == "need_choice" and st.get("shortage"):
                 # 대체 상품은 추천기(our_recs.json substitute + 현재 재고)로 결정
                 subs = self.rec.substitute(st["shortage"]["id"])
                 st["substitute"] = subs[0] if subs else None
+                auto_choice = (cur or {}).get("source") == "voice"   # 음성 주문은 고를 화면이 없음 → 있는 만큼만
                 sh = st["shortage"]
                 if prev.get("state") != "need_choice" or prev.get("shortage") != sh:  # 같은 부족 알림이 또 오면 한 번만
                     self.track("shortage", sh["id"], sh.get("want", 0), sh.get("have", 0), uid)
@@ -136,6 +203,8 @@ class PickupService:
             self.track("robot_status", st, uid)
             if state == "error":
                 store.alert("error", f"로봇 오류: {st.get('message', '')}")
+        if auto_choice:
+            self.robot.send_choice({"order_id": oid, "choice": "partial", "substitute": None})
 
     def handle_vision(self, counts):
         """로봇의 /vision_count"""

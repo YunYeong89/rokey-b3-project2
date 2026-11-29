@@ -9,6 +9,8 @@
   python3 main.py --gripper ros --text     # 마이크 대신 키보드로 명령 입력
   python3 main.py --gripper ros --text --rule   # OpenAI 없이 (규칙 기반 해석)
   python3 main.py --detector gdino ...     # 인식기 바꾸기 (기본: pickplace_sam3 의 config.DETECTOR = sam3_dinov3)
+  python3 main.py --priority llm ...       # 담는 순서를 LLM 이 정함 (기본: pickplace_sam3 의 config.PICK_PRIORITY = near_heavy)
+  python3 main.py --web http://localhost:8000 [--text]   # 웹을 거쳐 주문 (웹 주문으로 기록, 로봇은 robot_server.py 가 움직임)
 """
 import argparse
 import sys
@@ -16,6 +18,7 @@ import sys
 import config
 from logic.command_parser import CommandParser, RuleParser
 from logic.pickplace_bridge import PickplaceBridge
+from logic.web_bridge import WebBridge
 from logic.store_robot import StoreRobot
 
 
@@ -72,6 +75,12 @@ def main():
     ap.add_argument("--detector", choices=["sam3_dinov3", "gdino", "external"], default=None,
                     help="물체 인식기 (기본: pickplace_sam3 의 config.DETECTOR)")
     ap.add_argument("--yes", action="store_true", help="pickplace_sam3 의 위치를 티칭하지 않았어도 예시 좌표로 진행")
+    ap.add_argument("--web", metavar="URL", default=None,
+                    help="웹(pickup_web)을 거쳐 주문: 음성 주문이 웹 주문으로 기록되고 로봇은 robot_server.py 가 움직임 "
+                         "(이때 --gripper · --detector · --priority 는 robot_server 쪽 옵션)")
+    ap.add_argument("--priority", choices=["near_heavy", "weight", "llm"], default=None,
+                    help="담는 순서: near_heavy(가까운→무거운) / weight(무거운→큰→가벼운) / llm(LLM 이 정함) "
+                         "(기본: pickplace_sam3 의 config.PICK_PRIORITY)")
     args = ap.parse_args()
 
     api_key = None if args.rule else config.load_openai_key()
@@ -81,7 +90,10 @@ def main():
         print("⚠️ OpenAI 키가 없어 규칙 기반으로 명령을 해석합니다")
     parser = CommandParser(api_key=api_key) if api_key else RuleParser()
 
-    bridge = PickplaceBridge(gripper=args.gripper, detector=args.detector, yes=args.yes)
+    if args.web:
+        bridge = WebBridge(args.web)
+    else:
+        bridge = PickplaceBridge(gripper=args.gripper, detector=args.detector, yes=args.yes, priority=args.priority)
     try:
         bridge.start()                     # 로봇·카메라·인식기 준비 (모델 로드 — 처음엔 오래 걸림)
         robot = StoreRobot(bridge)

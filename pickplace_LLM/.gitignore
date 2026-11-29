@@ -1,0 +1,4 @@
+
+# 맥북 전체 시험 (sim/run_mac.sh)
+.sim_venv/
+.sim_runtime/

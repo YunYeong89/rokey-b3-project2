@@ -107,17 +107,32 @@ python3 -m pickup.auth delete user1      # 계정 삭제
 ## ROS2 토픽 (모두 `std_msgs/String`, 내용은 JSON)
 | 토픽 | 방향 | 예시 |
 |---|---|---|
-| `/order` | 웹 → 로봇 | `{"order_id":3,"items":{"tuna_can":2,"milk_pack":1}}` |
+| `/order` | 웹 → 로봇 | `{"order_id":3,"items":{"tuna_can":2,"milk_pack":1},"source":"web"}` (`source`: web = 주문마다 새 봉투 / voice = 같은 봉투에 이어 담기) |
 | `/order_choice` | 웹 → 로봇 | `{"order_id":3,"choice":"substitute","substitute":"spam_can"}` |
 | `/scan_request` | 웹 → 로봇 | `{"reason":"manual"}` |
 | `/pickup` | 웹 → 로봇 | `{"order_id":3,"pickup_code":"A-017"}` 손님이 키오스크에서 수령 완료 (`--mock`이면 로그만) |
 | `/order_status` | 로봇 → 웹 | `{"state":"picking","current":"tuna_can","done":1,"total":3,...}` |
 | `/vision_count` | 로봇 → 웹 | `{"tuna_can":1,"spam_can":3}` |
+| `/bag_command` | 웹 → 로봇 | `{"req_id":1,"cmd":"remove","pid":"cola","count":1}` 음성 '빼줘' · '새 봉투' (`cmd`: remove / new_bag / clear_returned / status) |
+| `/bag_status` | 로봇 → 웹 | `{"req_id":1,"cmd":"remove","ok":true,"removed":1,"note":"","in_bag":{"tuna_can":1}}` |
 
 `state` 값: `checking`(재고 확인) → `need_choice`(재고 부족, 손님 선택 대기) → `picking` → `done` / `cancelled` / `error`
+로봇 서버(`pickplace_LLM/pickplace_sam3/robot_server.py`)는 `picking` · `done` 에 LLM 이 정한 담는 순서와 이유(`plan`), 완료에 못 담은 상품(`skipped`) · 봉투 안(`in_bag`)을 더 보냅니다.
+
+## 음성 주문 (`/api/voice`, `pickup/api/voice.py`)
+음성 앱(`pickplace_LLM/LLM_sam3/main.py --web http://localhost:8000`)이 웹 주문을 만듭니다 (`orders.json` 의 `source: "voice"`). 재고 · 픽업 · 분석에 웹 주문과 똑같이 잡힙니다.
+| API | 내용 |
+|---|---|
+| `POST /api/voice/order {items}` | 주문 → `{order_id}`. 로봇이 바쁘면 409 |
+| `GET /api/voice/order/{id}` | 진행 상태 · 담은 상품 · 못 담은 상품 · 봉투 안 · LLM 순서 |
+| `POST /api/voice/bag {cmd, pid, count}` | 봉투 명령 (빼기 · 새 봉투 등). 꺼낸 상품은 창고 재고로 되돌리고 직원 알림 |
+
+음성 주문은 고를 화면이 없어서, 재고가 부족하면 손님 선택 대신 **있는 만큼만** 담습니다 (`choice: "partial"` 자동).
 
 ## 연결 팁
 - 상품 `id`(tuna_can, spam_can …)를 **YOLO 클래스 이름과 똑같이** 맞추면 변환 코드가 필요 없습니다.
+- 실제 로봇 연결은 `pickplace_LLM/pickplace_sam3/robot_server.py` (이 토픽들을 구현, LLM 순서로 담기). `robot_order_node.py` 는 예전 뼈대입니다.
+- 로봇 없이 웹 + 로봇 서버(가상 팔) + RViz 를 맥북에서 한 번에: `pickplace_LLM/sim/run_mac.sh` (pickplace_LLM/README 12절).
 - `robot_order_node.py`는 주문을 스레드에서 처리합니다. 담는 도중에도 손님 선택(`/order_choice`)을 받기 위해서입니다.
   DSR 모션 함수가 같은 노드의 spin과 충돌하면 `MultiThreadedExecutor`를 쓰거나 모션 전용 노드를 따로 두세요.
 - 재고는 `data/runtime/inventory.json`에 저장됩니다. 지우면 `data/products.json` 기본값으로 초기화됩니다.

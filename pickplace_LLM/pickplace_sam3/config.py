@@ -29,23 +29,22 @@ LAST_BASKET_IMAGE = os.path.join(DATA_DIR, "last_basket.png")         # 마지�
 #   이 폴더 밖 파일은 읽지 않는다 (pickplace_LLM 폴더 하나만 있으면 돌게)
 LOCAL_PRODUCTS_FILE = os.path.join(DATA_DIR, "products.json")
 # 웹 목록에서 robot: false 지만 pickplace 로봇이 집을 상품 → products.json 값 위에 덮어쓸 값 (웹 파일은 바꾸지 않음)
-EXTRA_ROBOT_PRODUCTS = {
-    "cola":      {"shelf": "upper"},                    # 콜라 범주 = 코카콜라 + 펩시 (DINO_PROMPTS 에 두 이름)
-    "cup_ramen": {"shelf": "upper", "fragile": True},   # 종이컵이라 세게 쥐면 찌그러짐 → 약하게·천천히, 위에 안 쌓음
-}
-# 웹 목록에 아예 없는 상품 (pickplace 에서만 씀)
-NEW_PRODUCTS = [
-    {"id": "cider", "name": "사이다", "emoji": "🥤", "category": "음료", "robot": True, "shelf": "upper",
-     "fragile": False, "deformable": False},
-    {"id": "pepero", "name": "빼빼로", "emoji": "🍫", "category": "과자", "robot": True, "shelf": "upper",
-     "fragile": False, "deformable": False},      # LLM 음성 품목 '빼빼로' (크기는 예시값 — 실물로 재기)
-]
+#   (콜라 · 컵라면은 이제 웹 목록에서도 robot: true — 비워 둠. 예: {"water": {"shelf": "lower"}})
+EXTRA_ROBOT_PRODUCTS = {}
+# 웹 목록에 아예 없는 상품 (pickplace 에서만 씀) — 사이다 · 빼빼로는 이제 웹 목록에 있음. 형식은 products.json 항목과 같음
+NEW_PRODUCTS = []
+# packing = 담는 순서를 정할 때 LLM 에 주는 담기 속성 (PICK_PRIORITY = "llm" 에서만 씀, products.json 상품도 같은 이름의 필드)
+#   rigid 단단함 / upright_only 세워야 함 / can_lie 눕혀도 됨 / rolls_when_lying 눕히면 구름 / top_only 맨 위 전용
+#   stack_on_top 위에 올려도 되나 ("yes" / "light_only" 가벼운 것만 / "no") / non_food 식품 아님
+#   깨짐(fragile)은 packing 에 넣지 않고 로봇이 쓰는 fragile 값(products.json, EXTRA_ROBOT_PRODUCTS 반영 후)을 그대로 씀
+#   packing 이 없는 상품은 보수적 기본값 (rigid false, top_only true, stack_on_top "no")
 # 키보드·명령에서 쓰는 다른 이름 → 상품 id
 PRODUCT_ALIASES = {
     "펩시": "cola", "pepsi": "cola", "코카콜라": "cola", "코크": "cola", "coke": "cola",
     "사이다": "cider", "cider": "cider",
     "라면": "cup_ramen", "신라면": "cup_ramen", "ramen": "cup_ramen",
     "빼빼로": "pepero", "pepero": "pepero", "쫄병": "snack_bag", "참치": "tuna_can", "스팸": "spam_can",
+    "파인애플": "pineapple", "pineapple": "pineapple",
 }
 
 # Grounding DINO 는 영어로 찾는다. 상품 id → 찾을 때 쓸 영어 설명 (잘 안 찾아지면 여기를 바꾸기)
@@ -63,6 +62,7 @@ DINO_PROMPTS = {
     "cider":       "white cider can",    # 시뮬 실측: "cider can" 이면 펩시를 사이다로 부름 → 색을 넣으니 펩시·사이다가 갈림
     "cup_ramen":   "red noodle cup",     # 실측(첫 매대 사진): "ramen cup" 0.38 → "red noodle cup" 0.55, 콜라 2개도 그대로 찾음
     "pepero":      "pepero box",         # (시뮬 확인 안 함)
+    "pineapple":   "toy pineapple",      # (확인 안 함)
 }
 # 상품이 아닌 것. 모든 상품 이름과 함께 한꺼번에 찾게 하면(경쟁) 사람·손을 상품으로 착각하지 않는다.
 # (실측: "tuna can" 만 찾게 하면 사람을 tuna 0.37 로 잘못 찾음 → 경쟁시키면 person 0.84 로 분리되어 오인식 0건)
@@ -136,8 +136,8 @@ EXTERNAL_DETECTOR = os.environ.get("PICKPLACE_EXTERNAL", "")
 # ==================================================================== 3. 로봇 · 그리퍼
 ROBOT_ID = "dsr01"
 ROBOT_MODEL = "m0609"
-VELOCITY, ACC = 60, 60
-FRAGILE_VELOCITY, FRAGILE_ACC = 30, 30   # fragile 상품(계란 등)은 천천히
+VELOCITY, ACC = 30, 30             # 처음 실제 팔 시험이라 절반으로 (원래 60, 60)
+FRAGILE_VELOCITY, FRAGILE_ACC = 15, 15   # (원래 30, 30) fragile 상품(계란 등)은 천천히
 
 GRIPPER_NAME = "rg2"
 TOOLCHARGER_IP = "192.168.1.1"     # --gripper modbus (실제 RG2 직결)
@@ -147,7 +147,7 @@ FRAGILE_GRIPPER_FORCE = 150        # fragile 상품은 약하게
 GRIPPER_TIMEOUT = 5.0              # 그리퍼 동작 대기 최대 시간(초)
 GRIP_WIDTH_DMM = 400               # --gripper ros: 물건을 문 상태의 너비(1/10mm, 400=40mm)
 
-JREADY = [0, 0, 90, 0, 90, 0]      # 대기 자세 (joint, deg)
+JREADY = [0, 0, 90, 0, 90, 90]     # 대기 자세 (joint, deg) — J6 90° (원래 [0, 0, 90, 0, 90, 0])
 
 
 # ==================================================================== 4. 위치 (예시값 — teach.py 로 교체)
@@ -167,10 +167,12 @@ BASKET_VIEW_POSE = [80.6, 19.6, 66.5, 0.0, 93.9, 80.6]   # 카메라가 봉투 �
 # 봉투 바닥 중심 [x, y, z, rx, ry, rz] — 그리퍼 끝을 바닥 중심에 댄 자세 (그리퍼는 아래를 향함)
 #   z = 바닥 높이, 방향(rx, ry, rz) = 봉투 안에서 집고 놓을 때의 그리퍼 방향
 BASKET_CENTER = [53.0, 605.0, 0.0, 0.0, 180.0, 0.0]     # RViz 화면에 다시 표시해 준 빨간 네모 자리 (탁자 위, 로봇에서 약 61cm, 예시값)
-BASKET_SIZE = (250.0, 150.0)       # 봉투 바닥(입구) 안쪽 크기 (가로, 세로) mm — 가로가 BASKET_YAW 방향 (펼쳐 둔 비닐 25x15cm)
+BASKET_SIZE = (200.0, 200.0)       # 봉투 바닥(입구) 안쪽 크기 (가로, 세로) mm — 가로가 BASKET_YAW 방향 (실제 봉투 입구 약 20x20cm)
 BASKET_YAW = 0.0                   # 봉투 가로 방향이 base x축과 이루는 각도(deg) — 빨간 네모가 x 방향으로 긴 모양
 CONTAINER_DEPTH = 150.0            # 평소 채우는 높이(mm) — 쌓은 물건 윗면을 바닥에서 이 높이까지 (넣기 편하게 정한 기준, 비닐은 여유 있게 펼쳐 둠)
 CONTAINER_MAX = 200.0              # 넘칠 것 같을 때 최대(mm) — 150mm 안에 자리가 없을 때만 여기까지 채움
+BAG_WALL_HEIGHT = 0.0              # 실제 봉투 벽(입구 테두리) 높이(mm) — 수평 그리퍼(정면 집기 상품)가 입구에 안 들어갈 때 이 높이 위에서 놓음
+                                   #   0 = 벽을 눌러 펴 둠 (봉투 안 물건이 있으면 그 물건 위로). None = CONTAINER_DEPTH 높이 벽으로 봄
 
 
 # ==================================================================== 5. 집기
@@ -204,7 +206,7 @@ BASKET_PICK_DEPTH = 20.0           # 봉투 안 물건을 집을 때 윗면에�
 MIN_GRASP_ABOVE_FLOOR = 10.0       # 집는 높이 하한 (바닥 위 mm)
 PLACE_CLEARANCE = 5.0              # 옮긴 물건을 놓을 때 집었던 높이보다 이만큼 위에서 놓기(mm)
 DROP_CLEARANCE = 10.0              # 상품 바닥을 받침면에서 이만큼 띄워 놓고 그리퍼를 연다(mm)
-GRIPPER_CLOSE_AXIS = "y"           # 그리퍼 손가락이 닫히는 방향 (도구 좌표 'x' 또는 'y') — 실제 RG2 장착 방향에 맞추기
+GRIPPER_CLOSE_AXIS = "x"           # 그리퍼 손가락이 닫히는 방향 (도구 좌표 'x' 또는 'y') — 실제 RG2 장착 방향에 맞추기
 RESCAN_AFTER_MOVE = True           # 물건을 옮긴 뒤 봉투를 다시 찍어서 빈자리 확인
 
 # 쌓기 (다른 물건 위에 놓기) — 바닥을 먼저 채우고(낮은 자리 우선), 바닥이 차면 쌓는다
@@ -212,6 +214,8 @@ STACKING = True
 SUPPORT_TOL = 10.0                 # 받침면으로 인정하는 높이 차이(mm) — 가장 높은 곳에서 이만큼 안
 MIN_SUPPORT_RATIO = 0.7            # 상품 바닥 중 받쳐지는 면적 비율 (낮으면 기우뚱 → 안 쌓음)
 NO_STACK_ON_FRAGILE = True         # 깨지기 쉬운(fragile) 물건 위에는 안 쌓음 (우리가 넣은 물건 기록으로 판단)
+FRAGILE_TOP_MAX_G = 150.0          #   단, 이 무게(g) 이하로 아주 가벼운 상품은 깨지기 쉬운 물건 위에도 됨 (계란 위 과자 60g · 컵라면 80g)
+                                   #   0 이면 예전처럼 아무것도 안 쌓음. '더 가벼운 물건 위 금지'(아래)는 그대로라 김밥 110g 은 계란 100g 위 X
 NO_HEAVIER_ON_LIGHTER = True       # 가벼운 물건 위에 더 무거운 물건을 안 올림 (우리가 넣은 물건 기록으로 판단)
 
 
@@ -236,6 +240,7 @@ PRODUCT_SPECS = {
     "cider":       dict(weight=265, size=(60, 60, 122)),    # 245ml 캔 (사진에서 콜라보 약간 가늚 — 예시값)
     "cup_ramen":   dict(weight=80,  size=(98, 98, 105)),    # 컵라면 (소컵)
     "pepero":      dict(weight=50,  size=(75, 25, 155)),    # 빼빼로 상자 (예시값)
+    "pineapple":   dict(weight=50,  size=(60, 60, 140)),    # 모형 파인애플 — 아래 원통 지름 ~60, 잎까지 높이 ~140 (가벼움)
 }
 DEFAULT_SPEC = dict(weight=100, size=(80, 80, 80))   # 표에 없는 상품
 
@@ -243,7 +248,13 @@ DEFAULT_SPEC = dict(weight=100, size=(80, 80, 80))   # 표에 없는 상품
 # ==================================================================== 8. 집는 우선순위 (가까운 → 무거운)
 # "near_heavy": 매대를 찍어서 주문 상품을 전부 찾은 뒤 ① 로봇에서 가까운 것 → ② 무거운 것 순서로 하나씩 집는다
 # "weight":     예전 방식 — 찍기 전에 7번 표(무게·크기)만 보고 순서를 정함
+# "llm":        LLM(../packing_planner)이 주문 전체를 보고 담는 순서를 정함 → 매대는 near_heavy 처럼 한 번 찍고,
+#               순서표에서 'LLM 순서가 가장 앞선 상품' 부터 집음 (같은 상품끼리는 가까운 것부터). LLM 실패 시 weight 순서
+#               (--priority llm 으로도 고를 수 있음, OpenAI 키: ../LLM_sam3/.env 또는 OPENAI_API_KEY)
 PICK_PRIORITY = "near_heavy"
+PRIORITIES = ("near_heavy", "weight", "llm")
+PLANNER_MODEL = "gpt-4o"           # llm 모드: 담는 순서를 정하는 모델
+PLANNER_TIMEOUT = 20.0             # llm 모드: 응답을 기다리는 최대 시간(초) — 넘으면 weight 순서로
 NEAR_ORIGIN = (0.0, 0.0)           # 거리를 재는 기준점 (base x, y mm) — (0, 0) = 로봇 받침 중심
 NEAR_TOL = 50.0                    # 가장 가까운 것과 거리 차이가 이 안(mm)이면 '똑같이 가깝다'고 보고 무거운 것을 먼저
 # 매대는 한 번 찍은 순서표대로 집는다 (상품마다 DINO 를 다시 돌리지 않음 — RViz 와 같이 돌리면 한 번에 20~45초)
@@ -255,7 +266,7 @@ RESURVEY_EACH_PICK = False         # True: 예전처럼 매번 다시 찍기 (�
 # 매대 촬영 자세에서 카메라가 보는 방향(수평 성분)으로 다가가, 상품 앞면 가운데에서 반지름만큼 들어간 '정중앙'을
 # 그리퍼를 수평으로 두고 손가락이 좌우(수평)로 닫히게 집는다. 봉투에도 수평 그대로 내려서 놓는다.
 # ⚠️ 매대 촬영 자세(VIEW_POSES)는 카메라가 매대를 '정면에서 수평으로' 보도록 티칭해야 한다 (위에서 내려다보면 위에서 집음)
-FRONT_GRASP = {"cola", "cider", "cup_ramen"}     # 캔 음료를 더 추가하면 여기에 상품 id 를 넣기
+FRONT_GRASP = {"cola", "cider", "cup_ramen", "pineapple"}     # 캔 음료를 더 추가하면 여기에 상품 id 를 넣기
 FRONT_RELEASE_CLEARANCE = 5.0      # 상품 바닥을 봉투 바닥(받침면) 위 이만큼에서 놓는다(mm)
 # 봉투 입구에 걸리지 않게 — 수평 그리퍼가 입구 아래로 내려가려면 손가락 끝~플랜지~손목이 '전부' 입구 안에 들어가야 한다.
 # 안 들어가면 그리퍼 바닥이 입구 테두리 위에 오는 높이에서 놓는다 (그만큼 떨어뜨림 — 로그에 표시)
