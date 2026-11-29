@@ -1,0 +1,16 @@
+{
+  "_설명": "예시값 = 가상 매대(sim_world.py)의 가정 위치. 실제 매대에 상품을 놓고 티칭 펜던트로 잰 상품 가운데 (x, y) · 칸 높이 z(mm, base 기준)로 바꾸기. 형식: logic/fixed_shelf.py",
+  "products": {
+    "cup_ramen": {"shelf": "upper", "z": 200.0, "slots": [[629, -303], [742, -303]]},
+    "tuna_can": {"shelf": "lower", "z": 0.0, "slots": [[242, -140], [342, -140]]},
+    "spam_can": {"shelf": "lower", "z": 0.0, "slots": [[250, -48]]},
+    "milk_pack": {"shelf": "lower", "z": 0.0, "slots": [[228, 30], [298, 30], [368, 30]]},
+    "soap_box": {"shelf": "lower", "z": 0.0, "slots": [[245, 108], [350, 108]]},
+    "choco_box": {"shelf": "upper", "z": 200.0, "slots": [[510, -196]]},
+    "snack_bag": {"shelf": "upper", "z": 200.0, "slots": [[530, -74]]},
+    "mini_tissue": {"shelf": "upper", "z": 200.0, "slots": [[495, 38]]},
+    "pepero": {"shelf": "lower", "z": 0.0, "slots": [[238, 170], [328, 170]]},
+    "cola": {"shelf": "upper", "z": 200.0, "slots": [[613, 239], [694, 239]]},
+    "cider": {"shelf": "upper", "z": 200.0, "slots": [[610, 322], [685, 322], [760, 322]]}
+  }
+}

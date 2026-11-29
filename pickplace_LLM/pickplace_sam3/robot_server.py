@@ -5,6 +5,8 @@
   python3 robot_server.py --gripper ros                 # 실제 로봇 (먼저 teach.py 로 위치 티칭)
   python3 robot_server.py --sim                         # 로봇 없이: 가상 팔 · 매대 · 봉투 (RViz: /joint_states, /packing_sim/markers)
   python3 robot_server.py --sim --speed 5 --priority weight
+  python3 robot_server.py --gripper ros --fixed-shelf   # 실제 팔 + 카메라 없이 직접 잰 매대 좌표 (data/fixed_shelf.json, 인식 준비 전 시험)
+  python3 robot_server.py --sim --fixed-shelf           # 그 좌표를 가상 팔 · RViz 로 미리 보기
 
 웹과 주고받는 토픽 (std_msgs/String, JSON) — pickup_web/pickup/robot.py 와 같음
   받기  /order {order_id, items, source, stock}  → 재고 확인 → (부족하면 /order_choice 기다림) → LLM 순서 → 집어 담기
@@ -20,6 +22,7 @@
 """
 import argparse
 import json
+import os
 import queue
 import sys
 import threading
@@ -29,6 +32,7 @@ import config
 from logic import pick_place as PP
 
 TOPIC_MARKERS = "/packing_sim/markers"
+FIXED_SHELF_FILE = os.path.join(config.DATA_DIR, "fixed_shelf.json")
 
 
 def bag_counts(pp):
@@ -73,8 +77,9 @@ class RealBackend:
 # ------------------------------------------------------------------ 가상 (로봇 없이)
 class SimBackend:
     name = "sim"
+    view_moves = True                                        # 실제처럼 매대 · 봉투 촬영 자세로 감 (카메라는 없음)
 
-    def __init__(self, speed, publish_joints):
+    def __init__(self, speed, publish_joints, shelf_file=None):
         from logic import sim_world as W
         from robot.sim_arm import SimArm
         self.W = W
@@ -83,19 +88,31 @@ class SimBackend:
         self.arm = SimArm(speed=speed, on_state=lambda q, w: publish_joints(q, self.arm.finger_angle() if hasattr(self, "arm") else 0.0))
         self.pp = PP.PickPlace(self.arm, None, None, self.products)
         self.pp.scan_basket = self._scan_basket
-        self.shelf = W.VirtualShelf(self.products, PP.item_spec)
+        self.shelf = self._make_shelf(shelf_file)
         self.lying = set()
         self.text = ""
 
+    def _make_shelf(self, shelf_file):
+        if shelf_file:                                        # --fixed-shelf: 직접 잰 좌표 (가상 팔로 미리 보기)
+            from logic.fixed_shelf import FixedShelf
+            return FixedShelf(self.products, PP.item_spec, shelf_file)
+        return self.W.VirtualShelf(self.products, PP.item_spec)
+
     def _scan_basket(self):
-        """실제처럼 봉투 촬영 자세로 가서 '찍고' (가상 높이 지도)"""
-        self.arm.movej(config.BASKET_VIEW_POSE)
-        time.sleep(config.SETTLE_SEC / self.arm.speed)
+        """실제처럼 봉투 촬영 자세로 가서 '찍고' (가상 높이 지도 — 넣은 물건 기록)"""
+        if self.view_moves:
+            self.arm.movej(config.BASKET_VIEW_POSE)
+            time.sleep(config.SETTLE_SEC / getattr(self.arm, "speed", 1.0))
         return self.W.virtual_map(self.pp.placed)
 
+    def before_pick(self, slot):
+        if self.view_moves:
+            self.pp.move_to_view(slot["shelf"])
+
     def counts(self, pids):
-        for shelf in sorted({self.info[p].get("shelf", "upper") for p in pids if p in self.info}):
-            self.pp.move_to_view(shelf)                      # 실제처럼 매대를 보러 감
+        if self.view_moves:
+            for shelf in sorted({self.info[p].get("shelf", "upper") for p in pids if p in self.info}):
+                self.pp.move_to_view(shelf)                  # 실제처럼 매대를 보러 감
         self.arm.home()
         counts = self.shelf.counts()
         return {pid: counts.get(pid, 0) for pid in pids}
@@ -127,7 +144,7 @@ class SimBackend:
                 continue
             item = PP.item_spec(pid, self.info.get(pid))
             g = self.shelf.grasp(slot, item.fragile)
-            self.pp.move_to_view(slot["shelf"])
+            self.before_pick(slot)
             T = self.W.item_frame_at_grasp(slot, g)
             self.arm.target_item = dict(slot, grip_width=g["grip_width"], T_world=T)
             try:
@@ -175,6 +192,32 @@ class SimBackend:
         return self.W.world_markers(self.shelf, list(self.pp.placed), self.lying,
                                     held=held if held and "T_tcp_item" in held else None,
                                     tcp=self.arm.tcp_matrix(), status=self.text)
+
+
+# ------------------------------------------------------------------ 실제 팔 + 고정 매대 (카메라 없이)
+class FixedShelfBackend(SimBackend):
+    """실제 두산 팔로, 직접 잰 매대 좌표(data/fixed_shelf.json)에서 집어 봉투에 넣는다 — 인식이 준비되기 전 시험용.
+    담는 흐름은 가상(SimBackend)과 같음: 매대 개수는 웹 장부, 봉투 빈자리는 넣은 물건 기록 (봉투는 빈 채로 시작, 중간에 손대지 않기)
+    촬영 자세로는 가지 않고, 상품마다 대기 자세(home)에서 출발한다"""
+    name = "robot-fixed"
+    view_moves = False
+
+    def __init__(self, gripper, shelf_file):
+        from logic import sim_world as W
+        from robot.robot_arm import DoosanArm
+        self.W = W
+        self.products = PP.load_products()
+        self.info = {p["id"]: p for p in self.products}
+        self.shelf = self._make_shelf(shelf_file)            # 파일 오류는 팔을 켜기 전에
+        self.arm = DoosanArm(gripper=gripper)
+        self.pp = PP.PickPlace(self.arm, None, None, self.products)
+        self.pp.scan_basket = self._scan_basket
+        self.lying = set()
+        self.text = ""
+        self.arm.home()
+
+    def before_pick(self, slot):
+        self.arm.home()                                      # 아는 자세에서 출발 (봉투 → 매대로 바로 가다 칸에 걸리지 않게)
 
 
 def _bag_command(pp, cmd, pid, count):
@@ -253,9 +296,11 @@ class RobotServer:
             self.mk_types = (Marker, Point, ColorRGBA, Time())
             self.W = W
             self.js = None
-            self.backend = SimBackend(args.speed, self.publish_joints)
+            self.backend = SimBackend(args.speed, self.publish_joints, shelf_file=args.fixed_shelf)
             n.create_timer(0.1, self.publish_markers)
             n.create_timer(0.1, self.republish_joints)
+        elif args.fixed_shelf:
+            self.backend = FixedShelfBackend(args.gripper, args.fixed_shelf)
         else:
             self.backend = RealBackend(args.gripper, args.detector)
         self.robot_ids = {p["id"] for p in self.backend.products}
@@ -303,10 +348,10 @@ class RobotServer:
                 if kind == "order":
                     if data.get("source", "web") != "voice":      # 웹 주문은 손님마다 봉투가 따로
                         self.backend.new_bag()
-                    if data.get("stock") and hasattr(self.backend, "shelf"):   # 가상: 매대를 웹 장부 진열 재고에 맞춤
+                    if data.get("stock") and hasattr(self.backend, "shelf"):   # 가상 · 고정 매대: 웹 장부 진열 재고에 맞춤
                         changed = self.backend.shelf.sync(data["stock"])
                         if changed:
-                            self.node.get_logger().info("가상 매대를 웹 재고에 맞춤: " + ", ".join(f"{p} {a}→{b}" for p, (a, b) in changed.items()))
+                            self.node.get_logger().info("매대 개수를 웹 재고에 맞춤: " + ", ".join(f"{p} {a}→{b}" for p, (a, b) in changed.items()))
                     self.run_order(data["order_id"], data["items"])
                 elif kind == "scan":
                     self.send(self.pub_vision, self.backend.counts(sorted(self.robot_ids)))
@@ -397,14 +442,20 @@ def main(argv=None):
     ap.add_argument("--frame", default="base_link", help="RViz 마커 좌표계")
     ap.add_argument("--bag", type=float, nargs=2, metavar=("가로", "세로"), help="(가상) 봉투 바닥 크기 mm — 기본 config.BASKET_SIZE")
     ap.add_argument("--yes", action="store_true", help="티칭 안 한 위치가 있어도 진행 (가상은 자동)")
+    ap.add_argument("--fixed-shelf", nargs="?", const=FIXED_SHELF_FILE, default=None, metavar="파일",
+                    help="카메라 없이 직접 잰 매대 좌표로 집기 (기본 파일 data/fixed_shelf.json) — --sim 과 같이 쓰면 가상 팔로 미리 보기")
     args = ap.parse_args(argv)
     config.PICK_PRIORITY = args.priority
     if args.bag:
         if not args.sim:
             sys.exit("--bag 은 가상(--sim)에서만 (실제 봉투 크기는 config.BASKET_SIZE)")
         config.BASKET_SIZE = tuple(args.bag)
-    if not args.sim and not args.yes and config.UNTAUGHT_POSITIONS:
-        sys.exit(f"아직 티칭하지 않은 위치: {', '.join(config.UNTAUGHT_POSITIONS)} — teach.py 로 티칭하거나 --yes")
+    if args.fixed_shelf and not os.path.exists(args.fixed_shelf):
+        sys.exit(f"고정 매대 파일이 없습니다: {args.fixed_shelf}")
+    # 고정 매대는 카메라를 안 쓰므로 촬영 자세는 필요 없음 — 봉투 자리 · 내려놓는 곳만
+    need = [n for n in config.UNTAUGHT_POSITIONS if not args.fixed_shelf or n in ("봉투 바닥 중심", "내려놓는 곳")]
+    if not args.sim and not args.yes and need:
+        sys.exit(f"아직 티칭하지 않은 위치: {', '.join(need)} — teach.py 로 티칭하거나 --yes")
     RobotServer(args).spin()
 
 
