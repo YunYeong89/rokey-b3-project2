@@ -15,7 +15,7 @@ os.environ["PICKUP_RUNTIME_DIR"] = TMP            # pickup 패키지를 import �
 os.environ.setdefault("PACKING_RESULTS_DIR", str(Path(TMP) / "no_packing_results"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pickup.analytics.common import Filters  # noqa: E402
+from pickup.analytics.common import Filters, kst_date  # noqa: E402
 from pickup.config import RUNTIME  # noqa: E402
 from pickup.service import PickupService  # noqa: E402
 
@@ -93,18 +93,26 @@ class AnalyticsTest(unittest.TestCase):
         f = F()
         ov = self.an.overview(f, rows, reserved)
         self.assertTrue(ov["empty"])
-        self.assertEqual(ov["kpi"]["total_revenue"], 0)
+        self.assertEqual(set(ov["kpi"]), {"today_revenue", "today_orders", "robot_success", "low_stock"})   # KPI 4개
+        self.assertEqual(ov["kpi"]["today_revenue"], 0)
         self.assertIsNone(ov["kpi"]["robot_success"])
-        self.assertIsNone(ov["kpi"]["avg_pack_sec"])
-        self.assertTrue(self.an.sales(f)["empty"])
-        self.assertEqual(self.an.customers(f)["customers"]["status"], "collecting")
+        sa = self.an.sales(f)
+        self.assertTrue(sa["empty"])
+        self.assertEqual(sa["customers"]["status"], "collecting")
+        self.assertIsNone(sa["kpi"]["repeat_rate"])
         inv = self.an.inventory(f, rows, reserved)
         self.assertEqual(len(inv["rows"]), len(rows))
         self.assertFalse(inv["enough_history"])
-        self.assertEqual(self.an.packing(f)["live"]["status"], "not_collected")
-        self.assertEqual(self.an.packing(f)["offline"]["status"], "collecting")
+        self.assertEqual(inv["mismatch"], [])
+        self.assertNotIn("models", inv)                     # 수요 예측 모델 상태 패널은 뺌
+        ex = self.an.experiments(f)
+        self.assertEqual(ex["llm"]["status"], "collecting")  # PACKING_RESULTS_DIR 이 없는 폴더
+        self.assertEqual(ex["rec"]["status"], "ok")          # 저장소의 analysis/recommender 결과 파일
+        self.assertEqual({r["key"]: r["hit3"] for r in ex["rec"]["rows"]}["R"], 0.6293662577166523)
         self.assertTrue(self.an.robot(f)["empty"])
-        self.assertTrue(self.an.recommendations(f)["empty"])
+        rc = self.an.recommendations(f)
+        self.assertTrue(rc["empty"])
+        self.assertEqual(rc["lift"]["status"], "collecting")
 
     # 4, 5, 6
     def test_completed_order_revenue_and_refresh(self):
@@ -211,7 +219,7 @@ class AnalyticsTest(unittest.TestCase):
         self.assertEqual(self.an.sales(F(source="robot"))["kpi"]["orders"], 0)   # mock 데이터와 실제 데이터 구분
         old = self.an.sales(F(range="custom", start="2020-01-01", end="2020-01-31"))
         self.assertEqual(old["kpi"]["orders"], 0)
-        self.assertEqual(len(old["daily"]["labels"]), 31)
+        self.assertEqual(old["period"]["days"], 31)
         with self.assertRaises(ValueError):
             F(range="custom", start="2020-13-01")
 
@@ -228,52 +236,64 @@ class AnalyticsTest(unittest.TestCase):
         for cid, items in (("user1", {"cola": 1, "cookie": 1}), ("user1", {"cola": 1}), ("user2", {"cookie": 1})):
             o = place(self.svc, items, customer=cid)
             run_robot(self.svc, o["order_id"], {}, items)
-        c = self.an.customers(F())
-        self.assertEqual(c["customers"]["active"], 2)
-        rep = {x["id"]: x for x in c["repurchase"]["rows"]}
-        self.assertEqual(rep["cola"]["rate"], 1.0)           # user1 이 콜라를 2번
-        self.assertEqual(rep["cookie"]["rate"], 0.0)
-        self.assertEqual(c["association"]["status"], "collecting")   # 주문 3건 < 10건
+        s = self.an.sales(F())
+        c = s["customers"]
+        self.assertEqual(c["active"], 2)
+        self.assertEqual((c["first"], c["repeat"]), (1, 1))  # user1 은 2번, user2 는 1번
+        self.assertEqual(s["kpi"]["repeat_rate"], 0.5)
+        self.assertEqual({p["id"]: p["qty"] for p in s["by_revenue"]}, {"cola": 2, "cookie": 2})
+        self.assertEqual(self.an.recommendations(F())["lift"]["status"], "collecting")   # 주문 3건 < 10건
         reserved = {"cola": 1}
         inv = self.an.inventory(F(), self.svc.store.rows(), reserved)
         cola = next(r for r in inv["rows"] if r["id"] == "cola")
         self.assertEqual(cola["position"], cola["on_hand"] + cola["incoming"] - 1)
         self.assertEqual(cola["reorder"], max(0, cola["target_applied"] - cola["position"]))
         self.assertEqual(cola["target_basis"], "config")
-        models = {m["id"]: m["status"] for m in inv["models"]}
-        self.assertEqual(models["lightgbm"], "not_connected")
-        self.assertEqual(models["moving_average"], "builtin")
 
-    def test_external_forecast_interface(self):
-        self.an.db.save_forecasts([{"product_id": "cola", "target_date": "2030-01-01", "qty": 3, "model": "lightgbm",
+    def test_inventory_camera_mismatch_and_turnover(self):
+        rows = [dict(r) for r in self.svc.store.rows()]
+        rows[0]["vision"] = rows[0]["stock"] + 1             # 카메라가 장부보다 1개 더 셈
+        rows[1]["vision"] = rows[1]["stock"]                 # 같으면 불일치 아님
+        inv = self.an.inventory(F(), rows, {})
+        self.assertEqual([m["id"] for m in inv["mismatch"]], [rows[0]["id"]])
+        self.assertEqual(inv["low_count"], inv["reorder_count"] + inv["out_count"])
+        self.assertEqual(inv["held"]["status"], "ok")        # 서버 시작 때 재고 스냅샷
+        self.assertEqual(inv["held"]["turnover"], 0.0)       # 판매 없음
+
+    def test_external_forecast_used_first(self):
+        today = kst_date(time.time())
+        self.an.db.save_forecasts([{"product_id": "cola", "target_date": today, "qty": 3, "model": "lightgbm",
                                     "model_version": "test"}])
-        inv = self.an.inventory(F(), self.svc.store.rows(), {})
-        self.assertEqual({m["id"]: m["status"] for m in inv["models"]}["lightgbm"], "external")
-
-    def test_packing_interface(self):
-        self.an.db.log_packing(planner="llm", input_mode="text_properties", plan_generated=1, validation_passed=0,
-                               robot_success=None, pack_seconds=30, n_items=4, failure_reason="collision")
-        p = self.an.packing(F())
-        self.assertEqual(p["live"]["status"], "ok")
-        llm = p["live"]["by_planner"][0]
-        self.assertEqual(llm["validation_rate"], 0.0)
-        self.assertIsNone(llm["robot_success_rate"])         # 검증 통과율과 실제 포장 성공률은 따로
+        cola = next(r for r in self.an.inventory(F(), self.svc.store.rows(), {})["rows"] if r["id"] == "cola")
+        self.assertEqual((cola["forecast_model"], cola["forecast_daily"]), ("lightgbm", 3))
 
     def test_robot_pick_timing_and_events(self):
         o = place(self.svc, {"tuna_can": 2})
         oid = o["order_id"]
         status(self.svc, order_id=oid, state="checking", done=0, total=2)
         status(self.svc, order_id=oid, state="picking", current="tuna_can", done=0, total=2,
-               event={"type": "motion_plan", "success": False, "error_type": "PLANNING_FAILED"})
+               event={"type": "place", "product_id": "tuna_can", "success": False})
         time.sleep(0.05)
         status(self.svc, order_id=oid, state="picking", current="tuna_can", done=1, total=2)
         status(self.svc, order_id=oid, state="done", done=2, total=2, picked={"tuna_can": 2}, staff_items={})
         r = self.an.robot(F())
         self.assertEqual(r["kpi"]["success_rate"], 1.0)
-        self.assertEqual(r["grasp"]["rows"][0]["attempts"], 2)
-        self.assertGreaterEqual(r["kpi"]["avg_pick_sec"], 0.0)
-        self.assertEqual(r["motion_plan"]["fail_rate"], 1.0)
-        self.assertEqual(r["place"]["status"], "not_collected")
+        g = r["grasp"]["rows"][0]
+        self.assertEqual((g["attempts"], g["rate"]), (2, 1.0))
+        self.assertEqual((g["place_attempts"], g["place_rate"]), (1, 0.0))   # 집기 · 놓기를 한 표에
+        self.assertTrue(r["grasp"]["place_collected"])
+        self.assertEqual(r["kpi"]["errors"], 1)
+        self.assertEqual(r["error_types"][0]["type"], "place_fail")
+        self.assertNotIn("motion_plan", r)                  # MoveIt 경로 계획 지표는 뺌
+
+    def test_robot_place_not_collected_and_move_error(self):
+        o = place(self.svc, {"cola": 1})
+        status(self.svc, order_id=o["order_id"], state="picking", current="cola", done=0, total=1)
+        status(self.svc, order_id=o["order_id"], state="error", message="로봇 오류: 목표 [1, 2, 3] 에 도달하지 못함")
+        r = self.an.robot(F())
+        self.assertFalse(r["grasp"]["place_collected"])
+        self.assertIsNotNone(r["place_note"])
+        self.assertEqual(r["error_types"][0]["type"], "move_fail")
 
 
 if __name__ == "__main__":

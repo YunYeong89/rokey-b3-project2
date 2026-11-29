@@ -5,36 +5,37 @@ ROS2 토픽은 바꾸지 않음. 웹 서버가 이미 받는 /order_status 를 �
   pick         상품 하나 집어 담기: picking(done=n, current=pid) 다음 done 이 n+1 이 되면 성공, 그 사이 error 면 실패
                소요 시간 = picking 메시지부터 다음 진행까지 (Pick & Place 합계)
   order        주문 하나 처리: 첫 상태부터 done / error / cancelled 까지 (손님 선택 대기 시간은 wait_sec 로 따로)
-로봇이 지금 보내지 않는 값 (놓기 성공, MoveIt 2 경로 계획 실패, 가동·대기 시간)은 '미수집'으로 표시.
+로봇이 지금 보내지 않는 값 (놓기 성공)은 '미수집'으로 표시.
 나중에 로봇 노드가 /order_status 에 아래처럼 event 를 덧붙이면 (선택 필드, 기존 필드는 그대로) 바로 집계됨
-  "event": {"type": "place" | "motion_plan" | "pick", "product_id": "tuna_can", "success": false,
-            "duration_sec": 3.2, "error_type": "PLANNING_FAILED"}
+  "event": {"type": "place" | "pick", "product_id": "tuna_can", "success": false, "duration_sec": 3.2,
+            "error_type": "place_fail"}
+실제 로봇은 MoveIt 없이 두산 DRL(movej / movel)로 움직이므로 경로 계획 지표는 두지 않음 (이동 실패는 오류 유형 '이동 실패')
 """
 import threading
 import time
 from collections import Counter, defaultdict
 from statistics import mean
 
-from .common import collecting, days_between, kst_date, not_collected
+from .common import collecting
 from .sales import pname
 
-EVENT_KINDS = ("pick", "place", "motion_plan")
+EVENT_KINDS = ("pick", "place")
 
 
 def classify_error(msg):
     m = (msg or "").lower()
     if "집기" in m or "grasp" in m or "pick" in m:
         return "grasp_fail"
-    if "경로" in m or "plan" in m or "moveit" in m:
-        return "motion_plan"
     if "놓기" in m or "place" in m:
         return "place_fail"
+    if "도달" in m or "관절 해" in m or "movel" in m or "movej" in m or "경로" in m:
+        return "move_fail"
     if "카메라" in m or "vision" in m or "인식" in m:
         return "vision"
     return "other"
 
 
-ERROR_NAME = {"grasp_fail": "집기 실패", "motion_plan": "경로 계획 실패", "place_fail": "놓기 실패",
+ERROR_NAME = {"grasp_fail": "집기 실패", "place_fail": "놓기 실패", "move_fail": "이동 실패 (도달 · 관절 해)",
               "vision": "인식 실패", "other": "기타"}
 
 
@@ -123,58 +124,35 @@ def robot(db, f):
     done = [r for r in orders if r["state"] == "done"]
     err = [r for r in orders if r["state"] == "error"]
     canc = [r for r in orders if r["state"] == "cancelled"]
+    place_fail = sum(1 for r in kinds["place"] if r["success"] == 0)
     out["kpi"] = {"tasks": len(orders), "done": len(done), "error": len(err), "cancelled": len(canc),
                   "success_rate": _rate(len(done), len(done) + len(err)),
                   "avg_order_sec": round(mean(r["duration_sec"] for r in done), 2) if done else None,
                   "avg_robot_sec": round(mean(r["duration_sec"] - (r["wait_sec"] or 0) for r in done), 2) if done else None,
-                  "avg_pick_sec": None, "busy_sec": round(sum(r["duration_sec"] or 0 for r in orders), 1),
-                  "errors": len(err) + sum(1 for k in EVENT_KINDS for r in kinds[k] if r["success"] == 0
-                                           and k != "pick")}
+                  "errors": len(err) + place_fail}
 
-    picks = kinds["pick"]
-    ok_picks = [r for r in picks if r["success"] == 1 and r["duration_sec"] is not None]
-    out["kpi"]["avg_pick_sec"] = round(mean(r["duration_sec"] for r in ok_picks), 2) if ok_picks else None
-    by_p = defaultdict(lambda: [0, 0, []])
-    for r in picks:
-        b = by_p[r["product_id"]]
-        b[0] += 1
-        b[1] += r["success"] == 1
-        if r["success"] == 1 and r["duration_sec"] is not None:
-            b[2].append(r["duration_sec"])
-    out["grasp"] = ({"status": "ok", "rows": sorted(({"id": pid, "name": pname(pid), "attempts": n, "success": ok,
-                                                      "rate": _rate(ok, n), "avg_sec": round(mean(d), 2) if d else None}
-                                                     for pid, (n, ok, d) in by_p.items()), key=lambda x: -x["attempts"])}
-                    if picks else collecting("집기 기록이 없어요 (주문을 로봇이 처리하면 쌓여요)"))
-
-    def detail(kind, name):
-        rs = kinds[kind]
-        if not rs:
-            return not_collected(f"로봇이 {name} 결과를 보내지 않아요 (/order_status 의 event 필드로 연동 가능)")
+    def by_product(kind):
         by = defaultdict(lambda: [0, 0])
-        for r in rs:
+        for r in kinds[kind]:
             by[r["product_id"]][0] += 1
             by[r["product_id"]][1] += r["success"] == 1
-        n, ok = len(rs), sum(1 for r in rs if r["success"] == 1)
-        return {"status": "ok", "attempts": n, "success": ok, "rate": _rate(ok, n), "fail_rate": _rate(n - ok, n),
-                "rows": [{"id": pid, "name": pname(pid) if pid else "-", "attempts": a, "rate": _rate(o, a)}
-                         for pid, (a, o) in by.items()]}
+        return {pid: (n, ok) for pid, (n, ok) in by.items()}
 
-    out["place"] = detail("place", "놓기(배치)")
-    out["motion_plan"] = detail("motion_plan", "MoveIt 2 경로 계획")
+    # 상품별 집기 · 놓기 성공률 (한 표: 놓기는 로봇이 event 로 보낼 때만)
+    picks, places = by_product("pick"), by_product("place")
+    out["grasp"] = ({"status": "ok", "place_collected": bool(places), "rows": sorted((
+        {"id": pid, "name": pname(pid) if pid else "-", "attempts": picks.get(pid, (0, 0))[0],
+         "success": picks.get(pid, (0, 0))[1], "rate": _rate(picks.get(pid, (0, 0))[1], picks.get(pid, (0, 0))[0]),
+         "place_attempts": places.get(pid, (0, 0))[0],
+         "place_rate": _rate(places.get(pid, (0, 0))[1], places.get(pid, (0, 0))[0])}
+        for pid in {*picks, *places}), key=lambda x: -x["attempts"])}
+        if picks or places else collecting("집기 기록이 없어요 (주문을 로봇이 처리하면 쌓여요)"))
+    out["place_note"] = None if places else \
+        "놓기 성공률은 로봇이 /order_status 의 event 로 보내야 집계돼요 (지금은 미수집)"
+
     etypes = Counter(r["error_type"] or "other" for r in err)
-    etypes.update(r["error_type"] or "other" for k in ("place", "motion_plan") for r in kinds[k] if r["success"] == 0)
+    etypes.update(r["error_type"] or "place_fail" for r in kinds["place"] if r["success"] == 0)
     out["error_types"] = [{"type": t, "name": ERROR_NAME.get(t, t), "count": c} for t, c in etypes.most_common()]
-    out["uptime"] = not_collected("로봇 가동·대기 시간은 로봇이 보내지 않아요. 주문 처리 시간 합계(작업 시간)만 표시")
-
-    days = days_between(s, e)
-    tasks, succ = Counter(), Counter()
-    for r in orders:
-        d = kst_date(r["ts"])
-        tasks[d] += 1
-        succ[d] += r["state"] == "done"
-    out["daily"] = {"labels": days, "tasks": [tasks[d] for d in days], "done": [succ[d] for d in days]}
-    out["recent_errors"] = [{"ts": r["ts"], "order_id": r["order_id"], "type": ERROR_NAME.get(r["error_type"], "기타"),
-                             "message": r["message"]} for r in err[-10:]][::-1]
     return out
 
 

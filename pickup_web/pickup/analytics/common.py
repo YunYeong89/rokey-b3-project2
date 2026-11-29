@@ -1,14 +1,12 @@
 """분석 공통: 한국 시간, 기간·상품 필터, '데이터 수집 중' 표시"""
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 from ..config import ANALYTICS_TZ_HOURS
 
 KST = timezone(timedelta(hours=ANALYTICS_TZ_HOURS))
 WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
-SEASONS = {12: "겨울", 1: "겨울", 2: "겨울", 3: "봄", 4: "봄", 5: "봄",
-           6: "여름", 7: "여름", 8: "여름", 9: "가을", 10: "가을", 11: "가을"}
 
 
 def kst(ts):
@@ -29,12 +27,6 @@ def days_between(start_d, end_d):
     a = datetime.strptime(start_d, "%Y-%m-%d").date()
     b = datetime.strptime(end_d, "%Y-%m-%d").date()
     return [(a + timedelta(days=i)).isoformat() for i in range((b - a).days + 1)]
-
-
-def week_key(d):
-    """'YYYY-MM-DD' -> 그 주 월요일 날짜"""
-    x = date.fromisoformat(d)
-    return (x - timedelta(days=x.weekday())).isoformat()
 
 
 def collecting(reason, have=None, need=None):
@@ -62,17 +54,15 @@ class Filters:
     products: tuple = ()
     category: str | None = None
     source: str = "all"
-    gran: str = "day"
     now: float = field(default_factory=time.time)
 
     @classmethod
-    def parse(cls, range="30d", start=None, end=None, product="", category="", source="all", gran="day", now=None):
+    def parse(cls, range="30d", start=None, end=None, product="", category="", source="all", now=None):
         f = cls(range=range if range in ("today", "7d", "30d", "all", "custom") else "30d",
                 start=start or None, end=end or None,
                 products=tuple(p for p in (product or "").split(",") if p),
                 category=category or None,
                 source=source if source in ("all", "robot", "mock") else "all",
-                gran=gran if gran in ("day", "week", "month") else "day",
                 now=now or time.time())
         for d in (f.start, f.end):  # 날짜 형식 확인 (틀리면 ValueError -> 400)
             if d:
@@ -80,7 +70,7 @@ class Filters:
         return f
 
     def key(self):
-        return (self.range, self.start, self.end, self.products, self.category, self.source, self.gran,
+        return (self.range, self.start, self.end, self.products, self.category, self.source,
                 kst_date(self.now))
 
     def bounds(self, first_ts=None):

@@ -1,4 +1,4 @@
-"""재고 최적화 (수요 예측 연동 준비)
+"""재고 (보충 필요 · 품절 · 카메라 불일치 · 회전율, 현재 vs 목표 재고)
 
 계산 구조
   보호기간          = 입고 소요 기간(lead_time_days) + 재고 검토 주기(review_period_days)
@@ -12,10 +12,13 @@
   설정 목표   data/inventory_policy.json (관리자 설정, 없으면 products.json 의 처음 재고)
   예측 목표   자체 판매 데이터로 만든 예측 (min_history_days 일 이상 쌓이기 전에는 '참고'로만, 적용은 설정 목표)
 
-예측 모델
-  fixed_mean, moving_average   : 이 웹의 판매 기록으로 서버가 직접 계산 (하루 한 번 forecast_history 에 저장)
-  나머지 (M5 연구 중)           : 구현돼 있지 않음. 외부 모듈이 AnalyticsDB.save_forecasts() 로 결과를 넣으면 '외부 결과 연동'으로 표시
-  M5 는 상품명이 익명이라 이 편의점 상품과 매핑하지 않음 (모델·방법만 가져와 자체 판매 데이터로 다시 학습하는 구조)
+예측 목표에 쓰는 일 판매 예측
+  fixed_mean, moving_average : 이 웹의 판매 기록 평균으로 서버가 직접 계산 (하루 한 번 forecast_history 에 저장)
+  외부 모듈이 AnalyticsDB.save_forecasts() 로 다른 모델 결과를 넣으면 그 값을 먼저 씀
+  (Holt-Winters · SARIMA · LightGBM 등은 구현돼 있지 않음)
+
+장부 vs 카메라 불일치 = 로봇이 카메라로 센 개수(/vision_count)가 진열 재고와 다른 상품 수 (Store.rows 의 vision)
+재고 회전율 = 기간 판매량 / 기간 평균 보유 재고 (inventory_history 의 하루 마지막 재고)
 """
 import json
 import math
@@ -28,10 +31,6 @@ from .common import collecting, day_start, days_between, kst_date
 from .sales import first_order_ts, load_orders, pname, sold_orders
 
 BUILTIN_MODELS = ("fixed_mean", "moving_average")
-MODELS = [  # (id, 이름) - 재고 탭의 예측 모델 상태 표
-    ("fixed_mean", "Fixed Mean"), ("moving_average", "Moving Average"), ("monthly_seasonal", "Monthly Seasonal"),
-    ("seasonal_moving_average", "Seasonal Moving Average"), ("holt_winters", "Holt-Winters"),
-    ("sarima", "SARIMA"), ("lightgbm", "LightGBM")]
 DEFAULTS = {"lead_time_days": 2, "review_period_days": 1, "safety_stock": 2, "service_z": 1.65,
             "min_history_days": 14, "ma_window_days": 7}
 INITIAL = {p["id"]: p.get("stock", 0) + p.get("warehouse", 0) for p in PRODUCTS}
@@ -131,68 +130,16 @@ def inventory(db, f, store_rows, reserved):
                      "incoming": int(cfg["incoming"]), "reserved": int(reserved.get(pid, 0)),
                      "position": position, "reorder": need, "state": state})
 
-    models = []
-    ext_models = {r["model"] for r in db.query("SELECT DISTINCT model FROM forecast_history")}
-    for mid, name in MODELS:
-        if mid in BUILTIN_MODELS:
-            st = "builtin"
-        elif mid in ext_models:
-            st = "external"
-        else:
-            st = "not_connected"
-        models.append({"id": mid, "name": name, "status": st})
+    mismatch = [{"id": p["id"], "name": p["name"], "stock": p["stock"], "vision": p.get("vision")}
+                for p in store_rows if p.get("vision") is not None and p["vision"] != p["stock"]]
     return {"today": today, "policy": pol, "history_days": span_days, "enough_history": enough,
             "history_note": None if enough else
             f"판매 기록 {max(0, span_days - 1)}일 / 필요 {pol['min_history_days']}일 - 예측 목표는 참고값, 적용은 설정 목표",
-            "rows": rows, "models": models,
-            "low_count": sum(1 for r in rows if r["state"] != "ok")}
-
-
-def inventory_trends(db, f, pid):
-    """선택한 상품(없으면 전체 합) 의 재고 변화, 실제 vs 예측 판매, 월·계절 패턴, 품절 추이, 평균 재고, 회전율"""
-    s_ts, e_ts, s, e = f.bounds(first_order_ts(db, f))
-    days = days_between(s, e)
-    pids = [pid] if pid else list(INITIAL)
-
-    # 재고 변화: 하루 마지막 기록, 기록 없는 날은 전날 값 이어 쓰기
-    snap = defaultdict(dict)
-    for r in db.query("SELECT date, product_id, stock, warehouse FROM inventory_history WHERE date <= ?", (e,)):
-        snap[r["product_id"]][r["date"]] = r["stock"] + r["warehouse"]
-    level = []
-    for d in days:
-        tot, any_ = 0, False
-        for p in pids:
-            past = [x for x in snap.get(p, {}) if x <= d]
-            if past:
-                tot += snap[p][max(past)]
-                any_ = True
-        level.append(tot if any_ else None)
-    held = [x for x in level if x is not None]
-    avg_held = round(mean(held), 2) if held else None
-
-    hist = daily_sales(db, f, s, e)
-    actual = [sum(hist.get(p, {}).get(d, 0) for p in pids) for d in days]
-    fc = defaultdict(lambda: defaultdict(float))
-    for r in db.query("SELECT product_id, target_date, model, qty FROM forecast_history WHERE target_date BETWEEN ? AND ?",
-                      (s, e)):
-        if r["product_id"] in pids:
-            fc[r["model"]][r["target_date"]] += r["qty"]
-    forecast = {m: [round(v[d], 2) if d in v else None for d in days] for m, v in fc.items()}
-
-    so = Counter()
-    so_rows = db.query("SELECT ts, product_id, unmet_qty FROM stockout_events WHERE ts >= ? AND ts < ?", (s_ts, e_ts))
-    for r in so_rows:
-        if r["product_id"] in pids:
-            so[kst_date(r["ts"])] += 1
-    sold_total = sum(actual)
-    return {"product": pid, "name": pname(pid) if pid else "전체 상품", "labels": days, "level": level,
-            "actual": actual, "forecast": forecast,
-            "stockouts": [so[d] for d in days], "stockout_total": sum(so.values()),
-            "unmet_total": sum(r["unmet_qty"] for r in so_rows if r["product_id"] in pids),
-            "avg_held": avg_held,
-            "turnover": round(sold_total / avg_held, 3) if avg_held else None,
-            "turnover_note": None if avg_held else "재고 기록이 쌓이면 계산돼요 (서버 시작·재고 변경 때 기록)",
-            "sold_total": sold_total}
+            "rows": rows,
+            "low_count": sum(1 for r in rows if r["state"] != "ok"),
+            "reorder_count": sum(1 for r in rows if r["state"] == "reorder"),
+            "out_count": sum(1 for r in rows if r["state"] == "out"),
+            "mismatch": mismatch}
 
 
 def held_by_product(db, f):
@@ -208,4 +155,6 @@ def held_by_product(db, f):
                     "sold": sold, "turnover": round(sold / r["avg"], 3) if r["avg"] else None})
     if not out:
         return collecting("재고 기록이 아직 없어요 (서버 시작·재고 변경 때 기록돼요)")
-    return {"status": "ok", "rows": sorted(out, key=lambda x: -(x["turnover"] or 0))}
+    held = sum(x["avg_held"] for x in out)
+    return {"status": "ok", "turnover": round(sum(x["sold"] for x in out) / held, 3) if held else None,
+            "rows": sorted(out, key=lambda x: -(x["turnover"] or 0))}

@@ -6,10 +6,10 @@
   - 부분 완료는 실제로 담긴 수량만 들어감
 원가 데이터가 없으므로 이익·수익률은 계산하지 않음
 """
-from collections import Counter, defaultdict
+from collections import Counter
 
 from ..catalog import PRODUCTS
-from .common import SEASONS, WEEKDAYS, days_between, kst, kst_date, week_key
+from .common import WEEKDAYS, days_between, kst, kst_date
 from .db import SALE_STATUSES
 
 PMAP = {p["id"]: p for p in PRODUCTS}
@@ -94,22 +94,15 @@ def kpis(sold, orders):
             "cancel_rate": round((statuses["cancelled"] + statuses["error"]) / closed, 4) if closed else None}
 
 
-def bucket(d, gran):
-    return d if gran == "day" else week_key(d) if gran == "week" else d[:7]
-
-
-def trend(sold, s, e, gran):
+def daily(sold, s, e):
+    """일별 매출 · 주문 수 (오늘 운영 탭의 최근 7일 매출)"""
     days = days_between(s, e)
-    keys = list(dict.fromkeys(bucket(d, gran) for d in days))
-    rev, cnt, units = Counter(), Counter(), Counter()
+    rev, cnt = Counter(), Counter()
     for o in sold:
-        k = bucket(kst_date(o["created_at"]), gran)
+        k = kst_date(o["created_at"])
         rev[k] += o["revenue"]
         cnt[k] += 1
-        units[k] += o["units"]
-    return {"gran": gran, "labels": keys, "revenue": [rev[k] for k in keys], "orders": [cnt[k] for k in keys],
-            "aov": [round(rev[k] / cnt[k]) if cnt[k] else None for k in keys],
-            "items_per_order": [round(units[k] / cnt[k], 2) if cnt[k] else None for k in keys]}
+    return {"labels": days, "revenue": [rev[k] for k in days], "orders": [cnt[k] for k in days]}
 
 
 def product_table(sold):
@@ -123,22 +116,19 @@ def product_table(sold):
              "orders": n_orders[pid]} for pid in qty]
 
 
-def time_patterns(sold):
-    hours, wdays = [0] * 24, [0] * 7
+def heatmap(sold):
+    """요일 × 시간대 판매 수량"""
     heat = [[0] * 24 for _ in range(7)]
-    months, seasons = Counter(), Counter()
     for o in sold:
         t = kst(o["created_at"])
-        hours[t.hour] += o["units"]
-        wdays[t.weekday()] += o["units"]
         heat[t.weekday()][t.hour] += o["units"]
-        months[t.strftime("%Y-%m")] += o["units"]
-        seasons[SEASONS[t.month]] += o["units"]
-    mk = sorted(months)
-    return {"hours": hours, "weekdays": {"labels": WEEKDAYS, "values": wdays},
-            "heatmap": {"rows": WEEKDAYS, "cols": list(range(24)), "values": heat},
-            "monthly": {"labels": mk, "values": [months[m] for m in mk]},
-            "seasons": {"labels": ["봄", "여름", "가을", "겨울"], "values": [seasons[x] for x in ("봄", "여름", "가을", "겨울")]}}
+    return {"rows": WEEKDAYS, "cols": list(range(24)), "values": heat}
+
+
+def options():
+    """필터 선택지 (상품 · 카테고리)"""
+    return {"products": [{"id": p["id"], "name": p["name"], "category": p.get("category") or "기타"} for p in PRODUCTS],
+            "categories": CATEGORIES}
 
 
 def sales(db, f):
@@ -146,19 +136,11 @@ def sales(db, f):
     orders = load_orders(db, f, s_ts, e_ts)
     keep = item_filter(f)
     sold = sold_orders(orders, keep)
-    prods = product_table(sold)
-    cats = defaultdict(int)
-    for p in prods:
-        cats[p["category"]] += p["revenue"]
     return {"period": {"label": f.label(s, e), "start": s, "end": e, "days": len(days_between(s, e))},
             "filters": {"products": list(f.products), "category": f.category, "source": f.source},
             "empty": not sold,
             "kpi": kpis(sold, orders),
-            "trend": trend(sold, s, e, f.gran),
-            "daily": trend(sold, s, e, "day"),
-            "by_qty": sorted(prods, key=lambda p: (-p["qty"], -p["revenue"])),
-            "by_revenue": sorted(prods, key=lambda p: (-p["revenue"], -p["qty"])),
-            "categories": [{"name": c, "revenue": v} for c, v in sorted(cats.items(), key=lambda kv: -kv[1])],
-            **time_patterns(sold),
-            "options": {"products": [{"id": p["id"], "name": p["name"], "category": p.get("category") or "기타"}
-                                     for p in PRODUCTS], "categories": CATEGORIES}}
+            "daily": daily(sold, s, e),
+            "by_revenue": sorted(product_table(sold), key=lambda p: (-p["revenue"], -p["qty"])),
+            "heatmap": heatmap(sold),
+            "options": options()}
