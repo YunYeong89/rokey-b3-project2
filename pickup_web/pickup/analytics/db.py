@@ -15,12 +15,10 @@
   inventory_history      상품별 하루 마지막 재고 (date, product_id 기본키)
   stockout_events        품절·재고 부족 (shortage: 손님이 원한 만큼 없음 / shelf_empty: 판매 후 진열 0개)
   forecast_history       수요 예측 결과 (상품, 예측 대상일, 예측 수량, 모델, 모델 버전)
-  packing_logs           포장 계획·실행 결과 (Packing Planning 모듈 연동용, 지금은 인터페이스만)
-  robot_logs             로봇 상태 변화(kind=status) + 상품 집기(pick) / 놓기(place) / 경로 계획(motion_plan) / 주문(order) 결과
+  robot_logs             로봇 상태 변화(kind=status) + 상품 집기(pick) / 놓기(place) / 주문(order) 결과
 
 모든 기록 함수는 실패해도 예외를 밖으로 내지 않음 (분석 때문에 주문·로봇이 멈추면 안 됨) -> AnalyticsDB.safe()
 """
-import json
 import sqlite3
 import threading
 import time
@@ -97,27 +95,6 @@ CREATE TABLE IF NOT EXISTS forecast_history (
     model         TEXT NOT NULL,
     model_version TEXT NOT NULL DEFAULT '',
     UNIQUE (product_id, target_date, model, model_version)
-);
-CREATE TABLE IF NOT EXISTS packing_logs (
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts                REAL NOT NULL,
-    order_uid         TEXT,
-    order_id          INTEGER,
-    planner           TEXT NOT NULL,
-    input_mode        TEXT,
-    plan_generated    INTEGER,
-    validation_passed INTEGER,
-    gen_seconds       REAL,
-    total_tokens      INTEGER,
-    cost_usd          REAL,
-    regenerations     INTEGER,
-    pack_seconds      REAL,
-    robot_success     INTEGER,
-    failure_reason    TEXT,
-    damaged_items     TEXT,
-    n_items           INTEGER,
-    plan_json         TEXT,
-    source            TEXT
 );
 CREATE TABLE IF NOT EXISTS robot_logs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -278,23 +255,6 @@ class AnalyticsDB:
             " VALUES (?,?,?,?,?,?)",
             [(now, r["product_id"], r["target_date"], float(r["qty"]), r["model"], r.get("model_version") or "")
              for r in rows], many=True)
-
-    # ------------------------------------------------------------ 포장
-    PACKING_FIELDS = ("order_uid", "order_id", "planner", "input_mode", "plan_generated", "validation_passed",
-                      "gen_seconds", "total_tokens", "cost_usd", "regenerations", "pack_seconds", "robot_success",
-                      "failure_reason", "damaged_items", "n_items", "plan_json", "source")
-
-    def log_packing(self, **kw):
-        """Packing Planning 모듈이 계획을 만들거나 로봇이 포장을 마쳤을 때 호출. planner 는 rule / llm / rule_guided_llm
-        validation_passed(계획 검증 통과)와 robot_success(실제 포장 성공)는 서로 다른 값으로 따로 기록"""
-        if not kw.get("planner"):
-            raise ValueError("planner 가 필요해요")
-        for k in ("plan_json", "damaged_items"):
-            if k in kw and not isinstance(kw[k], (str, type(None))):
-                kw[k] = json.dumps(kw[k], ensure_ascii=False)
-        cols = [k for k in self.PACKING_FIELDS if k in kw]
-        return self._write(f"INSERT INTO packing_logs (ts, {', '.join(cols)}) VALUES (?{',?' * len(cols)})",
-                           (kw.get("ts") or time.time(), *[kw[k] for k in cols]))
 
     # ------------------------------------------------------------ 로봇
     ROBOT_FIELDS = ("order_uid", "order_id", "state", "product_id", "done", "total", "success", "duration_sec",

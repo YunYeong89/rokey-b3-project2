@@ -4,10 +4,10 @@
   range    today / 7d / 30d / all / custom   (custom 이면 start, end = YYYY-MM-DD 한국 날짜)
   product  상품 id (쉼표로 여러 개)   category  카테고리 이름
   source   all / robot(실제 로봇) / mock(데모 로봇)
-  gran     day / week / month (매출 추이 단위)
+탭: overview(오늘 운영) · sales(판매 · 고객) · inventory(재고) · recommendations(추천) · robot(로봇 · 포장) · experiments(실험)
 원본 주문·고객 기록은 내려보내지 않고 서버에서 집계한 결과만 JSON 으로 반환
 """
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 
 from ..analytics.common import Filters
 from .auth import require_admin
@@ -17,9 +17,9 @@ def build(svc):
     r = APIRouter(prefix="/api/analytics", dependencies=[Depends(require_admin)])
 
     def filters(range: str = "30d", start: str = "", end: str = "", product: str = "", category: str = "",
-                source: str = "all", gran: str = "day"):
+                source: str = "all"):
         try:
-            return Filters.parse(range, start, end, product, category, source, gran)
+            return Filters.parse(range, start, end, product, category, source)
         except ValueError:
             raise HTTPException(400, "날짜는 YYYY-MM-DD 형식이에요")
 
@@ -66,25 +66,21 @@ def build(svc):
     def products(f: Filters = Depends(filters)):
         return run("products", lambda: an().products(f))
 
-    @r.get("/customers")
-    def customers(f: Filters = Depends(filters)):
-        return run("customers", lambda: an().customers(f))
-
     @r.get("/inventory")
-    def inventory(f: Filters = Depends(filters), item: str = Query("", description="추이 그래프를 볼 상품 id")):
+    def inventory(f: Filters = Depends(filters)):
         rows, reserved = live_inventory()
-        return run("inventory", lambda: an().inventory(f, rows, reserved, item or None))
+        return run("inventory", lambda: an().inventory(f, rows, reserved))
 
     @r.get("/recommendations")
     def recommendations(f: Filters = Depends(filters)):
         return run("recommendations", lambda: an().recommendations(f))
 
-    @r.get("/packing")
-    def packing(f: Filters = Depends(filters)):
-        return run("packing", lambda: an().packing(f))
-
     @r.get("/robot")
     def robot(f: Filters = Depends(filters)):
         return run("robot", lambda: an().robot(f))
+
+    @r.get("/experiments")
+    def experiments(f: Filters = Depends(filters)):
+        return run("experiments", lambda: an().experiments(f))
 
     return r

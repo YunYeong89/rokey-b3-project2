@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>로키편의점 · 관리자 분석 대시보드 읽는 법</title>
+<style>
+  :root {
+    --brand: #0f766e; --brand-soft: #e6f4f1; --ink: #1f2a28; --muted: #5d6764; --line: #e4ded3;
+    --paper: #f6f3ee; --card: #fffdf8; --amber: #b45309; --amber-soft: #fff4e0; --red: #b91c1c; --red-soft: #fdecec;
+    --blue: #1d4ed8; --blue-soft: #e8efff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+         background: var(--paper); color: var(--ink); line-height: 1.7; font-size: 16px; }
+  header.top { background: var(--brand); color: #fff; padding: 40px 24px 32px; }
+  header.top .in, main, nav.toc .in { max-width: 1080px; margin: 0 auto; }
+  header.top h1 { margin: 0 0 8px; font-size: 30px; letter-spacing: -0.5px; }
+  header.top p { margin: 0; opacity: .9; }
+  nav.toc { position: sticky; top: 0; z-index: 5; background: var(--card); border-bottom: 1px solid var(--line); }
+  nav.toc .in { display: flex; gap: 6px; overflow-x: auto; padding: 10px 24px; }
+  nav.toc a { flex: none; text-decoration: none; color: var(--ink); font-weight: 600; font-size: 14px;
+              padding: 6px 14px; border-radius: 99px; border: 1px solid var(--line); background: #fff; }
+  nav.toc a:hover { border-color: var(--brand); color: var(--brand); }
+  main { padding: 8px 24px 80px; }
+  section { margin-top: 48px; scroll-margin-top: 72px; }   /* 위 고정 목차에 제목이 가리지 않게 */
+  h2 { font-size: 24px; margin: 0 0 4px; letter-spacing: -0.3px; }
+  h2 .no { display: inline-block; min-width: 34px; height: 34px; line-height: 34px; text-align: center; border-radius: 10px;
+           background: var(--brand); color: #fff; font-size: 16px; margin-right: 10px; vertical-align: 2px; }
+  .lead { color: var(--muted); margin: 0 0 16px; }
+  h3 { font-size: 17px; margin: 24px 0 8px; }
+  .shot { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 8px; }
+  .shot img { display: block; width: 100%; height: auto; border-radius: 8px; }
+  .shot figcaption { font-size: 13px; color: var(--muted); padding: 8px 6px 2px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .card b.k { display: block; font-size: 15px; margin-bottom: 4px; }
+  .card p { margin: 0; font-size: 14.5px; color: var(--muted); }
+  .card .ex { margin-top: 8px; font-size: 13.5px; color: var(--ink); background: var(--brand-soft); border-radius: 8px; padding: 6px 10px; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+          overflow: hidden; font-size: 14.5px; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f1ede5; font-weight: 700; font-size: 13.5px; }
+  tr:last-child td { border-bottom: none; }
+  td:first-child { white-space: nowrap; font-weight: 600; }
+  .sig { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 99px; margin-right: 4px; }
+  .sig.warn { background: var(--amber-soft); color: var(--amber); }
+  .sig.bad { background: var(--red-soft); color: var(--red); }
+  .sig.ok { background: var(--brand-soft); color: var(--brand); }
+  .note { background: var(--blue-soft); border-radius: 12px; padding: 14px 18px; font-size: 14.5px; margin-top: 16px; }
+  .note.amber { background: var(--amber-soft); }
+  .note b { color: var(--ink); }
+  ol.routine, ul.plain { margin: 8px 0 0; padding-left: 22px; }
+  ol.routine li, ul.plain li { margin-bottom: 6px; }
+  code { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13.5px; background: #efe9de; padding: 1px 6px; border-radius: 6px; }
+  .pill { display: inline-block; font-size: 12px; font-weight: 700; padding: 0 7px; border-radius: 6px; color: #fff; }
+  .pill.R { background: #15803d; } .pill.S { background: #2563eb; } .pill.C { background: #7c3aed; } .pill.P { background: #6b7280; }
+  footer { max-width: 1080px; margin: 0 auto; padding: 0 24px 48px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+
+<header class="top"><div class="in">
+  <h1>관리자 분석 대시보드 읽는 법</h1>
+  <p>로키편의점 픽업 · 📊 분석 탭 6개를 어떻게 읽고, 매장 운영에 어떻게 쓰는지</p>
+</div></header>
+
+<nav class="toc"><div class="in">
+  <a href="#start">시작하기</a><a href="#today">① 오늘 운영</a><a href="#sales">② 판매 · 고객</a><a href="#stock">③ 재고</a>
+  <a href="#rec">④ 추천</a><a href="#robot">⑤ 로봇 · 포장</a><a href="#exp">⑥ 실험</a><a href="#routine">운영 루틴</a>
+</div></nav>
+
+<main>
+
+<section id="start">
+  <h2>시작하기</h2>
+  <p class="lead">이 문서의 화면과 숫자는 모두 <b>시연용 더미 데이터</b>예요. 실제 매장 숫자가 아니니, 읽는 방법을 익히는 데만 쓰세요.</p>
+  <div class="grid">
+    <div class="card"><b class="k">더미 데이터로 보기</b>
+      <p><code>cd pickup_web</code><br><code>python3 web_server.py --demo</code><br>관리자(admin)로 로그인 → 📊 분석</p>
+      <div class="ex">최근 30일 · 주문 약 520건 · 회원 40명. 실제 기록(<code>data/runtime</code>)과 섞이지 않게 <code>data/demo_runtime</code>에만 만들어요. 새로 만들려면 그 폴더를 지우고 다시 실행.</div></div>
+    <div class="card"><b class="k">화면 위쪽 필터</b>
+      <p><b>기간</b>(오늘 · 7일 · 30일 · 전체 · 기간 지정), <b>상품 · 카테고리</b>, <b>데이터</b>(전체 · 실제 로봇 · 데모 mock).</p>
+      <div class="ex">실제 매장 숫자만 보려면 데이터를 <b>실제 로봇</b>으로 두세요. 데모로 돌린 주문이 섞이지 않아요.</div></div>
+    <div class="card"><b class="k">자동 갱신 · CSV</b>
+      <p>열어 두면 10초마다 새 기록이 있는지 확인해 바뀌었을 때만 다시 그려요. <b>⬇ CSV</b>는 지금 탭의 표를 엑셀용으로 내려받아요.</p>
+      <div class="ex">“데이터 수집 중” = 아직 기록이 부족함, “미수집” = 로봇이 그 값을 보내지 않음.</div></div>
+  </div>
+</section>
+
+<section id="today">
+  <h2><span class="no">1</span>오늘 운영</h2>
+  <p class="lead">출근해서 제일 먼저, 그리고 점심 · 저녁 피크 전에 보는 탭. “지금 손댈 게 있나?”만 빠르게 확인해요.</p>
+  <figure class="shot"><img src="analytics_guide/1_overview.png" alt="오늘 운영 탭: 오늘 매출 158,400원, 오늘 주문 19건, 로봇 성공률 96.5%, 보충 필요 13개, 최근 7일 매출 선 그래프와 주문 상태 도넛"><figcaption>더미 데이터 예: 오늘 매출 158,400원 · 주문 19건 · 로봇 성공률 96.5% · 보충 필요 13개</figcaption></figure>
+  <h3>이렇게 읽어요</h3>
+  <div class="grid">
+    <div class="card"><b class="k">오늘 매출 · 오늘 주문 수</b><p>실제로 담겨 팔린 것만 세요. 취소 · 오류 · 만료(안 가져감)는 빠져요.</p>
+      <div class="ex">평소 같은 요일보다 눈에 띄게 낮으면 → 품절이나 로봇 멈춤 때문에 못 판 건 아닌지 ③ 재고 · ⑤ 로봇 탭 확인</div></div>
+    <div class="card"><b class="k">로봇 작업 성공률 (누적)</b><p>완료 ÷ (완료 + 오류). 손님이 스스로 취소한 건 로봇 잘못이 아니라 빼요.</p>
+      <div class="ex">95% 아래로 내려가면 ⑤ 로봇 탭에서 어떤 오류가 늘었는지 봐요</div></div>
+    <div class="card"><b class="k">재고 보충 필요 상품</b><p>목표 재고보다 적은 상품 수 (품절 포함). 노란색이면 보충할 게 있다는 뜻.</p>
+      <div class="ex">피크 전에 0에 가깝게 만들어 두기 → 상세는 ③ 재고 탭의 “상품별 보충 수량”</div></div>
+    <div class="card"><b class="k">최근 7일 매출 · 주문 상태 비율</b><p>선 그래프로 요일별 흐름, 도넛으로 주문이 어떻게 끝났는지(수령 · 만료 · 취소 · 오류).</p>
+      <div class="ex">예: 만료 6%(29건) → 픽업 알림이 약하다는 신호</div></div>
+  </div>
+  <h3>이럴 때 이렇게</h3>
+  <table>
+    <tr><th>보이는 것</th><th>뜻</th><th>할 일</th></tr>
+    <tr><td><span class="sig warn">주의</span>보충 필요 10개 이상</td><td>진열대가 비어 가는 상품이 많음</td><td>창고에서 진열로 옮기기(직원 화면 <b>진열 +1</b>), 창고도 0이면 발주</td></tr>
+    <tr><td><span class="sig warn">주의</span>만료(미수령) 5% 넘음</td><td>담아 놓고 안 가져가는 주문이 많음</td><td>수령 안내 문구 · 알림 시점 점검, 만료 시간(기본 30분)이 짧은지 검토</td></tr>
+    <tr><td><span class="sig bad">경고</span>오류 비율이 늘어남</td><td>로봇이 담다가 멈춘 주문</td><td>⑤ 로봇 탭의 오류 유형 확인, 해당 상품 진열 위치 · 자세 점검</td></tr>
+    <tr><td><span class="sig ok">정상</span>7일 매출이 요일 패턴대로</td><td>주말 · 피크가 예상대로 움직임</td><td>②의 요일 × 시간대와 함께 근무 · 보충 시간표 그대로 유지</td></tr>
+  </table>
+</section>
+
+<section id="sales">
+  <h2><span class="no">2</span>판매 · 고객</h2>
+  <p class="lead">“무엇이, 언제, 누구에게 팔리나”. 주 1회 정도 30일 기간으로 보고 진열 · 근무 · 발주 계획을 잡는 탭.</p>
+  <figure class="shot"><img src="analytics_guide/2_sales.png" alt="판매·고객 탭: 매출 3,612,700원, 평균 주문 금액 7,769원, 재구매 고객 비율 94.9%, 만료 29건, 상품별 매출 순위, 신규·재구매 도넛, 요일×시간대 히트맵"><figcaption>더미 데이터 예: 30일 매출 361만 원 · 평균 주문 금액 7,769원 · 재구매 고객 94.9% · 만료 29건</figcaption></figure>
+  <h3>이렇게 읽어요</h3>
+  <div class="grid">
+    <div class="card"><b class="k">매출 · 평균 주문 금액</b><p>평균 주문 금액 = 매출 ÷ 주문 수. 한 번에 얼마나 사 가는지.</p>
+      <div class="ex">올리고 싶다면 → ④ 추천의 장바구니 추천(S · C)과 묶음 진열이 도구</div></div>
+    <div class="card"><b class="k">재구매 고객 비율</b><p>이 기간에 산 회원 중 지금까지 2번 이상 주문한 사람의 비율. 회원만 세요(비회원은 구분 불가).</p>
+      <div class="ex">높으면 단골 위주 매장 → 첫 화면 R(재구매) 추천이 잘 먹혀요. 낮으면 신규 유입 · 회원 가입 유도가 먼저</div></div>
+    <div class="card"><b class="k">상품별 매출 순위 (상위 10)</b><p>막대에 마우스를 올리면 판매량 · 주문 수도 나와요. 비싼 상품은 적게 팔려도 위에 올 수 있어요.</p>
+      <div class="ex">예: 도시락 · 식빵 · 견과류가 상위 → 이 상품들은 절대 품절 나지 않게 안전재고를 넉넉히</div></div>
+    <div class="card"><b class="k">요일 × 시간대 판매량</b><p>칸이 진할수록 많이 팔린 시간. 위 숫자는 시각(0~23시).</p>
+      <div class="ex">예: 매일 12~13시 · 18~21시가 진함 → 11시 · 17시에 진열 보충, 로봇 점검 · 청소는 새벽이나 15시 무렵</div></div>
+  </div>
+  <h3>이럴 때 이렇게</h3>
+  <table>
+    <tr><th>보이는 것</th><th>뜻</th><th>할 일</th></tr>
+    <tr><td>특정 시간대만 유독 진함</td><td>피크 시간</td><td>그 30분 전에 진열 보충 · 로봇 대기 상태 확인, 직원 배치</td></tr>
+    <tr><td>순위 상위 상품이 로봇 상품</td><td>로봇이 자주 집는 상품</td><td>매대 앞줄 · 로봇이 집기 쉬운 자리에 두기(고정 좌표 확인)</td></tr>
+    <tr><td>신규 고객 비중이 커짐</td><td>새 손님이 늘어남</td><td>첫 화면 인기 추천 품질 점검, 회원 가입 혜택 안내</td></tr>
+    <tr><td>상품 필터로 한 상품만 볼 때 시간대가 몰림</td><td>그 상품 수요가 특정 시간에 집중</td><td>그 시간 전에 해당 상품만 따로 보충 (예: 아침 우유 · 저녁 맥주류)</td></tr>
+  </table>
+</section>
+
+<section id="stock">
+  <h2><span class="no">3</span>재고</h2>
+  <p class="lead">“무엇을 얼마나 채워야 하나”. 매일 마감 전, 그리고 발주하는 날 보는 탭.</p>
+  <figure class="shot"><img src="analytics_guide/3_inventory.png" alt="재고 탭: 보충 필요 12개, 품절 1개, 장부 vs 카메라 불일치 2개(과자 4→5, 콜라 3→2), 재고 회전율 2.821회, 현재 vs 목표 재고 막대, 상품별 보충 수량 막대"><figcaption>더미 데이터 예: 보충 필요 12 · 품절 1(파인애플) · 카메라 불일치 2(과자 4→5, 콜라 3→2) · 회전율 2.8회</figcaption></figure>
+  <h3>이렇게 읽어요</h3>
+  <div class="grid">
+    <div class="card"><b class="k">보충 필요 · 품절</b><p>보충 필요 = 목표 재고보다 적음, 품절 = 진열 + 창고 모두 0개.</p>
+      <div class="ex">품절(빨강)은 손님이 주문해도 못 담아요 → 바로 발주, 웹에서는 자동으로 “품절” 표시</div></div>
+    <div class="card"><b class="k">장부 vs 카메라 불일치</b><p>로봇이 카메라로 센 진열 개수가 장부(웹 재고)와 다른 상품 수. 아래 작은 글씨가 “장부→카메라”.</p>
+      <div class="ex">예: 콜라 3→2 → 장부보다 1개 적음. 누가 손으로 가져갔거나 떨어짐. 직원이 매대를 직접 세고 직원 화면에서 <b>카메라값 반영</b></div></div>
+    <div class="card"><b class="k">재고 회전율</b><p>기간 판매량 ÷ 평균 보유 재고. 30일에 2.8회 = 평균 재고가 한 달에 2.8번 다 팔리고 새로 채워짐.</p>
+      <div class="ex">상품 CSV에서 회전율이 아주 낮은 상품 = 쌓여만 있는 재고 → 발주량 줄이기</div></div>
+    <div class="card"><b class="k">현재 vs 목표 재고 · 상품별 보충 수량</b><p>파랑(현재)이 주황(목표)보다 낮으면 부족, 훨씬 높으면 과잉. 오른쪽 막대는 지금 채워야 할 개수.</p>
+      <div class="ex">보충 수량 = 목표 − (현재 + 입고 예정 − 로봇이 담는 중인 주문)</div></div>
+  </div>
+  <div class="note"><b>목표 재고는 어떻게 정하나요?</b> 판매 기록이 14일 이상 쌓이면 “최근 7일 평균 판매 × 보호기간(입고 2일 + 검토 1일) + 안전재고”로 자동 계산해요(화면에 “목표 = 판매 예측 기반”). 그 전에는 <code>data/inventory_policy.json</code>에 적은 관리자 설정값을 써요.</div>
+  <h3>이럴 때 이렇게</h3>
+  <table>
+    <tr><th>보이는 것</th><th>뜻</th><th>할 일</th></tr>
+    <tr><td><span class="sig bad">경고</span>품절 1개 이상</td><td>팔 수 없는 상품</td><td>즉시 발주, 대체 상품(추천의 재고 부족 대체)이 재고가 있는지 확인</td></tr>
+    <tr><td><span class="sig bad">경고</span>카메라 불일치</td><td>장부가 틀렸거나 매대에서 사라짐</td><td>매대 직접 확인 → 카메라값 반영. 같은 상품이 반복되면 도난 · 파손 · 진열 위치 점검</td></tr>
+    <tr><td><span class="sig warn">주의</span>파랑이 주황의 2배 넘는 상품</td><td>과잉 재고 (판매에 비해 너무 많이 쌓임)</td><td>다음 발주 건너뛰기, 추천 · 진열 앞쪽으로 판매 촉진</td></tr>
+    <tr><td>보충 수량 상위 상품</td><td>지금 제일 급한 상품 (예: 콜라 11개)</td><td>창고에 있으면 진열로 옮기기, 없으면 발주 목록 맨 위에</td></tr>
+  </table>
+</section>
+
+<section id="rec">
+  <h2><span class="no">4</span>추천</h2>
+  <p class="lead">“추천이 매출에 도움이 되나, 어떤 추천이 잘 먹히나”. 주 1회, 추천 방식을 바꾼 뒤에는 바로 보는 탭.</p>
+  <figure class="shot"><img src="analytics_guide/4_recommendations.png" alt="추천 탭: 노출 3,278, CTR 17.54%, 구매 전환율 14.25%, 추천 상품 매출 1,030,100원, 유형별 CTR·전환율 막대, 상품 간 lift 히트맵, 상품별 노출·구매 막대"><figcaption>더미 데이터 예: 노출 3,278 · CTR 17.5% · 구매 전환율 14.3% · 추천으로 판 금액 103만 원(전체의 28.5%)</figcaption></figure>
+  <h3>이렇게 읽어요</h3>
+  <div class="grid">
+    <div class="card"><b class="k">노출 · CTR · 구매 전환율</b><p>노출 = 추천 카드를 보여 준 횟수, CTR = 눌러서 장바구니에 담은 비율, 구매 전환율 = 노출 중 실제로 팔린 비율.</p>
+      <div class="ex">CTR은 높은데 전환율이 낮으면 → 담았다가 빼거나 재고 부족으로 못 팔린 것. 재고부터 확인</div></div>
+    <div class="card"><b class="k">추천 상품 매출</b><p>추천에서 담아 실제로 팔린 금액. A/B 테스트가 없어 “추천 덕분에 늘어난 매출”과 같지는 않아요.</p>
+      <div class="ex">비중(예: 28.5%)이 꾸준히 오르면 추천이 구매 흐름에 자리 잡은 것</div></div>
+    <div class="card"><b class="k">유형별 CTR · 전환율</b><p><span class="pill R">R</span> 재구매(첫 화면 단골) · <span class="pill S">S</span> 같은 코너(장바구니) · <span class="pill C">C</span> 다른 코너(장바구니) · <span class="pill P">인기</span>(처음 온 손님)</p>
+      <div class="ex">예: R 28% &gt; S 17% &gt; 인기 11% &gt; C 10% — R이 가장 강하고, 새 상품은 S · C가 맡음(오프라인 실험과 같은 순서)</div></div>
+    <div class="card"><b class="k">상품 간 lift</b><p>두 상품이 우연보다 몇 배 자주 같이 팔리는지. 1보다 크면 함께 사는 경향, 진할수록 강함.</p>
+      <div class="ex">예: 콜라 × 과자 2.96, 식빵 × 우유 2.91, 생수 × 컵라면 1.87 → 나란히 진열하거나 묶음 할인</div></div>
+  </div>
+  <h3>이럴 때 이렇게</h3>
+  <table>
+    <tr><th>보이는 것</th><th>뜻</th><th>할 일</th></tr>
+    <tr><td>lift 2 이상인 상품 쌍</td><td>같이 사는 조합</td><td>매대에서 옆에 두기, “함께 사면 ○○원 할인”, 한쪽이 품절이면 다른 쪽 판매도 떨어질 수 있으니 같이 보충</td></tr>
+    <tr><td><span class="sig warn">주의</span>C의 CTR이 계속 가장 낮음</td><td>다른 코너 추천이 손님에게 덜 와닿음</td><td>장바구니 추천에서 S를 먼저(지금 방식) 유지, C는 S가 없을 때만</td></tr>
+    <tr><td>상품별: 노출은 많은데 구매가 거의 없음</td><td>추천은 되는데 안 팔리는 상품</td><td>가격 · 재고 · 상품 사진 확인, 계속 그러면 추천 후보에서 빼는 것을 검토</td></tr>
+    <tr><td>인기 추천 전환율이 낮음</td><td>처음 온 손님에게 맞지 않는 인기 상품</td><td>계절 · 시간대에 맞는 상품이 인기 상위에 있는지 확인</td></tr>
+  </table>
+  <div class="note amber"><b>주의</b> 추천 기록에는 “실제 로봇 / 데모” 구분이 없어서 이 탭에는 데이터 필터가 없어요. 데모로 돌린 기간을 피하려면 기간을 지정해서 보세요.</div>
+</section>
+
+<section id="robot">
+  <h2><span class="no">5</span>로봇 · 포장</h2>
+  <p class="lead">“로봇이 잘 담고 있나, 어디서 멈추나”. 오류가 났을 때, 그리고 매일 영업 끝나고 보는 탭.</p>
+  <figure class="shot"><img src="analytics_guide/5_robot.png" alt="로봇·포장 탭: 작업 418건, 성공률 96.5%, 주문당 평균 1분 9초, 오류 14건, 상품별 집기 성공률 막대, 오류 유형 막대(집기 실패 7, 이동 실패 4, 놓기 실패 3)"><figcaption>더미 데이터 예: 작업 418건 · 성공률 96.5% · 주문당 1분 9초 · 오류 14건 (집기 7 · 이동 4 · 놓기 3)</figcaption></figure>
+  <h3>이렇게 읽어요</h3>
+  <div class="grid">
+    <div class="card"><b class="k">작업 건수 · 성공률</b><p>로봇이 맡은 주문 수와 완료 비율. 아래 작은 글씨에 완료 · 오류 · 손님 취소가 나뉘어 있어요.</p>
+      <div class="ex">손님 취소(재고 부족 때 손님이 취소)는 로봇 성공률에 넣지 않아요</div></div>
+    <div class="card"><b class="k">주문당 평균 시간</b><p>주문을 받고 다 담을 때까지. “손님 선택 대기 제외”는 재고 부족 때 손님이 고르는 시간을 뺀 로봇만의 시간.</p>
+      <div class="ex">상품 1개 집어 담는 데 약 20~35초 → 피크에 주문이 몰리면 대기가 길어짐. 직원 준비 상품 안내를 먼저</div></div>
+    <div class="card"><b class="k">상품별 집기 · 놓기 성공률</b><p>상품마다 몇 % 성공했는지. 낮은 상품이 로봇이 다루기 어려운 상품.</p>
+      <div class="ex">놓기 성공률은 로봇이 아직 결과를 보내지 않아 “미수집”(집기만 표시)</div></div>
+    <div class="card"><b class="k">오류 유형</b><p>집기 실패 · 놓기 실패 · 이동 실패(목표 위치에 도달 못 함 · 관절 해 없음) · 인식 실패 · 기타.</p>
+      <div class="ex">유형마다 손볼 곳이 달라요 → 아래 표</div></div>
+  </div>
+  <h3>이럴 때 이렇게</h3>
+  <table>
+    <tr><th>오류 유형 / 보이는 것</th><th>흔한 원인</th><th>할 일</th></tr>
+    <tr><td><span class="sig bad">경고</span>집기 실패가 특정 상품에 몰림</td><td>상품이 정해진 자리에서 밀림, 크기 · 모양이 그리퍼와 안 맞음</td><td>매대 위치를 고정 좌표에 맞게 다시 놓기, 쥐는 높이 · 벌림 폭 다시 재기</td></tr>
+    <tr><td><span class="sig bad">경고</span>이동 실패</td><td>팔이 닿기 어려운 자리 (작업 범위 끝 · 특이점)</td><td>봉투 · 매대 위치를 로봇 쪽으로 당기기, 티칭 좌표 다시 확인</td></tr>
+    <tr><td><span class="sig bad">경고</span>놓기 실패</td><td>봉투 입구가 좁거나 위치가 바뀜</td><td>로봇은 상품을 쥔 채 대기 자세로 멈춰요 → 직원이 상품을 받고 그리퍼를 연 뒤 로봇 서버 재시작</td></tr>
+    <tr><td><span class="sig warn">주의</span>주문당 시간이 점점 늘어남</td><td>주문당 상품 수 증가, 재고 부족 대기</td><td>② 판매 탭 매출 아래의 주문 수 · 판매 수량으로 주문당 상품 수 확인, ③ 재고 탭에서 부족 상품 확인</td></tr>
+  </table>
+</section>
+
+<section id="exp">
+  <h2><span class="no">6</span>실험</h2>
+  <p class="lead">매장 운영 기록이 아니라 <b>개발할 때 돌린 오프라인 실험 결과 파일</b>을 그대로 보여 주는 탭. 필터가 적용되지 않아요.</p>
+  <figure class="shot"><img src="analytics_guide/6_experiments.png" alt="실험 탭: 추천 오프라인 평가 Hit@3 막대(R 62.94%가 가장 높음)와 LLM 담는 순서 입력 방식 비교 표"><figcaption>추천 Hit@3 (Instacart 테스트 38,391건) · LLM 담는 순서 입력 방식 비교</figcaption></figure>
+  <div class="grid" style="margin-top:12px">
+    <div class="card"><b class="k">추천 오프라인 평가 Hit@3</b><p>추천 3개 안에 손님이 실제로 산 상품이 들어 있었던 비율. R 62.9% &gt; 인기 35.9% &gt; S 32.7% &gt; C 23.0%.</p>
+      <div class="ex">④ 추천 탭의 실제 CTR 순서와 비교해 “실험대로 매장에서도 되는지” 확인하는 용도</div></div>
+    <div class="card"><b class="k">LLM 담는 순서 입력 방식 비교</b><p>LLM에 글만 / 글 + 사진 / 글 + 상품 물성을 줬을 때 계획을 만든 비율과 걸린 시간.</p>
+      <div class="ex">실행 횟수가 적어 결론용이 아니라 참고용. 운영 판단에는 ⑤ 로봇 탭을 쓰세요</div></div>
+  </div>
+</section>
+
+<section id="routine">
+  <h2>운영 루틴 한눈에</h2>
+  <div class="grid">
+    <div class="card"><b class="k">☀️ 출근 직후 (5분)</b>
+      <ol class="routine"><li>① 오늘 운영: 보충 필요 · 오류 확인</li><li>③ 재고: 품절 · 카메라 불일치 처리</li><li>직원 화면에서 진열 보충</li></ol></div>
+    <div class="card"><b class="k">🍱 피크 30분 전 (11시 · 17시)</b>
+      <ol class="routine"><li>② 요일 × 시간대로 오늘 피크 확인</li><li>매출 상위 · lift 높은 상품 진열 꽉 채우기</li><li>로봇 대기 상태 확인</li></ol></div>
+    <div class="card"><b class="k">🌙 마감 (10분)</b>
+      <ol class="routine"><li>⑤ 로봇: 오늘 오류 유형 · 상품</li><li>③ 재고: 보충 수량 → 내일 발주 목록</li><li>만료 주문 확인</li></ol></div>
+    <div class="card"><b class="k">📅 주 1회 (30분)</b>
+      <ol class="routine"><li>② 30일 매출 순위 · 재구매 고객 비율</li><li>④ 유형별 CTR · lift 쌍 → 진열 · 묶음 행사</li><li>③ 회전율 낮은 상품 발주량 줄이기</li></ol></div>
+  </div>
+  <div class="note"><b>숫자를 볼 때 기억할 것</b>
+    <ul class="plain">
+      <li>매출은 <b>실제로 담겨 팔린 것만</b> — 취소 · 오류 · 만료는 빠지고, 부분 완료는 담긴 만큼만 들어가요.</li>
+      <li>고객 지표는 <b>회원만</b> 세요. 비회원 주문은 같은 손님인지 알 수 없어요.</li>
+      <li>기록이 적을 때(예: 회원 2명 미만, 주문 10건 미만)는 “데이터 수집 중”으로 숫자를 숨겨요. 적은 기록으로 판단하지 않게.</li>
+      <li>실제 로봇 숫자만 보려면 <b>데이터 = 실제 로봇</b> 필터를 쓰세요.</li>
+    </ul></div>
+</section>
+
+</main>
+<footer>pickup_web/docs/analytics_guide.html · 화면: <code>python3 web_server.py --demo</code> 의 더미 데이터 (2026-11-29 기준)</footer>
+</body>
+</html>

@@ -42,4 +42,5 @@ SESSION_HOURS = 12              # 로그인 유지 시간
 INVENTORY_POLICY_FILE = DATA / "inventory_policy.json"   # 재고 정책 (입고 소요 기간, 검토 주기, 안전재고, 설정 목표 재고)
 # Packing Planning 오프라인 실험 결과 (packing_planning/results/<실행>/comparison.csv). 없으면 "결과 없음"으로 표시
 PACKING_RESULTS_DIR = Path(os.environ.get("PACKING_RESULTS_DIR") or BASE.parent / "packing_planning" / "results")
+REC_EVAL_FILE = BASE / "analysis" / "recommender" / "evaluation_v3" / "experiment_results.csv"   # 추천 오프라인 평가 (실험 탭)
 ANALYTICS_TZ_HOURS = 9          # 표시 기준 시간대 Asia/Seoul (UTC+9, 서머타임 없음)

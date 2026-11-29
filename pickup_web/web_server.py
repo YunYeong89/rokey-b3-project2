@@ -7,6 +7,7 @@
     python3 web_server.py            # ROS2가 있으면 로봇 모드, 없으면 자동으로 데모 모드
     python3 web_server.py --mock     # 강제로 데모 모드 (로봇 없이 시뮬레이션)
     python3 web_server.py --mock --pickup-expire-min 1   # 픽업 만료 시간을 1분으로 (테스트용)
+    python3 web_server.py --demo     # 분석 대시보드 시연: data/demo_runtime 에 30일치 더미 데이터 (실제 기록과 분리, 데모 로봇)
     python3 web_server.py --https    # https 로 열기 (같은 폴더 cert.pem · key.pem, 태블릿 키오스크 카메라용)
     python3 web_server.py --https --cert 경로/cert.pem --key 경로/key.pem
 
@@ -43,9 +44,12 @@ import os
 import socket
 import sys
 
-from pickup.config import PICKUP_EXPIRE_MIN
-
 HERE = os.path.dirname(os.path.abspath(__file__))
+DEMO_RUNTIME = os.path.join(HERE, "data", "demo_runtime")
+if "--demo" in sys.argv:   # 데이터 폴더는 pickup 패키지를 import 하기 전에 정해야 함 (pickup/config.py)
+    os.environ["PICKUP_RUNTIME_DIR"] = DEMO_RUNTIME
+
+from pickup.config import PICKUP_EXPIRE_MIN  # noqa: E402
 
 
 def lan_ip():
@@ -94,6 +98,8 @@ def main():
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--pickup-expire-min", type=float, default=PICKUP_EXPIRE_MIN,
                     help=f"픽업 만료 시간(분), 기본 {PICKUP_EXPIRE_MIN}")
+    ap.add_argument("--demo", action="store_true",
+                    help="분석 대시보드 시연용 더미 데이터로 실행 (data/demo_runtime, 데모 로봇). 다시 만들려면 그 폴더를 지움")
     ap.add_argument("--https", action="store_true", help="https 로 열기 (태블릿 키오스크에서 카메라를 쓰려면 필요)")
     ap.add_argument("--cert", default=os.path.join(HERE, "cert.pem"), help="--https 인증서 (기본: web_server.py 옆 cert.pem)")
     ap.add_argument("--key", default=os.path.join(HERE, "key.pem"), help="--https 개인 키 (기본: web_server.py 옆 key.pem)")
@@ -108,8 +114,16 @@ def main():
     from pickup.robot import connect_robot
     from pickup.service import PickupService
 
+    if args.demo:
+        from pickup.analytics.demo import seed_if_empty
+        made = seed_if_empty(DEMO_RUNTIME)
+        print(f"[web] 시연 모드: {DEMO_RUNTIME} " + ("에 30일치 더미 데이터를 만들었어요" if made else "의 더미 데이터를 그대로 써요"))
     svc = PickupService(expire_min=args.pickup_expire_min)
-    svc.robot = connect_robot(svc, mock=args.mock)
+    svc.robot = connect_robot(svc, mock=args.mock or args.demo)
+    if args.demo:
+        from pickup.analytics.demo import vision_demo
+        with svc.store.lock:
+            svc.store.on_vision(vision_demo(svc.store))
     print_urls(args.port, https=args.https)
     uvicorn.run(create_app(svc), host="0.0.0.0", port=args.port, **ssl)
 

@@ -9,8 +9,8 @@ from collections import Counter
 
 from ..orders import order_uid
 from . import customers as customers_mod
+from . import experiments as experiments_mod
 from . import inventory as inventory_mod
-from . import packing as packing_mod
 from . import recommendations as rec_mod
 from . import robot as robot_mod
 from . import sales as sales_mod
@@ -122,51 +122,46 @@ class Analytics:
         return self._cached((tab, f.key(), extra), run)
 
     def sales(self, f):
-        return self.wrap("sales", f, lambda: sales_mod.sales(self.db, f))
-
-    def products(self, f):
+        """판매 · 고객 탭: 매출 · 평균 주문 금액 · 재구매 고객 비율 · 만료, 상품별 매출 순위, 요일 × 시간대, 신규 · 재구매"""
         def run():
             d = sales_mod.sales(self.db, f)
-            return {k: d[k] for k in ("period", "by_qty", "by_revenue", "categories", "options")}
-        return self.wrap("products", f, run)
+            cu = customers_mod.customers(self.db, f)
+            return {**{k: d[k] for k in ("period", "filters", "empty", "kpi", "by_revenue", "heatmap", "options")},
+                    "kpi": {**d["kpi"], "repeat_rate": cu.get("repeat_rate")}, "customers": cu}
+        return self.wrap("sales", f, run)
 
-    def customers(self, f):
-        return self.wrap("customers", f, lambda: customers_mod.customers(self.db, f))
+    def products(self, f):
+        """필터 선택지만 (다른 탭이 처음 열릴 때)"""
+        return self.wrap("products", f, lambda: {"options": sales_mod.options()})
 
     def recommendations(self, f):
         # 추천 노출은 주문과 상관없이 계속 쌓이므로 캐시 키에 분 단위 시각을 넣어 1분마다 새로 계산
         return self.wrap("recommendations", f, lambda: rec_mod.recommendations(self.db, f), (int(time.time() // 60),))
 
-    def packing(self, f):
-        return self.wrap("packing", f, lambda: packing_mod.packing(self.db, f))
-
     def robot(self, f):
         return self.wrap("robot", f, lambda: robot_mod.robot(self.db, f))
 
-    def inventory(self, f, store_rows, reserved, product=None):
+    def experiments(self, f):
+        return self.wrap("experiments", f, experiments_mod.experiments)
+
+    def inventory(self, f, store_rows, reserved):
         inventory_mod.ensure_forecasts(self.db, f, inventory_mod.kst_date(f.now))
 
         def run():
-            inv = inventory_mod.inventory(self.db, f, store_rows, reserved)
-            pf = Filters.parse(range=f.range, start=f.start, end=f.end, product=product or "", source=f.source,
-                               now=f.now)
-            pat = sales_mod.time_patterns(sales_mod.sold_orders(
-                sales_mod.load_orders(self.db, pf, *pf.bounds(sales_mod.first_order_ts(self.db, pf))[:2]),
-                sales_mod.item_filter(pf)))
-            return {**inv, "trend": inventory_mod.inventory_trends(self.db, f, product),
-                    "held": inventory_mod.held_by_product(self.db, f),
-                    "pattern": {"monthly": pat["monthly"], "seasons": pat["seasons"]}}
+            return {**inventory_mod.inventory(self.db, f, store_rows, reserved),
+                    "held": inventory_mod.held_by_product(self.db, f)}
         # 재고는 지금 값(store)을 쓰므로 그 값도 키에 넣음
-        snap = tuple((r["id"], r["stock"], r["warehouse"]) for r in store_rows) + tuple(sorted(reserved.items()))
-        return self.wrap("inventory", f, run, (product, snap))
+        snap = tuple((r["id"], r["stock"], r["warehouse"], r.get("vision")) for r in store_rows) \
+            + tuple(sorted(reserved.items()))
+        return self.wrap("inventory", f, run, (snap,))
 
     def overview(self, f, store_rows, reserved):
+        """오늘 운영 탭: 오늘 매출 · 주문 수 · 로봇 성공률 · 보충 필요 상품, 최근 7일 매출, 주문 상태 비율"""
         def run():
             today = Filters.parse(range="today", source=f.source, now=f.now)
             all_ = Filters.parse(range="all", source=f.source, now=f.now)
             week = Filters.parse(range="7d", source=f.source, now=f.now)
             st = sales_mod.sales(self.db, today)
-            sa = sales_mod.sales(self.db, all_)
             sw = sales_mod.sales(self.db, week)
             inv = inventory_mod.inventory(self.db, all_, store_rows, reserved)
             orders = sales_mod.load_orders(self.db, all_)
@@ -180,14 +175,9 @@ class Analytics:
                 status[k] += 1
             return {"empty": not orders,
                     "kpi": {"today_revenue": st["kpi"]["revenue"], "today_orders": st["kpi"]["orders"],
-                            "today_units": st["kpi"]["units"], "aov": sa["kpi"]["aov"],
-                            "total_revenue": sa["kpi"]["revenue"], "total_orders": sa["kpi"]["orders"],
-                            "low_stock": inv["low_count"], "robot_success": robot_mod.success_rate(self.db, all_),
-                            "avg_pack_sec": packing_mod.avg_pack_seconds(self.db, all_)},
+                            "robot_success": robot_mod.success_rate(self.db, all_),
+                            "low_stock": inv["low_count"]},
                     "week": {"labels": sw["daily"]["labels"], "revenue": sw["daily"]["revenue"]},
-                    "top5": sa["by_qty"][:5],
-                    "stock": [{"id": r["id"], "name": r["name"], "on_hand": r["on_hand"], "target": r["target_applied"],
-                               "basis": r["target_basis"]} for r in inv["rows"]],
                     "status": [{"key": k, "name": STATUS_NAME.get(k, k), "count": c} for k, c in status.most_common()]}
         snap = tuple((r["id"], r["stock"], r["warehouse"]) for r in store_rows) + tuple(sorted(reserved.items()))
         return self.wrap("overview", f, run, (snap,))
