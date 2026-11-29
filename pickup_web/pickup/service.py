@@ -93,7 +93,8 @@ class PickupService:
             self.hist("record_order", o["customer_id"], o["order_id"], order_uid(o), bought, o.get("ready_at"))
         attrib = o.get("rec_attrib") or {}
         self.hist("log_events", [{**a, "customer_id": o.get("customer_id"), "product_id": pid, "event": "purchase",
-                                  "order_id": o["order_id"]} for pid, a in attrib.items() if pid in bought and a.get("slot")])
+                                  "order_id": o["order_id"], "source": self.mode}
+                                 for pid, a in attrib.items() if pid in bought and a.get("slot")])
 
     # ------------------------------------------------------------ 추천
     def serve_rec(self, slot, customer_id, make):
@@ -106,7 +107,7 @@ class PickupService:
             items = []
         rec_id = secrets.token_hex(4)  # 이 추천 묶음 id (클릭·구매 기록과 연결)
         self.hist("log_events", [{"customer_id": customer_id, "rec_id": rec_id, "slot": slot, "algo": it["algo"],
-                                  "product_id": it["id"], "rank": i + 1, "event": "impression"}
+                                  "product_id": it["id"], "rank": i + 1, "event": "impression", "source": self.mode}
                                  for i, it in enumerate(items)])
         return items, rec_id
 

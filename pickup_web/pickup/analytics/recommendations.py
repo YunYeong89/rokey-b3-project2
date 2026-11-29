@@ -27,8 +27,9 @@ def recommendations(db, f):
     firsts = [t for t in (first_order_ts(db, f), db.query("SELECT MIN(ts) AS t FROM rec_events")[0]["t"]) if t]
     s_ts, e_ts, s, e = f.bounds(min(firsts) if firsts else None)
     keep = item_filter(f)
+    src, sargs = f.source_sql("COALESCE(source, 'unknown')")   # 예전 기록(출처 없음)은 unknown
     ev = db.query("SELECT slot, COALESCE(algo,'-') AS algo, product_id, event, COUNT(*) AS n FROM rec_events"
-                  " WHERE ts >= ? AND ts < ? GROUP BY slot, algo, product_id, event", (s_ts, e_ts))
+                  f" WHERE ts >= ? AND ts < ?{src} GROUP BY slot, algo, product_id, event", (s_ts, e_ts, *sargs))
     ev = [r for r in ev if keep(r["product_id"])]
 
     def group(key):
@@ -70,7 +71,7 @@ def recommendations(db, f):
            "lift": association(db, f),
            "notes": ["클릭 = 장바구니 추가 (추천 카드를 누르면 바로 담김)",
                      "추천 매출은 추천에서 담아 판매된 금액이며, A/B 테스트 없이 추천 때문에 늘어난 매출로 볼 수 없어요",
-                     "rec_events 에는 mock / 실제 구분이 없어 데이터 구분 필터가 적용되지 않아요 (매출은 적용)"]}
+                     "데이터 필터는 추천 기록의 출처(robot / mock / replay)로 적용. 출처 칸이 생기기 전 기록은 unknown (전체에서만 보임)"]}
     if out["empty"]:
         out["status"] = collecting("이 기간에 추천 노출 기록이 없어요")
     return out

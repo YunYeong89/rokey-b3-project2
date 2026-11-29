@@ -190,13 +190,13 @@ class _Seeder:
 
     def rec(self, slot, algo, pid, ts, cust, rid, rank=1, event="impression", order_id=None):
         """추천 기록. impression 이면 클릭 여부(=장바구니 추가)를 돌려줌"""
-        rows = [(ts, cust, rid, slot, algo, pid, rank, event, order_id)]
+        rows = [(ts, cust, rid, slot, algo, pid, rank, event, order_id, "mock")]
         clicked = event == "impression" and self.r.random() < CTR[algo]
         if clicked:
-            rows.append((ts + 5, cust, rid, slot, algo, pid, rank, "click", None))
+            rows.append((ts + 5, cust, rid, slot, algo, pid, rank, "click", None, "mock"))
         with self.db.lock, self.db.db:
             self.db.db.executemany("INSERT INTO rec_events (ts, customer_id, rec_id, slot, algo, product_id, rank, event,"
-                                   " order_id) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+                                   " order_id, source) VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
         return clicked
 
     # ------------------------------------------------------------ 재고

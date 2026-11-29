@@ -12,7 +12,8 @@
                  - 실제 담은 순서(add_to_cart_order)대로 하나씩 담으며 serve_rec("cart", Recommender.for_basket) -> 노출 기록
                  - 추천 상품이 그 손님이 실제로 산 상품이면 클릭(= 장바구니 추가)으로 기록하고 그 자리에서 담음
                  - place_order -> 로봇 상태(checking · picking · done)를 handle_status 로 -> 구매 기록 -> 픽업 수령(claim)
-                 로봇 실패는 만들지 않음 (Instacart 에는 로봇이 없음): 로봇 탭은 '항상 성공 · 집기 1개 22~32초'로 보임
+                 로봇 기록은 만들지 않음 (Instacart 에는 로봇이 없음): Analytics.robot_status 가 replay 를 건너뜀
+                 -> 로봇 탭에서 replay 를 고르면 '재생 데이터에는 로봇 기록이 없어요'
 4) 시각          주문 시각 = Instacart order_dow(0=일요일로 봄) · order_hour_of_day, 날짜는 최근 N일에 펼침
                  과거 주문은 days_since_prior_order 를 거슬러 올라가 시각을 정함
                  재생하는 동안 time.time 을 그 시각으로 바꿔 끼움 (웹 코드는 모두 time.time() 으로 시각을 기록)
@@ -79,18 +80,21 @@ def load_customers(instacart_dir, n=300, seed=42, mapping=None, log=print):
     mapping = mapping or load_mapping()
     rnd = random.Random(seed)
 
-    log("[replay] orders.csv 읽는 중")
-    orders, train_users = {}, []
+    # orders.csv 는 340만 줄 -> 처음에는 마지막 주문(train)이 있는 손님만 모으고, 두 번째에 후보 손님 주문만 저장
+    log("[replay] orders.csv 에서 손님 고르는 중")
+    train_users = [int(r["user_id"]) for r in _rows(d / "orders.csv") if r["eval_set"] == "train"]
+    rnd.shuffle(train_users)
+    cand = set(train_users[: n * 12])
+    orders = {}
     by_user = defaultdict(list)
     for r in _rows(d / "orders.csv"):
-        if r["eval_set"] == "test":
+        uid = int(r["user_id"])
+        if uid not in cand or r["eval_set"] == "test":
             continue
-        oid, uid = int(r["order_id"]), int(r["user_id"])
+        oid = int(r["order_id"])
         orders[oid] = {"user": uid, "set": r["eval_set"], "num": int(r["order_number"]), "dow": int(r["order_dow"]),
                        "hour": int(r["order_hour_of_day"]), "gap": float(r["days_since_prior_order"] or 0), "items": []}
         by_user[uid].append(oid)
-        if r["eval_set"] == "train":
-            train_users.append(uid)
 
     def add_items(path, keep):
         for r in _rows(path):
@@ -100,10 +104,9 @@ def load_customers(instacart_dir, n=300, seed=42, mapping=None, log=print):
                 if pid:
                     keep[oid].append((int(r["add_to_cart_order"]), pid))
 
-    # 마지막 주문(train)이 우리 상품 2개 이상인 손님을 N명까지 (넉넉히 뽑아 확인)
-    rnd.shuffle(train_users)
-    cand = train_users[: n * 12]
-    target_of = {next(o for o in by_user[u] if orders[o]["set"] == "train"): u for u in cand}
+    # 마지막 주문(train)이 우리 상품 2개 이상인 손님을 N명까지 (넉넉히 뽑아 확인, 뽑은 순서 유지)
+    order_users = [u for u in train_users if u in cand]
+    target_of = {next(o for o in by_user[u] if orders[o]["set"] == "train"): u for u in order_users}
     log(f"[replay] order_products__train.csv 에서 후보 {len(cand)}명 확인")
     got = {oid: [] for oid in target_of}
     add_items(d / "order_products__train.csv", got)
@@ -215,7 +218,7 @@ def _top_up(svc, items):
 def _click(svc, cid, slot, it, rec_id, rank):
     """api/recommend.py rec_event 와 같은 기록"""
     svc.hist("log_events", [{"event": "click", "slot": slot, "product_id": it["id"], "algo": it["algo"],
-                             "rec_id": rec_id, "rank": rank, "customer_id": cid}])
+                             "rec_id": rec_id, "rank": rank, "customer_id": cid, "source": svc.mode}])
 
 
 def _replay_order(svc, cid, target, clock, rnd, stats):
@@ -254,10 +257,9 @@ def _replay_order(svc, cid, target, clock, rnd, stats):
     svc.handle_status({"order_id": oid, "state": "checking", "done": 0, "total": total})
     clock.advance(rnd.uniform(3, 6))
     got = {}
-    for k, pid in enumerate(robot):
+    for k, pid in enumerate(robot):              # 웹 화면 진행 상태만 (시간 · 성공은 로봇 기록에 남지 않음)
         svc.handle_status({"order_id": oid, "state": "picking", "current": pid, "done": k, "total": total,
                            "picked": dict(got)})
-        clock.advance(rnd.uniform(22, 32))
         got[pid] = 1
     svc.handle_status({"order_id": oid, "state": "done", "done": total, "total": total, "picked": got,
                        "staff_items": staff})

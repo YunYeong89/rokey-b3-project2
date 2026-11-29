@@ -50,7 +50,7 @@ def build(svc):
         if req.event != "click" or req.slot not in ("home", "cart"):
             raise HTTPException(400, "event 는 click, slot 은 home / cart")
         row = {k: getattr(req, k) for k in ("event", "slot", "product_id", "algo", "rec_id", "rank")}
-        svc.hist("log_events", [{**row, "customer_id": _cid(user)}])
+        svc.hist("log_events", [{**row, "customer_id": _cid(user), "source": svc.mode}])
         return {"ok": True}
 
     @r.get("/api/rec_stats", dependencies=[Depends(require_admin)])

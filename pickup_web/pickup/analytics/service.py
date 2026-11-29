@@ -70,7 +70,10 @@ class Analytics:
         self.safe("재고 부족", self.db.stockout, pid, "shortage", max(0, want - have), order_uid, self.source_fn())
 
     def robot_status(self, st, uid=None):
-        self.safe("로봇 상태", self.tracker.on_status, st, uid, self.source_fn())
+        src = self.source_fn()
+        if src == "replay":   # Instacart 재생에는 로봇이 없음 -> 로봇 기록을 만들지 않음 (가짜 시간 · 성공률 방지)
+            return
+        self.safe("로봇 상태", self.tracker.on_status, st, uid, src)
 
     def startup(self, store_products, orders):
         """서버 시작: 오늘 재고 기록 + orders.json 과 맞추기 (재시작으로 error 가 된 주문, 분석 기록 전에 생긴 주문)"""
@@ -118,14 +121,16 @@ class Analytics:
             t0 = time.time()
             data = fn()
             return {"tab": tab, "generated_at": time.time(), "version": self.db.tag(),
-                    "compute_ms": round((time.time() - t0) * 1000, 1), "replay": self.has_replay(f), **data}
+                    "compute_ms": round((time.time() - t0) * 1000, 1), "replay": self.has_replay(f, tab), **data}
         return self._cached((tab, f.key(), extra), run)
 
-    def has_replay(self, f):
-        """보고 있는 데이터에 Instacart 손님 재생(시뮬레이션)이 들어 있는지 -> 화면 위 띠"""
-        if f.source not in ("all", "replay"):
+    def has_replay(self, f, tab=None):
+        """보고 있는 데이터에 Instacart 손님 재생(시뮬레이션)이 들어 있는지 -> 화면 위 띠
+        로봇 탭은 replay 를 계산에서 빼므로 띄우지 않음, 추천 탭은 추천 기록, 나머지는 주문 기록 기준"""
+        if f.source not in ("all", "replay") or tab in ("robot", "experiments"):
             return False
-        return bool(self.db.query("SELECT 1 FROM orders WHERE source='replay' LIMIT 1"))
+        table = "rec_events" if tab == "recommendations" else "orders"
+        return bool(self.db.query(f"SELECT 1 FROM {table} WHERE source='replay' LIMIT 1"))
 
     def sales(self, f):
         """판매 · 고객 탭: 매출 · 평균 주문 금액 · 재구매 고객 비율 · 만료, 상품별 매출 순위, 요일 × 시간대, 신규 · 재구매"""

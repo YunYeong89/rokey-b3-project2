@@ -223,6 +223,18 @@ class AnalyticsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             F(range="custom", start="2020-13-01")
 
+    def test_rec_event_source_filter(self):
+        """추천 기록의 출처: 기록한 모드 그대로, 출처 없는 예전 기록은 unknown (전체에서만)"""
+        self.svc.serve_rec("home", None, lambda: self.svc.rec.home())         # FakeRobot.mode = mock
+        self.svc.history.db.execute("INSERT INTO rec_events (ts, slot, algo, product_id, event) VALUES (?,?,?,?,?)",
+                                    (time.time(), "home", "popular", "cola", "impression"))
+        self.svc.history.db.commit()
+        mock_n = self.an.recommendations(F(source="mock"))["kpi"]["impression"]
+        self.assertGreater(mock_n, 0)
+        self.assertEqual(self.an.recommendations(F())["kpi"]["impression"], mock_n + 1)
+        self.assertTrue(self.an.recommendations(F(source="robot"))["empty"])
+        self.assertFalse(self.an.recommendations(F())["replay"])
+
     def test_recommendation_attribution(self):
         o = place(self.svc, {"cola": 1, "water": 1}, rec_attrib={"water": {"slot": "cart", "algo": "S", "rec_id": "x", "rank": 1}})
         run_robot(self.svc, o["order_id"], {}, {"cola": 1, "water": 1})
@@ -376,7 +388,18 @@ class AnalyticsTest(unittest.TestCase):
         self.assertGreater(s["kpi"]["orders"], 12)                          # 재생 주문 + 과거 주문(최근 30일 안)
         self.assertEqual(self.an.sales(F(source="robot"))["kpi"]["orders"], 0)
         self.assertFalse(self.an.sales(F(source="robot"))["replay"])
-        self.assertEqual(self.an.robot(F(source="replay"))["kpi"]["success_rate"], 1.0)
+        # 로봇: replay 는 기록하지 않고, replay 를 고르면 안내만
+        self.assertEqual(db.query("SELECT COUNT(*) AS n FROM robot_logs")[0]["n"], 0)
+        rb = self.an.robot(F(source="replay"))
+        self.assertTrue(rb["replay_only"])
+        self.assertIn("로봇 기록이 없어요", rb["note"])
+        self.assertIsNone(self.an.robot(F())["kpi"]["success_rate"])
+        self.assertFalse(self.an.robot(F())["replay"])                       # 로봇 탭에는 띠 없음
+        # 추천: 출처 필터
+        self.assertEqual({r["s"] for r in db.query("SELECT DISTINCT source AS s FROM rec_events")}, {"replay"})
+        self.assertTrue(self.an.recommendations(F(source="replay"))["replay"])
+        self.assertGreater(self.an.recommendations(F(source="replay"))["kpi"]["impression"], 0)
+        self.assertTrue(self.an.recommendations(F(source="robot"))["empty"])
 
 
 if __name__ == "__main__":

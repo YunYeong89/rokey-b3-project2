@@ -10,13 +10,14 @@ ROS2 토픽은 바꾸지 않음. 웹 서버가 이미 받는 /order_status 를 �
   "event": {"type": "place" | "pick", "product_id": "tuna_can", "success": false, "duration_sec": 3.2,
             "error_type": "place_fail"}
 실제 로봇은 MoveIt 없이 두산 DRL(movej / movel)로 움직이므로 경로 계획 지표는 두지 않음 (이동 실패는 오류 유형 '이동 실패')
+Instacart 손님 재생(source='replay')은 로봇 기록을 만들지 않고, 로봇 지표 계산에서도 뺌
 """
 import threading
 import time
 from collections import Counter, defaultdict
 from statistics import mean
 
-from .common import collecting
+from .common import collecting, not_collected
 from .sales import pname
 
 EVENT_KINDS = ("pick", "place")
@@ -110,11 +111,21 @@ def _rate(ok, n):
     return round(ok / n, 4) if n else None
 
 
+REPLAY_NOTE = "재생 데이터에는 로봇 기록이 없어요 (Instacart 손님 재생은 로봇 없이 주문 · 추천만 재생)"
+
+
 def robot(db, f):
-    first = db.query("SELECT MIN(ts) AS t FROM robot_logs")[0]["t"]
+    first = db.query("SELECT MIN(ts) AS t FROM robot_logs WHERE COALESCE(source,'') != 'replay'")[0]["t"]
     s_ts, e_ts, s, e = f.bounds(first)
+    if f.source == "replay":
+        return {"period": {"label": f.label(s, e), "start": s, "end": e}, "empty": True, "replay_only": True,
+                "note": REPLAY_NOTE,
+                "kpi": {"tasks": 0, "done": 0, "error": 0, "cancelled": 0, "success_rate": None, "avg_order_sec": None,
+                        "avg_robot_sec": None, "errors": 0},
+                "grasp": not_collected(REPLAY_NOTE), "place_note": None, "error_types": []}
     src, args = f.source_sql()
-    rows = db.query(f"SELECT * FROM robot_logs WHERE ts >= ? AND ts < ?{src} ORDER BY ts", (s_ts, e_ts, *args))
+    rows = db.query(f"SELECT * FROM robot_logs WHERE ts >= ? AND ts < ?{src} AND COALESCE(source,'') != 'replay'"
+                    " ORDER BY ts", (s_ts, e_ts, *args))
     kinds = defaultdict(list)
     for r in rows:
         kinds[r["kind"]].append(r)
@@ -158,7 +169,7 @@ def robot(db, f):
 
 def success_rate(db, f):
     src, args = f.source_sql()
-    r = db.query(f"SELECT SUM(state='done') AS d, SUM(state='error') AS e FROM robot_logs WHERE kind='order'{src}",
-                 args)[0]
+    r = db.query(f"SELECT SUM(state='done') AS d, SUM(state='error') AS e FROM robot_logs WHERE kind='order'{src}"
+                 " AND COALESCE(source,'') != 'replay'", args)[0]
     d, e = r["d"] or 0, r["e"] or 0
     return _rate(d, d + e)
