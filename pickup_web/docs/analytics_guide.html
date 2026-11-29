@@ -78,7 +78,8 @@
   <div class="grid">
     <div class="card"><b class="k">더미 데이터로 보기</b>
       <p><code>cd pickup_web</code><br><code>python3 web_server.py --demo</code><br>관리자(admin)로 로그인 → 📊 분석</p>
-      <div class="ex">최근 30일 · 주문 약 520건 · 회원 40명. 실제 기록(<code>data/runtime</code>)과 섞이지 않게 <code>data/demo_runtime</code>에만 만들어요. 새로 만들려면 그 폴더를 지우고 다시 실행.</div></div>
+      <div class="ex">최근 30일 · 주문 약 520건 · 회원 40명의 무작위 더미(데이터 = mock). 실제 기록(<code>data/runtime</code>)과 섞이지 않게 <code>data/demo_runtime</code>에만 만들어요.<br>
+      실제 장바구니에 가까운 시뮬레이션: <code>python3 replay_instacart.py --instacart &lt;CSV 폴더&gt;</code> → <code>python3 web_server.py --replay</code> (데이터 = 시뮬레이션 replay, 화면 위에 보라색 띠)</div></div>
     <div class="card"><b class="k">화면 위쪽 필터</b>
       <p><b>기간</b>(오늘 · 7일 · 30일 · 전체 · 기간 지정), <b>상품 · 카테고리</b>, <b>데이터</b>(전체 · 실제 로봇 · 데모 mock).</p>
       <div class="ex">실제 매장 숫자만 보려면 데이터를 <b>실제 로봇</b>으로 두세요. 데모로 돌린 주문이 섞이지 않아요.</div></div>
@@ -187,7 +188,7 @@
     <tr><td>상품별: 노출은 많은데 구매가 거의 없음</td><td>추천은 되는데 안 팔리는 상품</td><td>가격 · 재고 · 상품 사진 확인, 계속 그러면 추천 후보에서 빼는 것을 검토</td></tr>
     <tr><td>인기 추천 전환율이 낮음</td><td>처음 온 손님에게 맞지 않는 인기 상품</td><td>계절 · 시간대에 맞는 상품이 인기 상위에 있는지 확인</td></tr>
   </table>
-  <div class="note amber"><b>주의</b> 추천 기록에는 “실제 로봇 / 데모” 구분이 없어서 이 탭에는 데이터 필터가 없어요. 데모로 돌린 기간을 피하려면 기간을 지정해서 보세요.</div>
+  <div class="note amber"><b>주의</b> 추천 기록도 데이터 필터(실제 로봇 · 데모 · 시뮬레이션)가 적용돼요. 출처 칸이 생기기 전의 예전 기록은 <b>unknown</b>으로 처리되어 “전체”에서만 보여요.</div>
 </section>
 
 <section id="robot">

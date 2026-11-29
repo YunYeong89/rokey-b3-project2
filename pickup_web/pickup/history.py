@@ -76,6 +76,10 @@ class CustomerHistory:
         self.db.row_factory = sqlite3.Row
         with self.lock, self.db:
             self.db.executescript(SCHEMA)
+            # 추천 기록의 데이터 출처 (robot / mock / replay). 예전 DB 에는 칸이 없으므로 추가 (기존 기록은 NULL = unknown)
+            cols = {r[1] for r in self.db.execute("PRAGMA table_info(rec_events)")}
+            if "source" not in cols:
+                self.db.execute("ALTER TABLE rec_events ADD COLUMN source TEXT")
 
     # ------------------------------------------------------------ 구매 이력
     def record_order(self, customer_id, order_id, order_uid, items, purchased_at=None, status="completed"):
@@ -140,16 +144,17 @@ class CustomerHistory:
 
     # ------------------------------------------------------------ 추천 반응 기록
     def log_events(self, rows):
-        """rows: [{"customer_id","rec_id","slot","algo","product_id","rank","event","order_id"}]"""
+        """rows: [{"customer_id","rec_id","slot","algo","product_id","rank","event","order_id","source"}]
+        source: robot(실제 로봇) / mock(데모) / replay(Instacart 손님 재생) - 분석 화면의 데이터 필터"""
         if not rows:
             return
         now = time.time()
         with self.lock, self.db:
             self.db.executemany(
-                "INSERT INTO rec_events (ts, customer_id, rec_id, slot, algo, product_id, rank, event, order_id)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO rec_events (ts, customer_id, rec_id, slot, algo, product_id, rank, event, order_id, source)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
                 [(now, clean_customer_id(r.get("customer_id")), r.get("rec_id"), r["slot"], r.get("algo"),
-                  r["product_id"], r.get("rank"), r["event"], r.get("order_id")) for r in rows])
+                  r["product_id"], r.get("rank"), r["event"], r.get("order_id"), r.get("source")) for r in rows])
 
     def event_summary(self):
         """slot·algo 별 노출 / 클릭 / 구매 수와 비율"""

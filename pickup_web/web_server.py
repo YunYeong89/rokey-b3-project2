@@ -7,6 +7,7 @@
     python3 web_server.py            # ROS2가 있으면 로봇 모드, 없으면 자동으로 데모 모드
     python3 web_server.py --mock     # 강제로 데모 모드 (로봇 없이 시뮬레이션)
     python3 web_server.py --mock --pickup-expire-min 1   # 픽업 만료 시간을 1분으로 (테스트용)
+    python3 web_server.py --replay   # 분석 대시보드: data/replay_runtime 의 Instacart 손님 재생 데이터 (replay_instacart.py 로 만듦)
     python3 web_server.py --demo     # 분석 대시보드 시연: data/demo_runtime 에 30일치 더미 데이터 (실제 기록과 분리, 데모 로봇)
     python3 web_server.py --https    # https 로 열기 (같은 폴더 cert.pem · key.pem, 태블릿 키오스크 카메라용)
     python3 web_server.py --https --cert 경로/cert.pem --key 경로/key.pem
@@ -46,8 +47,13 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEMO_RUNTIME = os.path.join(HERE, "data", "demo_runtime")
+REPLAY_RUNTIME = os.path.join(HERE, "data", "replay_runtime")
 if "--demo" in sys.argv:   # 데이터 폴더는 pickup 패키지를 import 하기 전에 정해야 함 (pickup/config.py)
     os.environ["PICKUP_RUNTIME_DIR"] = DEMO_RUNTIME
+elif "--replay" in sys.argv:
+    if not os.path.exists(os.path.join(REPLAY_RUNTIME, "customer_history.db")):
+        sys.exit("재생 데이터가 없어요. 먼저: python3 replay_instacart.py --instacart <Instacart CSV 폴더>")
+    os.environ["PICKUP_RUNTIME_DIR"] = REPLAY_RUNTIME
 
 from pickup.config import PICKUP_EXPIRE_MIN  # noqa: E402
 
@@ -100,6 +106,8 @@ def main():
                     help=f"픽업 만료 시간(분), 기본 {PICKUP_EXPIRE_MIN}")
     ap.add_argument("--demo", action="store_true",
                     help="분석 대시보드 시연용 더미 데이터로 실행 (data/demo_runtime, 데모 로봇). 다시 만들려면 그 폴더를 지움")
+    ap.add_argument("--replay", action="store_true",
+                    help="Instacart 손님 재생 데이터로 실행 (data/replay_runtime, 데모 로봇). replay_instacart.py 로 먼저 만듦")
     ap.add_argument("--https", action="store_true", help="https 로 열기 (태블릿 키오스크에서 카메라를 쓰려면 필요)")
     ap.add_argument("--cert", default=os.path.join(HERE, "cert.pem"), help="--https 인증서 (기본: web_server.py 옆 cert.pem)")
     ap.add_argument("--key", default=os.path.join(HERE, "key.pem"), help="--https 개인 키 (기본: web_server.py 옆 key.pem)")
@@ -119,7 +127,7 @@ def main():
         made = seed_if_empty(DEMO_RUNTIME)
         print(f"[web] 시연 모드: {DEMO_RUNTIME} " + ("에 30일치 더미 데이터를 만들었어요" if made else "의 더미 데이터를 그대로 써요"))
     svc = PickupService(expire_min=args.pickup_expire_min)
-    svc.robot = connect_robot(svc, mock=args.mock or args.demo)
+    svc.robot = connect_robot(svc, mock=args.mock or args.demo or args.replay)
     if args.demo:
         from pickup.analytics.demo import vision_demo
         with svc.store.lock:

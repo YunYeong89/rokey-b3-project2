@@ -11,7 +11,7 @@ const Dash = (() => {
     ["robot", "로봇 · 포장"], ["experiments", "실험"]];
   // 탭마다 쓰는 필터 (오늘 운영은 정해진 기간: 오늘 / 최근 7일 / 누적, 실험은 결과 파일이라 필터 없음)
   const USES = {overview: ["source"], sales: ["range", "product", "category", "source"], inventory: ["range", "source"],
-    recommendations: ["range", "product", "category"], robot: ["range", "source"], experiments: []};
+    recommendations: ["range", "product", "category", "source"], robot: ["range", "source"], experiments: []};
   const RANGES = [["today", "오늘"], ["7d", "최근 7일"], ["30d", "최근 30일"], ["all", "전체"], ["custom", "기간 지정"]];
   const POLL_MS = 10000;
 
@@ -140,8 +140,8 @@ const Dash = (() => {
       <span ${use.has("range") && F.range === "custom" ? "" : "hidden"}><input type="date" id="anStart" value="${F.start}"> ~ <input type="date" id="anEnd" value="${F.end}"></span>
       <label ${use.has("product") ? "" : "hidden"}>상품 <select id="anProduct"><option value="">전체</option>${o.products.map(p => `<option value="${p.id}" ${F.product === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
       <label ${use.has("category") ? "" : "hidden"}>카테고리 <select id="anCategory"><option value="">전체</option>${o.categories.map(c => `<option ${F.category === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label>
-      <label ${use.has("source") ? "" : "hidden"} title="mock = 데모 로봇(--mock)으로 만든 데이터, robot = 실제 로봇">데이터 <select id="anSource">
-        ${[["all", "전체"], ["robot", "실제 로봇"], ["mock", "데모(mock)"]].map(([k, t]) => `<option value="${k}" ${F.source === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label ${use.has("source") ? "" : "hidden"} title="mock = 데모 로봇(--mock)으로 만든 데이터, robot = 실제 로봇, replay = Instacart 손님 재생 시뮬레이션">데이터 <select id="anSource">
+        ${[["all", "전체"], ["robot", "실제 로봇"], ["mock", "데모(mock)"], ["replay", "시뮬레이션(replay)"]].map(([k, t]) => `<option value="${k}" ${F.source === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <div class="r"><span class="upd" id="anUpd">-</span>
         <button class="btn sm ghost" id="anReload" title="지금 다시 불러오기">↻</button>
         <button class="btn sm" id="anCsv">⬇ CSV</button></div>`;
@@ -187,6 +187,8 @@ const Dash = (() => {
       destroyCharts();
       csv = null;
       $("#anBody").innerHTML = "";
+      if (d.replay)   // 서버가 판단: 지금 화면에 Instacart 재생 데이터가 보일 때만 (로봇 · 실험 탭은 없음)
+        body(`<div class="banner sim">🧪 시뮬레이션 데이터 (Instacart 손님 재생) — 실제 매장 기록이 아니에요</div>`);
       RENDER[tab](d);
       $("#anUpd").textContent = `마지막 갱신 ${hms(d.generated_at)}`;
       if (manual) toast("최신 데이터로 갱신했어요");
@@ -313,6 +315,7 @@ const Dash = (() => {
         ${kpi("로봇 작업 성공률", k.success_rate == null ? null : pct(k.success_rate), {sub: "완료 / (완료+오류)"})}
         ${kpi("주문당 평균 시간", k.avg_order_sec == null ? null : sec(k.avg_order_sec), {sub: k.avg_robot_sec == null ? "" : `손님 선택 대기 제외 ${sec(k.avg_robot_sec)}`})}
         ${kpi("로봇 오류", num(k.errors), {cls: k.errors ? "red" : ""})}</div>`);
+      if (d.replay_only) {body(collect({status: "not_collected", reason: d.note})); return}
       if (d.empty) body(collect({status: "collecting", reason: "로봇이 주문을 처리하면 기록돼요 (/order_status 를 그대로 기록, ROS2 구조 변경 없음)"}));
       body(`<div class="an-grid two an-sec">
         ${panel("상품별 집기 · 놓기 성공률", isOk(g) ? (g.place_collected ? legend([["집기", S(0)], ["놓기", S(1)]]) : "") + box("rbGrasp", "tall")

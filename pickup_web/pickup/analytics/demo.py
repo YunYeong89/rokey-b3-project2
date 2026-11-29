@@ -1,4 +1,7 @@
-"""분석 대시보드 시연용 더미 데이터 (python3 web_server.py --demo)
+"""분석 대시보드 시연용 무작위 더미 데이터 (python3 web_server.py --demo, source='mock')
+
+실제 장바구니에 가까운 시뮬레이션은 Instacart 손님 재생(replay.py, source='replay')을 쓰세요.
+이 더미는 Instacart CSV 없이 화면만 빨리 채워 볼 때용으로 'mock' 으로만 남겨 둠
 
 data/demo_runtime/ 에만 씀 -> 실제 기록(data/runtime)과 섞이지 않음. 이미 주문 기록이 있으면 다시 만들지 않음
 (새로 만들려면 data/demo_runtime 폴더를 지우고 다시 실행)
@@ -187,13 +190,13 @@ class _Seeder:
 
     def rec(self, slot, algo, pid, ts, cust, rid, rank=1, event="impression", order_id=None):
         """추천 기록. impression 이면 클릭 여부(=장바구니 추가)를 돌려줌"""
-        rows = [(ts, cust, rid, slot, algo, pid, rank, event, order_id)]
+        rows = [(ts, cust, rid, slot, algo, pid, rank, event, order_id, "mock")]
         clicked = event == "impression" and self.r.random() < CTR[algo]
         if clicked:
-            rows.append((ts + 5, cust, rid, slot, algo, pid, rank, "click", None))
+            rows.append((ts + 5, cust, rid, slot, algo, pid, rank, "click", None, "mock"))
         with self.db.lock, self.db.db:
             self.db.db.executemany("INSERT INTO rec_events (ts, customer_id, rec_id, slot, algo, product_id, rank, event,"
-                                   " order_id) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+                                   " order_id, source) VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
         return clicked
 
     # ------------------------------------------------------------ 재고
