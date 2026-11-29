@@ -166,9 +166,11 @@ def fits_inside(x, y, direction, item, axis_z, bm=None):
     return True, ""
 
 
-def reachable_dirs(x, y):
+def reachable_dirs(x, y, prefer=None):
     """(x, y) 에 수평 그리퍼를 둘 수 있는 방향들 — 플랜지(손목)가 로봇 축에서 WRIST_REACH 범위 안.
-    로봇에서 바깥쪽을 향하는 방향부터 (팔이 편함). 범위 안이 하나도 없으면 바깥쪽 방향 하나."""
+    로봇에서 바깥쪽을 향하는 방향부터 (팔이 편함). 범위 안이 하나도 없으면 바깥쪽 방향 하나.
+    prefer: 이 방향(집을 때 다가간 방향 등)이 범위 안이면 맨 앞에 — 손목을 돌리지 않고 집은 자세 그대로 놓음
+            (실제 팔: 봉투 (600, -60) 에서 바깥쪽은 J3 139~142° 라 움직이지 않았고, 집은 방향 -y 는 J3 57~60°)"""
     radial = np.array([x - config.NEAR_ORIGIN[0], y - config.NEAR_ORIGIN[1]])
     radial = radial / max(np.linalg.norm(radial), 1e-6)
     c, s = math.cos(math.radians(config.BASKET_YAW)), math.sin(math.radians(config.BASKET_YAW))
@@ -181,15 +183,25 @@ def reachable_dirs(x, y):
         return lo <= math.hypot(fx - config.NEAR_ORIGIN[0], fy - config.NEAR_ORIGIN[1]) <= hi
 
     good = sorted([d for d in cands if ok(d)], key=lambda d: -float(np.dot(d, radial)))
+    if prefer is not None:
+        p = np.array(prefer[:2], float)
+        p = p / max(np.linalg.norm(p), 1e-6)
+        if ok(p):
+            good = [p] + [d for d in good if float(np.dot(d, p)) < 0.999]
     return good or [radial]
 
 
-def bag_release(spot, item, bm=None):
-    """봉투 자리 spot 에 수평 그리퍼로 놓는 방법 → Release"""
+def bag_release(spot, item, bm=None, grasp_h=None, prefer_dir=None):
+    """봉투 자리 spot 에 수평 그리퍼로 놓는 방법 → Release
+    grasp_h: 상품 바닥에서 그리퍼 축(쥔 곳)까지 높이(mm) — None 이면 상품 높이의 절반 (가운데를 쥠)
+    prefer_dir: 먼저 써 볼 그리퍼 수평 방향 (reachable_dirs)"""
+    h = item.height / 2 if grasp_h is None else float(grasp_h)
     floor = config.BASKET_CENTER[2]
-    rim = floor + config.CONTAINER_DEPTH
-    want = floor + spot.base + config.FRONT_RELEASE_CLEARANCE + item.height / 2     # 상품 중심(=그리퍼 축) 높이
-    dirs = reachable_dirs(spot.x, spot.y)
+    wall = config.CONTAINER_DEPTH if config.BAG_WALL_HEIGHT is None else config.BAG_WALL_HEIGHT
+    tallest = float(np.nanmax(bm.height_grid())) if bm is not None and bm.points_inside else config.CONTAINER_MAX
+    rim = floor + max(wall, tallest)                                                 # 그리퍼가 걸릴 수 있는 가장 높은 곳 (벽 · 봉투 안 물건)
+    want = floor + spot.base + config.FRONT_RELEASE_CLEARANCE + h     # 상품 중심(=그리퍼 축) 높이
+    dirs = reachable_dirs(spot.x, spot.y, prefer_dir)
     radial = dirs[0]
     first_why = ""
     for d in dirs:
@@ -197,11 +209,11 @@ def bag_release(spot, item, bm=None):
         if ok:
             pose = level_pose([spot.x, spot.y, want], d)
             top = floor + config.CONTAINER_MAX                                  # 봉투 안 물건이 최대 이 높이까지
-            above = max(want + config.BASKET_APPROACH, top + item.height / 2 + config.RIM_MARGIN,
+            above = max(want + config.BASKET_APPROACH, top + h + config.RIM_MARGIN,
                         top + config.GRIPPER_BELOW + config.RIM_MARGIN)
             return Release(pose, above, True, 0.0)
         first_why = first_why or why
     z = max(want, rim + config.GRIPPER_BELOW + config.RIM_MARGIN)                   # 그리퍼 바닥이 입구 테두리 위
     pose = level_pose([spot.x, spot.y, z], radial)
-    above = max(z + 50.0, floor + config.CONTAINER_MAX + item.height / 2 + config.RIM_MARGIN)
+    above = max(z + 50.0, floor + config.CONTAINER_MAX + h + config.RIM_MARGIN)
     return Release(pose, above, False, z - want, first_why)

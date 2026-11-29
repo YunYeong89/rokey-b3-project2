@@ -106,11 +106,14 @@ class VirtualShelf:
     def grasp(self, slot, fragile=False):
         """슬롯 상품을 집는 pick 인자 — 캔 · 컵라면은 정면에서 수평, 나머지는 위에서"""
         if front_grasp.is_front(slot["pid"]):
-            xyz = [slot["x"], slot["y"], slot["z"] + slot["height"] / 2]
-            return {"pose": front_grasp.level_pose(xyz, (1.0, 0.0, 0.0)), "approach_dir": (1.0, 0.0, 0.0),
+            gh = slot.get("grasp_h")                                  # 고정 매대 grasp_z: 쥐는 높이 (상품 바닥에서)
+            xyz = [slot["x"], slot["y"], slot["z"] + (slot["height"] / 2 if gh is None else gh)]
+            a = slot.get("approach") or (1.0, 0.0, 0.0)              # 고정 매대는 상품마다 다가가는 방향을 줄 수 있음
+            return {"pose": front_grasp.level_pose(xyz, a), "approach_dir": a,
                     "approach_dist": config.SHELF_CLEARANCE + slot["length"] / 2, "lift": config.PICK_LIFT,
-                    "open_width": min(slot["width"] + 2 * config.TARGET_OPEN_MARGIN, config.GRIPPER_OPEN),
-                    "front": True, "grip_width": slot["width"]}
+                    "open_width": slot.get("open_width") or min(slot["width"] + 2 * config.TARGET_OPEN_MARGIN,
+                                                                config.GRIPPER_OPEN),
+                    "front": True, "grip_width": slot["width"], "grasp_h": gh}
         top = slot["z"] + slot["height"]
         z = max(top - config.PICK_DEPTH, slot["z"] + config.MIN_PICK_Z)
         return {"pose": [slot["x"], slot["y"], z, 0.0, 180.0, 0.0], "approach_dir": (0.0, 0.0, -1.0),

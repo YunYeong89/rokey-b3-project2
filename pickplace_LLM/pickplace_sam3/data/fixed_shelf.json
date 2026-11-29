@@ -1,16 +1,21 @@
 {
-  "_설명": "예시값 = 가상 매대(sim_world.py)의 가정 위치. 실제 매대에 상품을 놓고 티칭 펜던트로 잰 상품 가운데 (x, y) · 칸 높이 z(mm, base 기준)로 바꾸기. 형식: logic/fixed_shelf.py",
+  "_설명": "직접 잰 매대 좌표 (로봇 base 기준 mm). 형식: logic/fixed_shelf.py. 파인애플: 펜던트로 잡아 본 점 [97.35, -800, 273.89] (자세 [90, -90, -90]), 다가가는 방향 -y, 선반 면 z ≈ 228 (대충 잼, 살짝 더 높음) → 바닥에서 약 46mm 를 쥠",
   "products": {
-    "cup_ramen": {"shelf": "upper", "z": 200.0, "slots": [[629, -303], [742, -303]]},
-    "tuna_can": {"shelf": "lower", "z": 0.0, "slots": [[242, -140], [342, -140]]},
-    "spam_can": {"shelf": "lower", "z": 0.0, "slots": [[250, -48]]},
-    "milk_pack": {"shelf": "lower", "z": 0.0, "slots": [[228, 30], [298, 30], [368, 30]]},
-    "soap_box": {"shelf": "lower", "z": 0.0, "slots": [[245, 108], [350, 108]]},
-    "choco_box": {"shelf": "upper", "z": 200.0, "slots": [[510, -196]]},
-    "snack_bag": {"shelf": "upper", "z": 200.0, "slots": [[530, -74]]},
-    "mini_tissue": {"shelf": "upper", "z": 200.0, "slots": [[495, 38]]},
-    "pepero": {"shelf": "lower", "z": 0.0, "slots": [[238, 170], [328, 170]]},
-    "cola": {"shelf": "upper", "z": 200.0, "slots": [[613, 239], [694, 239]]},
-    "cider": {"shelf": "upper", "z": 200.0, "slots": [[610, 322], [685, 322], [760, 322]]}
+    "pineapple": {
+      "shelf": "upper",
+      "z": 228.0,
+      "grasp_z": 273.89,
+      "approach": [
+        0,
+        -1
+      ],
+      "open_width": 110,
+      "slots": [
+        [
+          97.35,
+          -800.0
+        ]
+      ]
+    }
   }
 }

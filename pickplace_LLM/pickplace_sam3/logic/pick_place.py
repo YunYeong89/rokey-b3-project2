@@ -194,6 +194,8 @@ class PickPlace:
         self.held_height = None         # 매대에서 잰 상품 높이 (mm) — 놓는 높이 계산에 사용
         self.held_oriented = False      # 손가락이 상품 짧은 변을 잡았는지 (봉투에서 방향을 맞출 수 있는지)
         self.held_front = False         # 정면(수평)으로 쥐고 있는지 → 봉투에도 수평 그대로 놓음
+        self.held_grasp_h = None        # 정면으로 쥔 높이 (상품 바닥에서 mm, 고정 매대 grasp_z) — None 이면 높이 절반
+        self.held_dir = None            # 정면으로 쥘 때 다가간 수평 방향 (고정 매대 approach) — 놓을 때도 이 방향을 먼저
         self.basket_map = None          # prepare_basket 때 찍은 봉투 지도 (수평 그리퍼가 봉투 안 물건에 닿는지 검사)
         self.reserved_mode = "top"      # 찾아 둔 자리에 놓는 방법: top(위에서) / upright(수평, 세워서) / lying(눕혀서) / drop(입구 위에서)
         self.skipped = []               # 마지막 주문에서 못 넣은 상품 [(pid, 이유)]
@@ -550,7 +552,7 @@ class PickPlace:
             self.placed.append(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + lying.height,
                                       item.weight, item.fragile, stackable=False))
             return
-        rel = front_grasp.bag_release(spot, item, self.basket_map)
+        rel = front_grasp.bag_release(spot, item, self.basket_map, grasp_h=self.held_grasp_h, prefer_dir=self.held_dir)
         if rel.inside:
             print(f"    [basket] {name} 을(를) 수평 그대로 받침면 위 {config.FRONT_RELEASE_CLEARANCE:.0f}mm 에 놓습니다 "
                   f"({spot.x:.0f}, {spot.y:.0f})")
@@ -561,6 +563,8 @@ class PickPlace:
         self.arm.place(rel.pose, slow=item.fragile, above_z=rel.above_z, joint_approach=True,
                        via_z=self._via_z(item.height / 2))
         self.held_front = False
+        self.held_grasp_h = None
+        self.held_dir = None
         self.placed.append(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + item.height,
                                   item.weight, item.fragile))
 

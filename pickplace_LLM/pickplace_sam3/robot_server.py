@@ -159,6 +159,8 @@ class SimBackend:
                 self.arm.home()
                 continue
             self.pp.held_front = g["front"]
+            self.pp.held_grasp_h = g.get("grasp_h")
+            self.pp.held_dir = slot.get("approach")                # 고정 매대에 방향을 적은 상품만 (나머지는 예전 그대로)
             self.pp.held_height = None if g["front"] else slot["height"]
             self.pp.held_oriented = not g["front"]
             try:
@@ -421,8 +423,13 @@ class RobotServer:
                     skipped=[list(s) for s in skipped], plan=state["plan"], in_bag=bag_counts(self.backend.pp), message=msg)
 
     def spin(self):
+        # 서버 노드(토픽)는 자기 executor 로 돌린다. 전역 executor 는 작업 스레드의 DSR_ROBOT2 · 그리퍼 호출
+        # (rclpy.spin_until_future_complete) 이 쓰므로, 여기서 rclpy.spin() 을 쓰면 "Executor is already spinning"
+        from rclpy.executors import SingleThreadedExecutor
+        executor = SingleThreadedExecutor()
+        executor.add_node(self.node)
         try:
-            self.rclpy.spin(self.node)
+            executor.spin()
         except KeyboardInterrupt:
             pass
         finally:
