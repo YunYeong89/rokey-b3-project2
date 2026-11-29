@@ -295,6 +295,20 @@ class AnalyticsTest(unittest.TestCase):
         self.assertIsNotNone(r["place_note"])
         self.assertEqual(r["error_types"][0]["type"], "move_fail")
 
+    def test_demo_seed(self):
+        """--demo 더미 데이터: 별도 폴더에 만들고, 두 번째는 그대로 둠"""
+        from pickup.analytics.demo import seed_if_empty
+        from pickup.analytics.db import AnalyticsDB
+        demo = Path(tempfile.mkdtemp(prefix="pickup_demo_test_"))   # setUp 이 지우는 TMP 와 따로
+        self.addCleanup(shutil.rmtree, demo, True)
+        self.assertTrue(seed_if_empty(demo))
+        self.assertFalse(seed_if_empty(demo))
+        db = AnalyticsDB(demo / "customer_history.db")
+        self.assertGreater(db.query("SELECT COUNT(*) AS n FROM orders")[0]["n"], 300)
+        self.assertGreater(db.query("SELECT COUNT(*) AS n FROM rec_events WHERE event='purchase'")[0]["n"], 0)
+        self.assertEqual({r["source"] for r in db.query("SELECT DISTINCT source FROM orders")}, {"mock"})
+        db.db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
