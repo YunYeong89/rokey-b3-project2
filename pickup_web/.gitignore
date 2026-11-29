@@ -7,3 +7,6 @@ inventory.json
 data/orders.json
 data/orders.tmp
 data/customer_history.db*
+# --https 인증서 (mkcert, PC 마다 따로 만듦 — 개인 키라 올리지 않음)
+cert.pem
+key.pem

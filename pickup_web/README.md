@@ -210,12 +210,49 @@ verify / manual 실패는 **400** `{"ok": false, "reason": ..., "message": ...}`
 [web] 직원 화면     http://192.168.0.12:8000/#staff    (관리자 로그인)
 ```
 
-**태블릿 등 다른 기기에서 열 때**
-- 브라우저는 **https 또는 localhost** 에서만 카메라를 열어 줍니다. `http://<PC IP>:8000/kiosk` 로 열면 카메라가 막혀
-  "카메라를 열 수 없어요" 안내가 나옵니다.
-- 카메라를 쓰려면 서버를 https 로 열어야 합니다 (예: `mkcert` 로 PC IP 용 인증서를 만들고 uvicorn 을 `ssl_certfile` / `ssl_keyfile` 로 실행.
-  지금 `web_server.py` 에는 https 옵션이 없음). 시험용으로는 Android Chrome 의 `chrome://flags/#unsafely-treat-insecure-origin-as-secure` 에
-  `http://<PC IP>:8000` 을 넣는 방법도 있음 (iPad Safari 는 안 됨)
+**태블릿 등 다른 기기에서 열 때 (`--https`)**
+
+브라우저는 **https 또는 localhost** 에서만 카메라를 열어 줍니다. `http://<PC IP>:8000/kiosk` 로 열면 카메라가 막혀
+"카메라를 열 수 없어요" 안내가 나옵니다. 태블릿에서 카메라를 쓰려면 아래 둘 중 하나:
+
+① 서버를 https 로 열기 (권장 — 안드로이드 · 아이패드 모두)
+```bash
+# 처음 한 번: 서버 PC 에서 이 PC IP 용 인증서 만들기 (pickup_web 폴더에 cert.pem · key.pem)
+sudo apt install mkcert libnss3-tools     # Ubuntu (맥: brew install mkcert)
+mkcert -install                           # 이 PC 에 로컬 인증 기관(CA) 설치 — 이 PC 브라우저는 바로 믿음
+cd pickup_web
+mkcert -cert-file cert.pem -key-file key.pem <PC IP> localhost 127.0.0.1     # PC IP: hostname -I (맥: ipconfig getifaddr en0)
+
+python3 web_server.py --https             # 다른 경로면 --cert 경로/cert.pem --key 경로/key.pem
+```
+```
+[web] 손님 화면     https://192.168.0.12:8000/          (같은 와이파이의 휴대폰에서)
+[web] 픽업 키오스크 https://192.168.0.12:8000/kiosk (태블릿에서 열기)
+[web] 직원 화면     https://192.168.0.12:8000/#staff    (관리자 로그인)
+```
+- 파일이 없으면 서버가 위 mkcert 명령(지금 PC IP 를 넣어서)을 출력하고 종료합니다
+- 인증서는 만든 때의 **PC IP 에만** 맞습니다. 와이파이가 바뀌어 IP 가 달라지면 mkcert 명령을 다시 실행
+- `cert.pem` · `key.pem` 은 `.gitignore` 에 있음 (PC 마다 따로 만들고, 개인 키라 올리지 않음)
+- 태블릿이 이 인증서를 믿게 하려면 mkcert 의 **루트 인증서**를 태블릿에 설치합니다.
+  파일 위치: 서버 PC 에서 `mkcert -CAROOT` 가 알려 주는 폴더의 `rootCA.pem` (**`rootCA-key.pem` 은 절대 옮기지 않기**)
+  - **아이패드 (Safari)**
+    1. `rootCA.pem` 을 아이패드로 보냄 (AirDrop · 메일 등). 확장자를 `rootCA.crt` 로 바꿔 보내면 잘 열림
+    2. 설정 → **프로파일이 다운로드됨** → 설치 (암호 입력)
+    3. 설정 → 일반 → 정보 → **인증서 신뢰 설정** → mkcert 항목을 **켬** (이걸 안 하면 계속 "안전하지 않음")
+    4. Safari 로 `https://<PC IP>:8000/kiosk` → 카메라 허용
+  - **안드로이드 (Chrome)**
+    1. `rootCA.pem` 을 `rootCA.crt` 로 이름을 바꿔 태블릿으로 복사
+    2. 설정 → 보안 → 암호화 및 사용자 인증 정보 → **인증서 설치 → CA 인증서** → 파일 선택 (기기마다 메뉴 이름이 조금 다름)
+    3. Chrome 으로 `https://<PC IP>:8000/kiosk` → 카메라 허용
+  - 루트 인증서를 설치하지 않으면 "연결이 비공개로 설정되어 있지 않습니다" 경고가 뜸 → 고급 → 계속 진행으로 시험은 가능
+    (브라우저 · 기기에 따라 카메라가 막힐 수 있음)
+
+② 안드로이드 Chrome flag (https 없이 시험용, **아이패드 Safari 는 안 됨**)
+1. 태블릿 Chrome 주소창에 `chrome://flags/#unsafely-treat-insecure-origin-as-secure`
+2. **Insecure origins treated as secure** 칸에 `http://<PC IP>:8000` 입력 → **Enabled** → 아래 **Relaunch**
+3. `http://<PC IP>:8000/kiosk` 를 열고 카메라 허용 (서버는 `--https` 없이 그대로)
+- PC IP 가 바뀌면 flag 의 주소도 바꿔야 함
+
 - **카메라 없이도 수령 가능**: 키오스크 오른쪽에 손님 화면의 **픽업 번호(A-017) + 확인번호 4자리** 입력 → 확인
 
 **화면 동작**
