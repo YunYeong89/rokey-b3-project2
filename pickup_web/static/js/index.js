@@ -323,7 +323,6 @@ function renderCats(){
   $("#cats").innerHTML=CATS.map(c=>`<button class="cat ${c===cat?"on":""}" data-cat="${c}">${c}</button>`).join("");
 }
 $("#cats").addEventListener("click",e=>{const b=e.target.closest("[data-cat]");if(!b)return;cat=b.dataset.cat;renderGrid()});
-const prodTags=p=>(p.robot===false?`<span class="tag staff">직원 준비</span>`:"")+(p.fragile?`<span class="tag fragile">깨짐주의</span>`:"");
 
 function renderGrid(){
   renderCats();
@@ -332,7 +331,6 @@ function renderGrid(){
     return `<div class="card ${q?"sel":""} ${s===0?"out":""}">
       <div class="emoji">${p.emoji}</div>
       <div class="pname">${p.name}</div>
-      ${prodTags(p)?`<div class="ptags">${prodTags(p)}</div>`:""}
       <div class="meta"><span>${won(p.price)}</span><span class="stock ${cls}">${s===0?"품절":"남은 "+s+"개"}</span></div>
       <div class="qty"><button data-a="-" data-id="${p.id}" ${q?"":"disabled"} aria-label="빼기">−</button>
         <span>${q}</span><button data-a="+" data-id="${p.id}" ${q>=s?"disabled":""} aria-label="더하기">+</button></div>
@@ -373,7 +371,7 @@ function renderCartSheet(){
   $("#cartSheet").innerHTML=`<div class="sheet-h"><div class="st-title">🧺 장바구니 (${n}개)</div><button class="x" data-cart="close" aria-label="닫기">✕</button></div>
     ${ids.length?`<ul class="clist">${ids.map(k=>{const p=m[k],q=cart[k];return `<li>
       <span class="ce">${p.emoji}</span>
-      <div class="cn"><b>${p.name}</b><small>${won(p.price)} × ${q} = ${won(p.price*q)}${p.robot===false?" · 직원 준비":""}</small></div>
+      <div class="cn"><b>${p.name}</b><small>${won(p.price)} × ${q} = ${won(p.price*q)}</small></div>
       <div class="qty"><button data-cart="-" data-id="${k}" aria-label="빼기">−</button><span>${q}</span>
         <button data-cart="+" data-id="${k}" ${q>=p.stock?"disabled":""} aria-label="더하기">+</button></div>
       <button class="del" data-cart="del" data-id="${k}">삭제</button></li>`}).join("")}</ul>
@@ -543,7 +541,7 @@ $("#sheet").addEventListener("click",async e=>{
 /* ---------------- 직원 화면 */
 let staffTimer=null;
 const STATE_TXT={ok:"정상",low:"보충 필요",order:"발주 필요",mismatch:"불일치"};
-const attrTags=r=>(r.fragile?`<span class="tag attr fragile">깨짐주의</span>`:"")+(r.deformable?`<span class="tag attr soft">말랑</span>`:"")
+const attrTags=r=>(r.deformable?`<span class="tag attr soft">말랑</span>`:"")
   +(r.registered===false?`<span class="tag attr unreg">미등록</span>`:"");
 const ROBOT_TXT={idle:"대기",checking:"재고 확인",picking:"담는 중",need_choice:"손님 선택 대기",done:"대기",cancelled:"대기",error:"오류"};
 async function loadPickups(){
