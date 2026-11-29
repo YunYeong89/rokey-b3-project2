@@ -204,15 +204,19 @@ python3 web_server.py
 |---|---|
 | `ros2: error: unrecognized arguments: --fixed-shelf` | robot_server 옵션을 `ros2 launch` 에 붙임 → 옵션 없이 bringup, `--fixed-shelf` 는 터미널 2 에 |
 | `order 처리 중 오류: RuntimeError: Executor is already spinning` | (수정됨 `aa1cd7b`) 서버 노드의 `rclpy.spin()` 과 DSR_ROBOT2 의 `spin_until_future_complete` 가 같은 전역 executor 를 씀 → 서버 노드는 자체 executor 로 |
-| 집은 뒤 선반 앞에서 놓아 버림, 팔이 봉투 쪽으로 안 감 / `놓기 동작 실패 — ... 도달하지 못함 (movejx, ... 오차 609.9mm)` | (수정됨) 봉투 위에서 그리퍼를 바깥쪽으로 향하게 하는 해가 J3 139~142° 라 컨트롤러가 움직이지 않음 → `approach` 를 준 상품은 집은 방향으로 놓음 (J3 57~60°). ⚠️ 놓기에 실패하면 지금은 **그 자리에서 그리퍼를 엶** |
+| 집은 뒤 선반 앞에서 놓아 버림, 팔이 봉투 쪽으로 안 감 / `놓기 동작 실패 — ... 도달하지 못함 (movejx, ... 오차 609.9mm)` | (수정됨) 봉투 위에서 그리퍼를 바깥쪽으로 향하게 하는 해가 J3 139~142° 라 컨트롤러가 움직이지 않음 → `approach` 를 준 상품은 집은 방향으로 놓음 (J3 57~60°) |
+| 웹: `놓기 실패 — 로봇이 {상품}을(를) 쥐고 대기 자세에 있어요. 직원이 받아 주세요` | 봉투에 놓는 동작이 실패함 → 그리퍼는 **열지 않고** 위로 안전 높이까지 올린 뒤 대기 자세(JREADY)에서 쥔 채 멈춤. 그 상품은 봉투 기록에 안 들어가고 남은 상품은 담지 않음. ① 직원이 상품을 손으로 받친 채 그리퍼 열기 (아래 명령) ② robot_server 재시작 (Ctrl+C → 다시 실행 — 재시작 전까지 주문 · 봉투 명령을 거절함) |
+| 웹: `... 쥐고 멈춰 있어요 (위로 올리지 못함)` | 놓기 실패 뒤 위로 올리기도 실패 → 그 자리에서 쥔 채 멈춤 (대기 자세로 안 감). 펜던트로 팔 상태 확인 · 복구 → 상품 받고 그리퍼 열기 → robot_server 재시작 |
+| 웹: `로봇이 아직 {상품}을(를) 쥐고 있어요 — ...` | 위의 놓기 실패 뒤 robot_server 를 재시작하지 않음 → 그리퍼 연 뒤 재시작 |
 | `아직 티칭하지 않은 위치: 봉투 바닥 중심, 내려놓는 곳` | `positions.json` 이 없거나 빠짐 → 2-1, 또는 `--yes` |
 | 속도 · 대기 자세를 바꿨는데 그대로 | robot_server 재시작 |
 | `/onrobot/sendCommand 서비스가 없습니다` | bringup 이 안 떠 있음 (터미널 1) |
 | 웹에서 '로봇이 다른 주문을 처리 중' | 이전 주문 상태가 남음 → robot_server · 웹 재시작 |
 | 가상 시험 중 실제 팔이 움직일 위험 | 웹 · 가상 서버가 도메인 77 이면 실제 robot_server 도 주문을 받음 → 실제 robot_server 를 끄거나 `ROS_DOMAIN_ID` 를 바꿈 |
 
-그리퍼만 따로 열기 (bringup 이 떠 있을 때):
+그리퍼만 따로 열기 (bringup 이 떠 있을 때) — 놓기 실패로 쥐고 있을 때는 **직원이 상품을 손으로 받친 뒤** 실행 (열면 바로 떨어짐):
 ```bash
+source ~/cobot2_ws/install/setup.bash
 ros2 service call /onrobot/sendCommand onrobot_rg_msgs/srv/SetCommand "{command: 'o'}"      # 다 열기 ('1100' = 110mm)
 ```
 
@@ -222,6 +226,5 @@ ros2 service call /onrobot/sendCommand onrobot_rg_msgs/srv/SetCommand "{command:
 - **위에서 집는 상품의 손가락 방향**: `GRIPPER_CLOSE_AXIS="x"` 인데 위에서 집는 자세가 `[x, y, z, 0, 180, 0]` 고정이라
   손가락이 앞뒤(x)로 닫힘 → 긴 변을 x 로 놓은 상품의 **긴 변**을 쥠 (초콜릿 140mm 는 못 집음, 봉투 안 방향도 틀어짐).
   위에서 집는 상품을 실제 팔로 돌리기 전에 수정 필요 (닫는 축에 맞춰 마지막 각도 90°).
-- 놓기 동작이 실패하면 그 자리에서 그리퍼를 엶 (물건을 떨어뜨림).
 - `--sim --fixed-shelf` 의 RViz 마커에서 `'FixedShelf' object has no attribute 'cols'` 경고 (가상 표시만, 실제 팔과 무관).
 - 장부 불일치 알림은 `--fixed-shelf` 에서 나오지 않음 (카메라가 없으니).

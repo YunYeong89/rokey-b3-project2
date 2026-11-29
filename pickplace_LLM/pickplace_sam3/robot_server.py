@@ -125,7 +125,7 @@ class SimBackend:
         return PP.order_sequence(items, self.info), None
 
     def pack(self, items, progress):
-        from robot.robot_arm import MotionError
+        from robot.robot_arm import MotionError, PlaceFailed
         seq, plan = self.sequence(items)
         self.pp.last_plan = plan
         done, skipped = {}, []
@@ -165,12 +165,9 @@ class SimBackend:
             self.pp.held_oriented = not g["front"]
             try:
                 self.pp.place_in_basket(pid)                         # 실제 코드: 놓기 (세워서 · 눕혀서 · 위에서)
-            except MotionError as e:
-                print(f"  🛑 {name}: 놓기 동작 실패 — {e}")
-                self.arm.gripper.release()
-                skipped.append((pid, "놓기 동작 실패"))
-                self.arm.home()
-                continue
+            except PlaceFailed:                                      # 쥔 채 대기 자세 (또는 그 자리) — 남은 상품은 담지 않음
+                self.text = f"놓기 실패: {name} 쥐고 있음"
+                raise
             if mode == "lying":
                 self.lying.add(id(self.pp.placed[-1]))
             done[pid] = done.get(pid, 0) + 1
@@ -283,6 +280,7 @@ class RobotServer:
         n.create_subscription(String, "/pickup", lambda m: n.get_logger().info(f"픽업 완료: {m.data}"), 10)
         n.create_subscription(String, "/bag_command", lambda m: self.jobs.put(("bag", json.loads(m.data))), 10)
         self.jobs = queue.Queue()
+        self.holding = None          # 놓기 실패로 상품을 쥐고 있음 (PlaceFailed) — 직원이 받고 서버를 다시 켤 때까지 일을 받지 않음
         self.choice_evt, self.choice = threading.Event(), None
         self.frame = args.frame
         if args.sim:
@@ -343,9 +341,35 @@ class RobotServer:
         self.choice = json.loads(msg.data)
         self.choice_evt.set()
 
+    def refuse_while_holding(self, kind, data):
+        """놓기 실패 뒤 상품을 쥐고 있는 동안은 팔을 움직이는 일을 하지 않음 (집기 · 대기 자세가 그리퍼를 열어 떨어뜨림)"""
+        e = self.holding
+        msg = (f"로봇이 아직 {e.name}을(를) 쥐고 있어요 — 직원이 받아서 그리퍼를 연 뒤 robot_server 를 다시 켜 주세요"
+               " (README_web_robot.md 문제 해결)")
+        self.node.get_logger().error(f"{kind} 거절: {msg}")
+        if kind == "order":
+            self.status(order_id=data.get("order_id"), state="error", message=msg)
+        elif kind == "bag":
+            self.send(self.pub_bag, {"req_id": data.get("req_id"), "ok": False, "cmd": data.get("cmd"), "error": msg})
+
+    def place_failed(self, oid, e):
+        """놓기 실패: 남은 상품은 담지 않고 주문을 멈춤. 그리퍼는 열지 않고 대기 자세(또는 멈춘 자리)에서 쥔 채로 둔다"""
+        self.holding = e
+        if e.at_ready:
+            msg = f"놓기 실패 — 로봇이 {e.name}을(를) 쥐고 대기 자세에 있어요. 직원이 받아 주세요"
+        else:
+            msg = f"놓기 실패 — 로봇이 {e.name}을(를) 쥐고 멈춰 있어요 (위로 올리지 못함). 직원이 받아 주세요"
+        self.node.get_logger().error(f"{msg} | {e}")
+        self.status(order_id=oid, state="error", message=msg, failed=e.pid, at_ready=e.at_ready,
+                    in_bag=bag_counts(self.backend.pp))
+
     def worker(self):
+        from robot.robot_arm import PlaceFailed
         while True:
             kind, data = self.jobs.get()
+            if self.holding is not None:
+                self.refuse_while_holding(kind, data)
+                continue
             try:
                 if kind == "order":
                     if data.get("source", "web") != "voice":      # 웹 주문은 손님마다 봉투가 따로
@@ -359,6 +383,8 @@ class RobotServer:
                     self.send(self.pub_vision, self.backend.counts(sorted(self.robot_ids)))
                 elif kind == "bag":
                     self.run_bag(data)
+            except PlaceFailed as e:                          # home() 을 부르지 않음 (그리퍼가 열림)
+                self.place_failed(data.get("order_id"), e)
             except Exception as e:
                 self.node.get_logger().error(f"{kind} 처리 중 오류: {type(e).__name__}: {e}")
                 if kind == "order":

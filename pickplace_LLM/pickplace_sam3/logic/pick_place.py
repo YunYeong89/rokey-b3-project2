@@ -500,7 +500,28 @@ class PickPlace:
 
     def place_in_basket(self, pid=None):
         """찾아 둔 자리(바닥 또는 다른 물건 위)에 넣는다.
-        (prepare_basket 없이 부르면 바로 찾고, 없으면 오류 — 물건을 든 채로는 정리 불가)"""
+        (prepare_basket 없이 부르면 바로 찾고, 없으면 오류 — 물건을 든 채로는 정리 불가)
+        놓는 동작이 실패하면(MotionError) 그리퍼는 열지 않고: 위로 안전 높이까지 올린 뒤 대기 자세 → PlaceFailed.
+        그 상품은 봉투 기록(placed)에 넣지 않는다. 올리기도 실패하면 그 자리에 멈춘 채 PlaceFailed(at_ready=False)."""
+        from robot.robot_arm import MotionError, PlaceFailed
+        try:
+            self._place_in_basket(pid)
+        except MotionError as e:
+            item = self.item(pid) if pid else item_spec("?")
+            name = self.info.get(pid, {}).get("name", pid)
+            # 봉투 입구 · 안 물건 위로, 쥔 물건이 통째로 그리퍼 아래에 매달려 있다고 보고 (_via_z 와 같은 높이)
+            safe_z = self._via_z(item.height)
+            self.reserved_spot, self.reserved_mode = None, "top"
+            self.held_front, self.held_grasp_h, self.held_dir, self.held_height = False, None, None, None
+            print(f"  🛑 {name}: 놓기 동작 실패 — {e}\n     → 그리퍼는 열지 않고 위로 z {safe_z:.0f} 까지 올린 뒤 대기 자세로")
+            try:
+                self.arm.retreat_holding(safe_z, slow=item.fragile)
+            except MotionError as stop:
+                print(f"  🛑 {name}: 물러나기도 실패 — {stop}\n     → 그 자리에 멈춥니다 (그리퍼는 쥔 채)")
+                raise PlaceFailed(pid, name, e, at_ready=False, stop_error=stop) from e
+            raise PlaceFailed(pid, name, e, at_ready=True) from e
+
+    def _place_in_basket(self, pid=None):
         item = self.item(pid) if pid else item_spec("?")
         spot = self.reserved_spot
         if spot is None:

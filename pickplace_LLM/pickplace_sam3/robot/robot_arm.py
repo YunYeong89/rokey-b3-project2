@@ -19,6 +19,17 @@ class MotionError(RuntimeError):
     """로봇이 목표 위치로 이동하지 못함"""
 
 
+class PlaceFailed(MotionError):
+    """봉투에 놓지 못함 — 그리퍼는 열지 않고 상품을 쥔 채로 있음 (PickPlace.place_in_basket 이 물러난 뒤 올림)
+    at_ready: 대기 자세(JREADY)까지 물러났는지 (False = 위로 올리기 · 대기 자세 이동도 실패해서 그 자리에 멈춤)"""
+
+    def __init__(self, pid, name, cause, at_ready, stop_error=None):
+        where = "대기 자세에서 쥔 채" if at_ready else f"쥔 채 그 자리에 멈춤 ({stop_error})"
+        super().__init__(f"{name} 놓기 실패 — {cause} → {where}")
+        self.pid, self.name, self.cause = pid, name, cause
+        self.at_ready, self.stop_error = at_ready, stop_error
+
+
 def _fmt(pose):
     return "[" + ", ".join(f"{v:.1f}" for v in pose) + "]"
 
@@ -272,6 +283,17 @@ class DoosanArm:
         self.movel(pose, slow=slow)
         self.gripper.release()
         self.movel(above)
+
+    def retreat_holding(self, safe_z, slow=False):
+        """놓기에 실패했을 때: 그리퍼는 열지 않고, 지금 자리에서 safe_z 까지 수직 직선으로 올린 뒤 대기 자세(JREADY).
+        (home() 은 그리퍼를 열므로 쓰지 않음) 올리기가 실패하면 MotionError 그대로 — 거기서 멈춤 (대기 자세로 가지 않음)"""
+        now = self.current_posx()
+        if now[2] < safe_z:
+            up = now[:2] + [float(safe_z)] + now[3:]
+            print(f"    [arm] 쥔 채 위로 올림 {_fmt(now)} → z {safe_z:.0f}")
+            self.movel(up, slow=slow)
+        print(f"    [arm] 쥔 채 movej 대기 자세 {config.JREADY} (그리퍼는 열지 않음)")
+        self.movej(config.JREADY, slow=slow)
 
     def shutdown(self):
         self.gripper.close()
