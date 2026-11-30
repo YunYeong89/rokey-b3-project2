@@ -22,6 +22,7 @@ REC_LGBM_EMPTY_BASKET = os.environ.get("PICKUP_REC_LGBM_EMPTY_BASKET", "zero")
 # 장바구니 추천 3칸 (비교 실험용, 기본 "A"):
 #   A 지금 (방금 담은 상품 S→C 2 + 장바구니 전체 1)   B 예전에 산 상품(R 순) 먼저, 남는 칸은 A
 #   C 1칸 최근에 산 상품 + 1칸 S→C + 1칸 안 사 본 인기 상품   D C 와 같은데 1칸을 LGBM 상위 예전 구매로
+#   R+sc_new / R+newpop / R+lgbm  R 1칸 (산 상품 R 1위) + 새 상품 후보 2칸 (S→C / item_new_pop / model_newitem)
 REC_CART_MODE = os.environ.get("PICKUP_REC_CART_MODE", "A")
 # 장바구니 칸3 '새 상품 칸' (REC_CART_MODE="A" 일 때, pickup/rec_newitem.py). 칸1 · 칸2 는 그대로
 #   "sc" 장바구니 전체 S→C (지금 그대로, 기본) / "sc_new" 새 상품 후보 중 S→C / "newpop" 새 상품 인기 / "lgbm" model_newitem

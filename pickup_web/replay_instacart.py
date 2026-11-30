@@ -54,8 +54,9 @@ def main():
     ap.add_argument("--keep-gaps", action="store_true", help="과거 주문 시각을 Instacart 간격(일) 그대로")
     ap.add_argument("--home-model", choices=("r", "lgbm"), help="첫 화면 단골 추천 (기본: config.REC_HOME_MODEL)")
     ap.add_argument("--empty-basket", choices=("zero", "fill"), help="LGBM 빈 장바구니 (기본: config.REC_LGBM_EMPTY_BASKET)")
-    ap.add_argument("--cart-mode", choices=("A", "B", "C", "D"), help="장바구니 추천 방식 (기본: config.REC_CART_MODE)")
+    ap.add_argument("--cart-mode", choices=("A", "B", "C", "D", "R+sc_new", "R+newpop", "R+lgbm"), help="장바구니 추천 방식 (기본: config.REC_CART_MODE)")
     ap.add_argument("--newitem-mode", choices=("sc", "sc_new", "newpop", "lgbm"), help="장바구니 칸3 새 상품 칸 (기본: config.NEWITEM_MODE)")
+    ap.add_argument("--basket-log", help="장바구니 추천마다 장바구니 상태를 JSON 줄로 (비교 확인용)")
     ap.add_argument("--customers-cache", help="고른 손님 JSON (있으면 읽고, 없으면 만들어 저장)")
     args = ap.parse_args()
     if not args.instacart and not (args.customers_cache and os.path.exists(args.customers_cache)):
@@ -94,7 +95,7 @@ def main():
             with open(cache, "w", encoding="utf-8") as f:
                 json.dump(customers, f)
     svc = PickupService()
-    st = replay(svc, customers, days=args.days, seed=args.seed, keep_gaps=args.keep_gaps)
+    st = replay(svc, customers, days=args.days, seed=args.seed, keep_gaps=args.keep_gaps, basket_log=args.basket_log)
     print(f"[replay] 끝 ({time.time() - t0:.0f}초): 재생 주문 {st.get('replayed_orders', 0)}건, "
           f"과거 주문 {st.get('history_orders', 0)}건, 추천 클릭 {st.get('clicks', 0)}건 -> {out}")
     print("\n추천 유형  노출  클릭  구매   CTR    전환율")

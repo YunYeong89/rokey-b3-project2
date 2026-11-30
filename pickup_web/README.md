@@ -468,7 +468,19 @@ PICKUP_NEWITEM_MODE=lgbm python3 web_server.py --mock    # 로그: "[recommender
 | `C` | 1칸 가장 최근에 산 상품 + 1칸 S→C + 1칸 안 사 본 인기 상품 |
 | `D` | 1칸 LGBM 상위 예전 구매(실제 장바구니 특징) + 1칸 S→C + 1칸 안 사 본 인기 상품 (lightgbm 없으면 1칸은 C 처럼) |
 
-비회원 · 이력 없는 손님은 모든 방식에서 A. 칸을 못 채우면 A 방식 → 인기 상품으로. 비교: `python3 compare_rec_cart.py --instacart data/instacart --customers 1000 --seeds 1 2 3` (표: `data/rec_compare/compare_cart.md`)
+비회원 · 이력 없는 손님은 모든 방식에서 A. 칸을 못 채우면 A 방식 → 인기 상품으로.
+
+R 1칸 + 새 상품 2칸 (같은 `REC_CART_MODE`):
+| 값 | 3칸 |
+|---|---|
+| `R+sc_new` | R 1칸 + 새 상품 후보 중 S×100 + C + 0.001×인기 2칸 |
+| `R+newpop` | R 1칸 + 새 상품 후보 중 `item_new_pop` 2칸 |
+| `R+lgbm` | R 1칸 + 새 상품 후보 중 `model_newitem` 2칸 (lightgbm 없으면 newpop) |
+
+- R 칸: 장바구니에 없고 재고 있는 산 상품 중 R 1위 (동점 인기 → 재고 → id). 세 모드가 같은 규칙이라 같은 손님 · 같은 장바구니면 같은 상품. 추천 기록 `algo` R
+- 새 상품 2칸: 산 적 없고, 장바구니에 없고, 재고 있고, R 칸 상품이 아닌 것 (`NEWITEM_MODE` 와 같은 후보 · 점수, `algo` N). 코너 1개 제한은 없음
+- R 후보가 없으면(새 손님 · 비회원 등) R 칸도 새 상품으로 (`Recommender.r_fallback`), 새 상품이 모자라면 A 방식으로 채움 (`new_short`)
+- 비교: `python3 compare_rec_newitem_r.py --customers 1000 --seeds 1 2 3` → `data/rec_compare/newitem_r/newitem_r.csv`, `newitem_r.html`, `newitem_r_check.csv` (git 제외) 비교: `python3 compare_rec_cart.py --instacart data/instacart --customers 1000 --seeds 1 2 3` (표: `data/rec_compare/compare_cart.md`)
 
 ## 상품 바꾸기
 `data/products.json` 하나만 고치면 서버·로봇 노드·브라우저 데모에 함께 반영됩니다.

@@ -283,5 +283,79 @@ class FallbackTest(unittest.TestCase):
         self.assertEqual(scores, sorted(scores, reverse=True))
 
 
+class RPlusTest(unittest.TestCase):
+    """장바구니 R+ 방식: R 1칸 (세 모드 같음) + 새 상품 2칸"""
+    MODES = ("R+sc_new", "R+newpop", "R+lgbm")
+    ORDERS = [(T0, {"milk_pack", "cereal", "snack_bag"}), (T0 + 5 * D, {"milk_pack", "juice"}),
+              (T0 + 9 * D, {"cola", "juice", "bread"})]
+    BASKETS = (["water"], ["water", "milk_pack"], ["choco_box", "ice_cream", "cookie"], ["juice", "egg_pack"])
+
+    def recs(self, stock=None, orders=None):
+        stock = stock or {}
+        orders = self.ORDERS if orders is None else orders
+        return {m: Recommender(cart_mode=m, orders_fn=lambda c: orders, stock_fn=lambda p: stock.get(p, 5))
+                for m in self.MODES}
+
+    def test_r_slot_same_in_three_modes(self):
+        recs = self.recs()
+        for basket in self.BASKETS:
+            first = {m: r.for_basket(basket, customer_id="u", now=T0 + 12 * D)[0] for m, r in recs.items()}
+            self.assertEqual({it["algo"] for it in first.values()}, {"R"}, basket)
+            self.assertEqual(len({it["id"] for it in first.values()}), 1, basket)
+        r = recs["R+newpop"].for_basket(["water"], customer_id="u")[0]
+        self.assertEqual(r["id"], "milk_pack")                           # R 2/3 (juice 도 2/3 → 인기도)
+        self.assertEqual(recs["R+newpop"].for_basket(["water", "milk_pack"], customer_id="u")[0]["id"], "juice")
+
+    def test_r_tie_popularity_stock_id(self):
+        orders = [(T0, {"cola", "cider"})]                                # R 같음 (1/1)
+        recs = self.recs(stock={"cola": 2, "cider": 9}, orders=orders)
+        # 인기도: cola 0.085 > cider 0 (자기 인기도) → cola
+        self.assertEqual(recs["R+newpop"].for_basket(["water"], customer_id="u")[0]["id"], "cola")
+
+    def test_new_slots_never_bought_basket_soldout_or_r(self):
+        bought = {p for _, its in self.ORDERS for p in its}
+        stock = {"yogurt": 0, "egg_pack": 0, "tuna_can": 0}
+        for m, rec in self.recs(stock).items():
+            for basket in self.BASKETS:
+                items = rec.for_basket(basket, customer_id="u", now=T0 + 12 * D)
+                self.assertEqual(len(items), 3)
+                self.assertEqual(len({it["id"] for it in items}), 3)
+                for it in items[1:]:
+                    self.assertEqual(it["algo"], "N", (m, basket))
+                    self.assertNotIn(it["id"], bought)
+                    self.assertNotIn(it["id"], basket)
+                    self.assertGreater(stock.get(it["id"], 5), 0)
+                    self.assertNotEqual(it["id"], items[0]["id"])
+
+    def test_no_r_candidate_fills_with_new_and_counts(self):
+        for m, rec in self.recs(orders=[]).items():                       # 새 손님
+            items = rec.for_basket(["water"], customer_id="u")
+            self.assertEqual([it["algo"] for it in items], ["N", "N", "N"], m)
+            self.assertEqual(rec.r_fallback, 1)
+        rec = self.recs(orders=[(T0, {"water"})])["R+newpop"]           # 산 상품이 장바구니에만 있음
+        self.assertEqual([it["algo"] for it in rec.for_basket(["water"], customer_id="u")], ["N", "N", "N"])
+        self.assertEqual(rec.r_fallback, 1)
+
+    def test_new_slots_follow_method(self):
+        recs = self.recs()
+        nr = recs["R+newpop"].newitem
+        basket = ["water"]
+        items = recs["R+newpop"].for_basket(basket, customer_id="u", now=T0 + 12 * D)
+        cands = nr.candidates(self.ORDERS, basket, [items[0]["id"]], lambda p: True)
+        want = [p for p, _, _ in nr.rank("newpop", self.ORDERS, basket, cands, T0 + 12 * D, lambda p: 5)][:2]
+        self.assertEqual([it["id"] for it in items[1:]], want)
+        items = recs["R+sc_new"].for_basket(basket, customer_id="u", now=T0 + 12 * D)
+        want = [p for p, _, _ in nr.rank("sc_new", self.ORDERS, basket, cands, T0 + 12 * D, lambda p: 5)][:2]
+        self.assertEqual([it["id"] for it in items[1:]], want)
+
+    def test_default_a_unchanged(self):
+        rec = Recommender(orders_fn=lambda c: self.ORDERS)
+        self.assertEqual(rec.cart_mode, "A")
+        self.assertIsNone(rec.rplus)
+        self.assertIsNone(rec.newitem)
+        for basket in self.BASKETS:
+            self.assertEqual(rec.for_basket(basket, customer_id="u"), Recommender().for_basket(basket))
+
+
 if __name__ == "__main__":
     unittest.main()

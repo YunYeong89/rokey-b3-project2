@@ -133,15 +133,28 @@ class Recommender:
         self.newitem_mode = newitem_mode or NEWITEM_MODE
         self.newitem = newitem
         self.newitem_fallback = 0                         # 새 상품 후보가 0개라 칸3을 sc 로 채운 횟수
+        # 장바구니 R+ 방식 (REC_CART_MODE = "R+sc_new" / "R+newpop" / "R+lgbm"): R 1칸 + 새 상품 2칸
+        self.rplus = self.cart_mode[2:] if self.cart_mode.startswith("R+") else None
+        self.r_fallback = 0                               # R 후보가 없어 R 칸을 새 상품으로 채운 횟수
+        self.new_short = 0                                # 새 상품 후보가 모자라 A 방식으로 채운 칸 수
+        if self.rplus and self.newitem is None:
+            from .rec_newitem import NewItemRanker
+            self.newitem = NewItemRanker.load(need_model=(self.rplus == "lgbm" or self.newitem_mode == "lgbm"))
+            if self.newitem is None:
+                print(f"[recommender] 새 상품 데이터가 없어 장바구니 {self.cart_mode} 대신 A")
+                self.cart_mode, self.rplus = "A", None
+            else:
+                used = "newpop" if self.rplus == "lgbm" and self.newitem.model is None else self.rplus
+                print(f"[recommender] 장바구니 R+ 새 상품 방법: {used}" + (" (lgbm 대신)" if used != self.rplus else ""))
         if self.newitem_mode != "sc" and self.newitem is None:
             from .rec_newitem import NewItemRanker
             self.newitem = NewItemRanker.load(need_model=(self.newitem_mode == "lgbm"))
             if self.newitem is None:
                 self.newitem_mode = "sc"
-            else:
-                used = "newpop" if self.newitem_mode == "lgbm" and self.newitem.model is None else self.newitem_mode
-                print(f"[recommender] 장바구니 칸3 새 상품 칸: {used}"
-                      + (" (lgbm 대신)" if used != self.newitem_mode else ""))
+        if self.newitem_mode != "sc" and self.newitem is not None:
+            used = "newpop" if self.newitem_mode == "lgbm" and self.newitem.model is None else self.newitem_mode
+            print(f"[recommender] 장바구니 칸3 새 상품 칸: {used}"
+                  + (" (lgbm 대신)" if used != self.newitem_mode else ""))
 
     # ------------------------------------------------------------ 도우미
     def stock(self, pid):
@@ -293,6 +306,10 @@ class Recommender:
         if not basket:
             return []
         ctx = {"basket": basket}
+        if self.rplus and self.newitem is not None and k >= 3:
+            got = self._basket_r_new(basket, k, customer_id, now)
+            if got is not None:
+                return got
         seen, used_aisles, out = set(basket), set(), []
         if self.cart_mode in ("B", "C", "D") and customer_id and self.orders_fn is not None:
             self._basket_history(basket, k, customer_id, now, seen, used_aisles, out, ctx)
@@ -323,6 +340,49 @@ class Recommender:
         if pid in self.newitem.tab.proxy:
             basis["proxy"] = self.newitem.tab.proxy[pid]
         return head + [self._item(pid, "N", NEWITEM_REASON[mode], round(score, 4), basis)] + out[3:]
+
+    def _basket_r_new(self, basket, k, customer_id, now=None):
+        """장바구니 R+ 방식: 칸1 = R 1위 (장바구니에 없고 재고 있는 산 상품, 동점 인기 → 재고 → id),
+        나머지 = 새 상품 후보(산 적 없음 · 장바구니에 없음 · 재고 있음 · R 칸 상품 아님) 중 self.rplus 방법 순.
+        R 후보가 없으면 그 칸도 새 상품으로 (r_fallback), 새 상품이 모자라면 A 방식으로 채움 (new_short). 오류면 None (→ A)"""
+        try:
+            orders = (self.orders_fn(customer_id) or []) if (customer_id and self.orders_fn) else []
+            n, counts = len(orders), {}
+            for _, items in orders:
+                for p in items:
+                    counts[p] = counts.get(p, 0) + 1
+            rc = [p for p in counts if p not in basket and self.sellable(p)]
+            rc.sort(key=lambda p: (-counts[p] / n, -self.popularity(p), -self.stock(p), p))
+            out = []
+            if rc:
+                p = rc[0]
+                out.append(self._item(p, "R", f"주문 {n}번 중 {counts[p]}번 구매", round(counts[p] / n, 4),
+                                      {"orders_with_item": counts[p], "orders": n}))
+            else:
+                self.r_fallback += 1
+            shown = [it["id"] for it in out]
+            cands = self.newitem.candidates(orders, basket, shown, lambda p: self.sellable(p))
+            mode = "newpop" if self.rplus == "lgbm" and self.newitem.model is None else self.rplus
+            for pid, score, f in self.newitem.rank(mode, orders, basket, cands, now or time.time(), self.stock):
+                if len(out) >= k:
+                    break
+                basis = {"newitem_mode": mode, "item_new_pop": round(f["item_new_pop"], 4)}
+                if pid in self.newitem.tab.proxy:
+                    basis["proxy"] = self.newitem.tab.proxy[pid]
+                out.append(self._item(pid, "N", NEWITEM_REASON[mode], round(score, 4), basis))
+        except Exception as e:
+            print(f"[recommender] 장바구니 {self.cart_mode} 실패 ({type(e).__name__}: {e}) → A")
+            return None
+        if len(out) < k:                                  # 새 상품이 모자람: A 방식 결과에서 아직 없는 상품으로
+            ids = {it["id"] for it in out}
+            saved, self.rplus = self.rplus, None
+            try:
+                extra = [it for it in self.for_basket(basket, k, customer_id=customer_id, now=now) if it["id"] not in ids]
+            finally:
+                self.rplus = saved
+            self.new_short += min(k - len(out), len(extra))
+            out += extra[:k - len(out)]
+        return out
 
     def _basket_history(self, basket, k, customer_id, now, seen, used_aisles, out, ctx):
         """장바구니 B · C · D: 손님 구매 이력으로 칸을 먼저 채움 (못 채운 칸은 for_basket 이 A 방식으로)"""

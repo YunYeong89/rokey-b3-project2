@@ -153,7 +153,8 @@ def target_time(order, days, rnd, now):
 
 
 # ------------------------------------------------------------------ 재생
-def replay(svc, customers, days=30, seed=42, now=None, log=print, keep_gaps=False):
+def replay(svc, customers, days=30, seed=42, now=None, log=print, keep_gaps=False, basket_log=None):
+    """basket_log: 파일 경로면 장바구니 추천마다 {"customer_id", "rec_id", "basket", "items"} 를 JSON 한 줄씩 (비교 확인용)"""
     """customers: load_customers() 결과. svc: PickupService (robot 은 ReplayRobot 으로 바꿈) -> 요약 dict"""
     rnd = random.Random(seed)
     now = now or time.time()
@@ -166,14 +167,17 @@ def replay(svc, customers, days=30, seed=42, now=None, log=print, keep_gaps=Fals
     plan.sort(key=lambda x: x[0])
     stats = defaultdict(int)
     clock = Clock(now)
+    blog = open(basket_log, "w", encoding="utf-8") if basket_log else None
     with mock.patch.object(time, "time", clock):
         for i, (t, c) in enumerate(plan, 1):
             cid = f"ic{c['user_id']}"
             _write_history(svc, an, cid, c, t, stats, keep_gaps)
             clock.t = t
-            _replay_order(svc, cid, c["target"]["items"], clock, rnd, stats)
+            _replay_order(svc, cid, c["target"]["items"], clock, rnd, stats, blog)
             if i % 50 == 0:
                 log(f"[replay] {i}/{len(plan)}명 재생")
+    if blog:
+        blog.close()
     return dict(stats)
 
 
@@ -228,7 +232,7 @@ def _click(svc, cid, slot, it, rec_id, rank):
                              "rec_id": rec_id, "rank": rank, "customer_id": cid, "source": svc.mode}])
 
 
-def _replay_order(svc, cid, target, clock, rnd, stats):
+def _replay_order(svc, cid, target, clock, rnd, stats, blog=None):
     want = set(target)
     basket, attrib = [], {}
     _top_up(svc, [p["id"] for p in PRODUCTS])   # 추천 후보도 재고가 있어야 나오므로 전체 상품
@@ -248,6 +252,10 @@ def _replay_order(svc, cid, target, clock, rnd, stats):
             continue
         basket.append(pid)
         items, rid = svc.serve_rec("cart", cid, lambda: svc.rec.for_basket(list(basket), customer_id=cid))
+        if blog:
+            import json
+            blog.write(json.dumps({"customer_id": cid, "rec_id": rid, "basket": list(basket),
+                                   "items": [[it["id"], it["algo"]] for it in items]}, ensure_ascii=False) + "\n")
         clock.advance(rnd.uniform(5, 20))
         for rank, it in enumerate(items, 1):
             if it["id"] in want and it["id"] not in basket:
