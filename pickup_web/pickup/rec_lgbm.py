@@ -145,7 +145,7 @@ class LGBMHome:
         try:
             import lightgbm as lgb
         except Exception as e:
-            _warn(f"lightgbm 을 불러오지 못함 ({type(e).__name__}: {e}) → 첫 화면은 R (pip install lightgbm)")
+            _warn(f"lightgbm 을 불러오지 못함 ({type(e).__name__}: {e}) → LightGBM 없이: 첫 화면은 R, 장바구니 D 의 1칸은 최근 구매 (pip install lightgbm)")
             return None
         try:
             spec = json.loads((model_dir / "lgbm_features.json").read_text(encoding="utf-8"))
@@ -157,10 +157,10 @@ class LGBMHome:
             hybrid = json.loads(Path(hybrid_file).read_text(encoding="utf-8"))
             cross = json.loads(Path(cross_file).read_text(encoding="utf-8"))
         except Exception as e:
-            _warn(f"LGBM 모델 · 데이터 읽기 실패 ({type(e).__name__}: {e}) → 첫 화면은 R")
+            _warn(f"LGBM 모델 · 데이터 읽기 실패 ({type(e).__name__}: {e}) → LightGBM 없이: 첫 화면은 R, 장바구니 D 의 1칸은 최근 구매")
             return None
         if models["full"].feature_name() != spec["features"]:
-            _warn(f"모델 특징 이름이 lgbm_features.json 과 다름 ({models['full'].feature_name()[:3]}…) → 첫 화면은 R")
+            _warn(f"모델 특징 이름이 lgbm_features.json 과 다름 ({models['full'].feature_name()[:3]}…) → LightGBM 없이: 첫 화면은 R, 장바구니 D 의 1칸은 최근 구매")
             return None
         if proxies is None:
             from .catalog import PRODUCTS
