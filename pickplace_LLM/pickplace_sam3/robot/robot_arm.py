@@ -75,11 +75,13 @@ class ModbusGripper:
 
     def release(self):
         print("    [gripper] release (modbus)")
+        self.width = 110.0
         self.rg.open_gripper(force_val=config.GRIPPER_FORCE)
         self._wait()
 
     def open_to(self, width_mm):
         print(f"    [gripper] {width_mm:.0f}mm 로 벌림 (modbus)")
+        self.width = float(width_mm)
         self.rg.move_gripper(int(round(width_mm * 10)), force_val=config.GRIPPER_FORCE)
         self._wait()
 
@@ -117,10 +119,12 @@ class RosGripper:
 
     def release(self):
         print("    [gripper] release → 열기 (ros)")
+        self.width = 110.0
         self._send("o")
 
     def open_to(self, width_mm):
         print(f"    [gripper] {width_mm:.0f}mm 로 벌림 (ros)")
+        self.width = float(width_mm)
         self._send(int(round(width_mm * 10)))
 
     def close(self):
@@ -129,6 +133,8 @@ class RosGripper:
 
 # ==================================================================== 로봇팔
 class DoosanArm:
+    guard = None                   # 단단한 상자 벽 검사 (logic/box_walls.BoxGuard) — 있으면 움직이기 전에 경로를 봄
+
     def __init__(self, gripper="modbus", check_grip=True):
         """gripper: 'modbus'(실습 방식, 실제 RG2) / 'ros'(/onrobot/sendCommand, RViz 가상·실제 그리퍼)"""
         try:
@@ -154,15 +160,30 @@ class DoosanArm:
     def current_posx(self):
         return [float(v) for v in self.dr.get_current_posx()[0]]
 
+    def current_posj(self):
+        return [float(v) for v in self.dr.get_current_posj()]
+
+    def _hand_width(self):
+        return float(getattr(self.gripper, "width", 110.0))
+
+    def _route(self, joints):
+        """관절 이동을 거쳐 갈 목록 — 상자 벽 검사가 있으면 안 닿는 길 (없으면 MotionError, 움직이지 않음)"""
+        if self.guard is None:
+            return [list(joints)]
+        return self.guard.route(self.current_posj(), [float(v) for v in joints], self._hand_width())
+
     def movej(self, joints, slow=False):
         vel, acc = (config.FRAGILE_VELOCITY, config.FRAGILE_ACC) if slow else (config.VELOCITY, config.ACC)
-        ret = self.dr.movej(list(joints), vel=vel, acc=acc)
-        self.dr.mwait()
-        if ret != 0:
-            raise MotionError(f"movej 실패 (ret={ret}) 목표 {list(joints)}")
+        for q in self._route(joints):
+            ret = self.dr.movej(list(q), vel=vel, acc=acc)
+            self.dr.mwait()
+            if ret != 0:
+                raise MotionError(f"movej 실패 (ret={ret}) 목표 {list(q)}")
 
     def movel(self, pose, slow=False):
         # DSR movel 은 실패해도(도달 불가여도) 예외 없이 0/-1 을 돌려주므로 실제 위치를 직접 확인한다
+        if self.guard is not None:
+            self.guard.check_line(self.current_posx(), pose, self._hand_width())
         vel, acc = (config.FRAGILE_VELOCITY, config.FRAGILE_ACC) if slow else (config.VELOCITY, config.ACC)
         ret = self.dr.movel(list(pose), vel=vel, acc=acc)
         self.dr.mwait()
@@ -254,10 +275,11 @@ class DoosanArm:
         self.movel(back, slow=fragile)
         return grabbed
 
-    def place(self, pose, slow=False, above_z=None, joint_approach=False, via_z=None):
+    def place(self, pose, slow=False, above_z=None, joint_approach=False, via_z=None, release_width=None):
         """봉투 위로 가서 내려놓고(그리퍼 열기) 다시 올라온다.
         above_z: 내려오기 시작하는 높이 (기본: pose 위 BASKET_APPROACH) — 봉투 입구에 걸리지 않게 높일 때
         joint_approach: 봉투 위까지는 관절 보간(movejx)으로 (매대에서 수평으로 들고 먼 거리를 옮길 때)
+        release_width: 놓을 때 이 폭(mm)까지만 벌림 (단단한 상자 안 — 다 벌리면 벽에 닿음). 없으면 다 벌림
         via_z: 관절 보간으로는 이 높이의 '자리 바로 위' 까지만 가고, 거기서 수직으로 내려옴
                (관절 보간은 중간 경로가 낮게 휘어 봉투 벽을 뚫고 지나갈 수 있음 — 시뮬 확인)"""
         print(f"    [arm] 봉투에 넣기 {_fmt(pose)}")
@@ -281,7 +303,12 @@ class DoosanArm:
         else:
             self.movel(above, slow=slow)
         self.movel(pose, slow=slow)
-        self.gripper.release()
+        if release_width is None:
+            self.gripper.release()
+        else:
+            self.gripper.open_to(release_width)
+        if self.guard is not None:                              # 놓았음 → 이제 빈 손 (벌린 폭)으로 검사
+            self.guard.held = self.guard.width = None
         self.movel(above)
 
     def retreat_holding(self, safe_z, slow=False):

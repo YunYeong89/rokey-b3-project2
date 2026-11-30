@@ -95,6 +95,13 @@ class Sam3Dinov3Detector:
     # ---------------------------------------------------------------- 1. SAM3
     def segment(self, bgr):
         """사진 → [(점수, [x1, y1, x2, y2], 마스크)] (프롬프트마다 찾은 뒤 겹치는 것 합침)"""
+        return keep_objects(self._sam3(bgr, config.SAM3_PROMPTS, config.SAM3_THRESHOLD), bgr.shape)
+
+    def segment_words(self, bgr, words, threshold):
+        """봉투처럼 큰 것도 (SAM3_MAX_AREA 로 거르지 않음) → [(점수, 마스크)] 점수 높은 순 (vision/bag.py)"""
+        return sorted(((s, m) for s, _, m in self._sam3(bgr, words, threshold)), key=lambda t: -t[0])
+
+    def _sam3(self, bgr, prompts, threshold):
         from PIL import Image
         image = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
         found = []
@@ -103,15 +110,15 @@ class Sam3Dinov3Detector:
             sizes = img["original_sizes"]
             sizes = sizes.tolist() if hasattr(sizes, "tolist") else [list(v) for v in sizes]
             vision = self.sam.get_vision_features(pixel_values=img["pixel_values"])   # 사진 특징은 한 번만 → 단어마다 재사용
-            for prompt in config.SAM3_PROMPTS:
+            for prompt in prompts:
                 text = self.sam_proc(text=prompt, return_tensors="pt").to(self.device)
                 outputs = self.sam(vision_embeds=vision, input_ids=text["input_ids"],
                                    attention_mask=text["attention_mask"])
                 res = self.sam_proc.post_process_instance_segmentation(
-                    outputs, threshold=config.SAM3_THRESHOLD, mask_threshold=0.5, target_sizes=sizes)[0]
+                    outputs, threshold=threshold, mask_threshold=0.5, target_sizes=sizes)[0]
                 for score, box, mask in zip(res["scores"], res["boxes"], res["masks"]):
                     found.append((float(score), [float(v) for v in box], mask.cpu().numpy().astype(bool)))
-        return keep_objects(found, bgr.shape)
+        return found
 
     # ---------------------------------------------------------------- 2. DINOv3
     def embed(self, crops_rgb, batch=16):

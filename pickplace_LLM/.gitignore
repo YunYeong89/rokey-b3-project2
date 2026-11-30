@@ -2,3 +2,6 @@
 # 맥북 전체 시험 (sim/run_mac.sh)
 .sim_venv/
 .sim_runtime/
+# 시뮬레이션 결과 (그때그때 만들어지는 사진 · 녹화)
+sim/out/
+__pycache__/

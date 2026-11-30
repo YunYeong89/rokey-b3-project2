@@ -49,13 +49,16 @@ pickplace_LLM/
     │   ├── pick_place.py         매대 찍기 → 우선순위 → 집기 → 봉투 넣기 / 봉투에서 꺼내기
     │   ├── front_grasp.py        캔·컵라면 정면(수평) 집기, 눕혀 넣기
     │   ├── neighbors.py          옆 물건 치우기 · 가려진 물건 · 마스크로 폭 재기
-    │   └── basket.py             봉투 높이 지도 · 빈자리 · 쌓기 · 정리
+    │   ├── basket.py             봉투 높이 지도 · 빈자리 · 쌓기 · 정리
+    │   └── box_walls.py          단단한 상자 벽 피하기 (14절)
     ├── robot/                    두산 m0609 movej/movel + RG2 (ros / modbus)
     └── data/
         ├── T_gripper2camera.npy  핸드아이 캘리브레이션 결과 (mm)
+        ├── hand_profile.json     손(RG2 · 카메라) 크기 표 (14절)
         ├── products.json         상품 목록 (웹 pickup_web 것의 복사본 + 로봇용 packing 속성, 11절)
         └── gallery/<상품 id>/    (3절에서 만듦) DINOv3 참조 사진
 ```
+그 밖: `pickplace_sam3/` 의 `bag_check.py`(봉투 인식 확인, 13절) · `box_check.py`(상자 벽 점검, 14절) · `vision/bag.py` · `tests/`, `sim/`(RViz 시뮬레이션 — [sim/README.md](sim/README.md))
 
 ---
 
@@ -97,7 +100,7 @@ python3 teach.py 봉투바닥 내려놓는곳    # 일부만 다시
 | `봉투바닥` | 그리퍼를 아래로, 끝을 봉투 바닥 **중심**에 댄 자세 (z = 바닥 높이) | 좌표 |
 | `내려놓는곳` | 봉투에서 꺼낸 상품을 놓을 **첫째 자리** — 그리퍼를 아래로, 끝을 탁자 면에 댄 자세 | 좌표 |
 
-- 봉투 크기·깊이는 `config.py` 의 `BASKET_SIZE`(25x15cm), `CONTAINER_DEPTH`(150mm, 넘칠 때 `CONTAINER_MAX` 200mm), 기울기 `BASKET_YAW`.
+- 봉투 크기·깊이는 `config.py` 의 `BASKET_SIZE`(상자 안쪽 20x15cm), `CONTAINER_DEPTH`(150mm, 넘칠 때 `CONTAINER_MAX` 200mm), 기울기 `BASKET_YAW`.
 - 내려놓는 곳 다음 자리는 `RETURN_STEP`(첫째 자리에서 y −130mm 씩) 간격으로 `RETURN_SLOTS`(3)자리.
   ⚠️ 쥔 채 옮기는 높이에서 팔이 다 펴지는 곳(로봇에서 약 650mm 넘게)은 특이점이라 멈춥니다. 로봇 가까이로 티칭하세요.
 - 티칭하지 않은 위치가 있으면 실행할 때 알려 줍니다 — `pickplace_sam3/main.py` 는 계속할지 묻고, `LLM_sam3/main.py` 는 멈춥니다 (예시 좌표로 해 보려면 `--yes`).
@@ -411,3 +414,56 @@ python3 robot_server.py --gripper ros --fixed-shelf  # 실제 팔 (다른 파일
   카메라가 없으니 **장부 불일치 알림은 이 모드에서 나오지 않습니다**.
 - **봉투**: 넣은 물건 기록으로 빈자리를 계산하므로 빈 봉투로 시작하고, 중간에 손대지 않습니다. 크기는 `config.BASKET_SIZE`.
 - 상품마다 대기 자세(home)에서 출발합니다. 처음엔 티칭 펜던트에서 속도를 낮추고 상품 하나짜리 주문부터 해 보세요.
+
+---
+
+## 13. 봉투 · 상자 인식 (테두리 → 20 x 15cm 직사각형, `pickplace_sam3/vision/bag.py`)
+
+**물건을 집기 전에 봉투마다 한 번**, 봉투 촬영 자세에서 RealSense 로 찍어 봉투 자리를 정합니다 (카메라를 쓰는 실행 방법 모두).
+1. 봉투 테두리: SAM3 (`sam3_dinov3` 인식기일 때) 또는 Grounding DINO 상자 → SAM2.1 tiny (작은 PC)
+2. 깊이로 로봇 좌표로 옮겨 위에서 본 모양 → 손잡이 · 꼬리(폭 5cm 미만)를 뗌 → **넓이 중심 = 중앙 점**
+3. 테두리의 긴 쪽 방향으로 **20 x 15cm 직사각형** (`BAG_LONG` · `BAG_SHORT` — 상자 안쪽 크기)
+4. `data/bag_rect.json` 에 저장하고 그 자리 · 방향 · 크기로 담기 시작 (바닥 높이는 티칭한 `봉투바닥` 값)
+
+| 이럴 때는 담기를 시작하지 않습니다 (BagError) | 설정 |
+|---|---|
+| 봉투가 안 보이거나 깊이를 거의 못 읽음 | `BAG_MIN_SCORE`, `BAG_MIN_DEPTH` |
+| 봉투 몸통이 사진 밖으로 잘림 | `BAG_MAX_CUT` |
+| 너무 작거나 큼 (덜 펼쳐짐 / 탁자를 봉투로 봄) | `BAG_AREA_CM2` |
+| 직사각형이 봉투 안에 85% 넘게 안 들어감 | `BAG_MIN_COVER` |
+| 티칭한 자리에서 20cm 넘게 떨어짐 · 팔이 안 닿음 | `BAG_MAX_SHIFT` |
+| 3장이 서로 다르게 보임 | `BAG_MAX_SPREAD`, `BAG_MAX_TURN` |
+
+```bash
+cd pickplace_sam3
+python3 bag_check.py --image 사진.jpg          # 사진으로 테두리만
+python3 bag_check.py --robot                   # 지금 자세에서 인식만 (로봇은 안 움직임)
+python3 robot_server.py --gripper ros          # 카메라 모드: 자동으로 인식한 뒤 담기
+python3 robot_server.py --gripper ros --fixed-shelf --bag-camera   # 매대는 잰 좌표, 봉투만 인식
+python3 robot_server.py ... --no-bag-detect    # 인식 끄기 (티칭한 자리)
+python3 -m pytest tests -q                     # 가상 봉투 시험
+```
+- 봉투 촬영 자세는 카메라가 봉투 **바로 위, 바닥에서 75cm 쯤**이 되게 다시 티칭하세요 (60cm 면 봉투가 조금만 치우쳐도 잘림).
+- 새 봉투 명령(웹은 주문마다)이 오면 다음 담기 전에 다시 인식합니다.
+
+---
+
+## 14. 단단한 상자 벽 피하기 (`pickplace_sam3/logic/box_walls.py`)
+
+상자(바깥 220x170x210, 안쪽 200x150x200mm)에 담을 때 **팔 · RG2 · 손목 카메라 · 쥔 상품이 벽에 닿지 않게** 합니다. `BOX_WALL_HEIGHT` 가 0 이면 꺼집니다.
+- **자리 고르기**: 손(벌린 폭별 크기 표 `data/hand_profile.json`)이 벽과 8mm 이상 떨어지는 자리 · 방향만. 없으면 **집기 전에** 건너뜀
+- **넣기**: 벽 위로 완전히 올라온 높이로 옮겨 → 수직으로 내려가 → 상품 폭 + 10mm 만 벌리고 → 수직으로 올라옴. 정면으로 쥔 캔 · 컵라면은 눕혀서
+- **움직이기 전 검사**: 모든 movej · movel 의 경로를 미리 따라가며 봄. 관절 이동은 돌아가는 길을 찾고, 없으면 **움직이지 않고** MotionError
+- 수평으로만 넣을 수 있는 상품(모형 파인애플)은 건너뜀 — 벽 위에서 떨어뜨리지 않음
+- 시작을 거부하는 경우: 상자 자리를 티칭하지 않음 / TCP 가 손가락 끝이 아님 / 대기 자세에서 손이 벽과 8mm 안
+
+실제 팔에서 처음 할 때
+1. 상자를 놓고(중심이 로봇에서 50cm) `teach.py 봉투바닥` — 그리퍼를 닫고 끝을 **상자 안 바닥 중심**에. 인식을 끄고 쓸 때는 `positions.json` 에 `"basket_yaw": 90` (긴 쪽이 y)
+2. `python3 box_check.py` — 움직이지 않고 TCP · 여유 · 상품마다 넣을 수 있는지 확인
+3. 펜던트 속도를 낮추고 **상자를 치운 채** 한 번 → 같은 동작으로 상자를 놓고 한 번
+
+| 확인 | 명령 |
+|---|---|
+| 가상 시험 (벽 · 시작 거부 · 두산 API 흉내) | `python3 -m pytest tests -q` |
+| 로봇 메시로 벽까지 거리 재기 | `python3 ../sim/check_real.py` (상자 자리: `BOX=500,6,90`) |
+| 손 크기 표 다시 만들기 | `python3 ../sim/make_hand_profile.py` |
