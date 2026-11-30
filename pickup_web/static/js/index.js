@@ -312,7 +312,7 @@ async function renderHome(){
     $("#todayTitle").textContent=(r.mode==="personal"?"🔁 ":"🔥 ")+(r.title||"오늘의 추천");
     $("#todayHint").hidden=!!sess||API!==Server;
     if(!r.items.length){$("#today").style.display="none";return}
-    $("#todayList").innerHTML=r.items.map(it=>{const p=pmap()[it.id];return `<button class="hcard ${it.algo==="R"?"personal":""}" data-add="${it.id}" data-slot="home">
+    $("#todayList").innerHTML=r.items.map(it=>{const p=pmap()[it.id];return `<button class="hcard ${it.algo==="R"||it.algo==="L"?"personal":""}" data-add="${it.id}" data-slot="home">
       <div class="emoji">${it.emoji}</div><div class="pname">${it.name}</div>
       <div class="meta"><span>${p?won(p.price):""}</span></div><small>${it.reason}</small></button>`}).join("");
     $("#today").style.display="block";

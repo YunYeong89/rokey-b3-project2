@@ -28,15 +28,20 @@ R 은 재구매에 강하고(75.91%) 새 상품에 약함(4.01%) -> 새 상품 �
 R(재구매) 은 Instacart 고객이 아니라 이 웹의 실제 고객 이력(pickup/history.py)으로 계산해서
 home(history=...) 로 넘겨 받음. 재고는 서버의 실시간 값을 써야 하므로 stock_fn(pid) -> int 로 받음.
 
+선택 옵션 config.REC_HOME_MODEL = "lgbm": 단골 손님 첫 화면의 R 자리(3개)를 LightGBM 랭킹 점수 순서로 (algo "L", pickup/rec_lgbm.py).
+  인기 상품 2개는 그대로, 처음 온 손님은 지금처럼 인기순. 모델 27개 상품군에 없는 상품은 점수 없이 그 뒤에 R 순서로.
+  home(..., customer_id=) 와 orders_fn(customer_id) -> [(시각, {상품})] 가 있어야 하고, 없거나 모델을 못 읽으면 R 로 동작
+
 데이터 파일이 없거나 깨져도 예외 없이 인기 상품(그것도 없으면 재고 순)으로 동작.
 점수·순서는 _rank() 하나에 모여 있어서, 나중에 밴딧(클릭/구매 반응으로 보정)을 붙일 때 여기만 바꾸면 됨.
 """
 import json
 import random
+import time
 from pathlib import Path
 
 from .catalog import PRODUCTS
-from .config import CROSS_FILE, HYBRID_FILE, RECS_FILE, SAME_FILE
+from .config import CROSS_FILE, HYBRID_FILE, REC_HOME_MODEL, REC_LGBM_EMPTY_BASKET, RECS_FILE, SAME_FILE
 
 TOP_K = 3
 BASKET_LAST_K = 2            # 장바구니 추천 중 방금 담은 상품 기준으로 고르는 수 (나머지는 장바구니 전체 기준)
@@ -44,8 +49,8 @@ HOME_POPULAR_WITH_R = 2      # 구매 이력 있는 고객의 첫 화면: R 뒤�
 NEW_ITEM = "new_item"        # 콜드 스타트 실험용 상품 (분석 데이터에 없음)
 NEW_ITEM_RATE = 0.0          # 홈 추천에 new_item 을 끼워 넣을 확률 (예전 0.2. 새 방식은 Top 3 을 그대로 보여 주므로 꺼 둠)
 MIN_C_LIFT = 1.0             # C(다른 코너)는 lift 가 이보다 큰 관계만 (lift < 1 은 오히려 같이 안 사는 관계)
-ALGO_RANK = {"R": 3, "S": 2, "C": 1, "popular": 0}   # 같은 목록 안에서의 순서
-LEVEL = {"R": "personal", "S": "strong", "C": "weak", "popular": "popular"}  # 화면 색 (index.html .chip.*)
+ALGO_RANK = {"L": 3, "R": 3, "S": 2, "C": 1, "popular": 0}   # 같은 목록 안에서의 순서
+LEVEL = {"L": "personal", "R": "personal", "S": "strong", "C": "weak", "popular": "popular"}  # 화면 색 (index.html .chip.*)
 
 
 def _load_json(path, default):
@@ -66,7 +71,8 @@ def _wa(word):
 
 class Recommender:
     def __init__(self, recs_file=RECS_FILE, stock_fn=None, rng=None,
-                 hybrid_file=HYBRID_FILE, same_file=SAME_FILE, cross_file=CROSS_FILE):
+                 hybrid_file=HYBRID_FILE, same_file=SAME_FILE, cross_file=CROSS_FILE,
+                 orders_fn=None, home_model=None, empty_basket=None, lgbm=None):
         self.products = {p["id"]: p for p in PRODUCTS}   # 판매 상품 (pickup/catalog.py)
         self.recs = _load_json(recs_file, {})        # substitute, 예전 인기도
         hy = _load_json(hybrid_file, {})
@@ -104,6 +110,17 @@ class Recommender:
             if r.get("lift") is not None and r["lift"] <= MIN_C_LIFT:
                 continue
             self.c_pairs.setdefault(p["source"], []).append((p["target"], p["score"], r.get("confidence"), r.get("lift")))
+
+        # 선택 옵션: 첫 화면 LGBM (못 읽으면 None → R)
+        self.orders_fn = orders_fn                        # customer_id -> [(시각, {상품})] (rec_lgbm.user_orders)
+        self.home_model = home_model or REC_HOME_MODEL
+        self.empty_basket = empty_basket or REC_LGBM_EMPTY_BASKET
+        self.lgbm = lgbm
+        if self.home_model == "lgbm" and self.lgbm is None:
+            from .rec_lgbm import LGBMHome
+            self.lgbm = LGBMHome.load()
+            if self.lgbm is not None:
+                print(f"[recommender] 첫 화면 단골 추천: LightGBM (빈 장바구니 {self.empty_basket})")
 
     # ------------------------------------------------------------ 도우미
     def stock(self, pid):
@@ -152,15 +169,18 @@ class Recommender:
         return out
 
     # ------------------------------------------------------------ 첫 화면
-    def home(self, k=TOP_K, history=None, exclude=()):
+    def home(self, k=TOP_K, history=None, exclude=(), customer_id=None, now=None):
         """첫 화면 추천. history = customer_history.stats() 결과 {"n_orders", "counts", "last"} 또는 None
         이력이 있으면 R(재구매) 순 + 인기 상품 HOME_POPULAR_WITH_R 개 (R 이 k 개보다 적으면 k 개까지 인기로 채움),
-        이력이 없으면 인기 상품 k 개. 결과의 algo 로 어떤 방식인지 알 수 있음"""
+        이력이 없으면 인기 상품 k 개. 결과의 algo 로 어떤 방식인지 알 수 있음
+        home_model="lgbm" 이고 customer_id 가 있으면 R 자리를 LightGBM 점수 순서로 (algo "L")"""
         ctx = {"page": "home"}
         seen = set(exclude)
         out = []
         n = (history or {}).get("n_orders") or 0
-        if n:
+        if n and self.lgbm is not None and customer_id and self.orders_fn is not None:
+            out = self._home_lgbm(k, history, seen, customer_id, now)
+        if n and not out:
             counts = history.get("counts") or {}
             last = history.get("last") or {}
             # R 점수 높은 순, 같으면 최근에 산 것, 그다음 인기 상품 순
@@ -184,6 +204,40 @@ class Recommender:
         if NEW_ITEM_RATE and self.sellable(NEW_ITEM, seen) and out and self.rng.random() < NEW_ITEM_RATE:
             out = out[:max(len(out), k) - 1]   # 한 자리를 new_item 으로 바꿈
             out.insert(self.rng.randrange(len(out) + 1), self._item(NEW_ITEM, "popular", "새로 들어왔어요"))
+        return out
+
+    def _home_lgbm(self, k, history, seen, customer_id, now=None):
+        """단골 손님 첫 화면 k 자리: LGBM 점수 순 (모델 상품군) → 그다음 모델에 없는 산 상품을 R 순. 실패하면 [] (→ R)"""
+        try:
+            orders = self.orders_fn(customer_id)
+            if not orders:
+                return []
+            scored = self.lgbm.score(orders, now=now or time.time(), exclude=seen, empty_basket=self.empty_basket)
+        except Exception as e:                              # 모델 문제로 첫 화면이 멈추면 안 됨
+            print(f"[recommender] LGBM 점수 실패 ({type(e).__name__}: {e}) → R")
+            return []
+        from .rec_lgbm import reason
+        out = []
+        for pid, (score, f) in sorted(scored.items(), key=lambda kv: kv[1][0], reverse=True):
+            if len(out) >= k:
+                break
+            if not self.sellable(pid, seen):
+                continue
+            basis = {"model": "lgbm_v1", "empty_basket": self.empty_basket,
+                     **{x: (None if v != v else round(v, 3)) for x, v in f.items()
+                        if x in ("R", "cnt", "last_gap", "days_since", "mean_interval", "due_ratio")}}
+            out.append(self._item(pid, "L", reason(f), round(score, 4), basis))
+            seen.add(pid)
+        n, counts, last = history["n_orders"], history.get("counts") or {}, history.get("last") or {}
+        rest = sorted((p for p in counts if p not in getattr(self.lgbm, "index", {})), reverse=True,
+                      key=lambda p: (counts[p] / n, last.get(p, 0), self.popularity(p)))
+        for pid in rest:                                    # 모델 27개 상품군에 없는 상품: 지금 방식(R)
+            if len(out) >= k:
+                break
+            if self.sellable(pid, seen):
+                out.append(self._item(pid, "R", f"주문 {n}번 중 {counts[pid]}번 구매", round(counts[pid] / n, 4),
+                                      {"orders_with_item": counts[pid], "orders": n}))
+                seen.add(pid)
         return out
 
     # ------------------------------------------------------------ 장바구니

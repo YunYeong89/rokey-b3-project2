@@ -39,8 +39,8 @@ def build(svc):
         cid = _cid(user)
         stats = (svc.hist("stats", cid) if cid else None) or {"n_orders": 0}
         exclude = _ids(basket)
-        items, rec_id = svc.serve_rec("home", cid, lambda: rec.home(history=stats, exclude=exclude))
-        mode = "personal" if any(it["algo"] == "R" for it in items) else "popular"
+        items, rec_id = svc.serve_rec("home", cid, lambda: rec.home(history=stats, exclude=exclude, customer_id=cid))
+        mode = "personal" if any(it["algo"] in ("R", "L") for it in items) else "popular"
         return {"items": items, "rec_id": rec_id, "mode": mode, "title": REC_TITLE[mode],
                 "customer_id": cid, "n_orders": stats["n_orders"]}
 

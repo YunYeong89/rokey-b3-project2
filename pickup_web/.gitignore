@@ -6,6 +6,7 @@ data/runtime/
 data/demo_runtime/
 # Instacart 손님 재생 기록 (replay_instacart.py), Instacart 원본 CSV
 data/replay_runtime/
+data/rec_compare/
 instacart/
 orders.csv
 order_products__*.csv

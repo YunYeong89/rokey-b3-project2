@@ -1,0 +1,4 @@
+{
+  "note": "05_LightGBM_Ranking.ipynb 학습 데이터(fit 30,712건 → 750,762줄) 의 장바구니 특징 평균 — 노트북 출력 Xf.describe() 의 mean (소수 셋째 자리까지만 남아 있음). REC_LGBM_EMPTY_BASKET='fill' 에서 첫 화면(빈 장바구니)에 넣는 값",
+  "means": {"S": 0.005, "C": 0.048, "S_evidence": 0.026, "C_evidence": 2.347, "lift_max": 1.025, "same_aisle_in_basket": 0.026, "basket_size": 2.431}
+}

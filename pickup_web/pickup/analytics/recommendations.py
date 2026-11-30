@@ -16,7 +16,7 @@ from .common import collecting
 from .customers import association
 from .sales import first_order_ts, item_filter, load_orders, pname, sold_orders
 
-ALGO_NAME = {"R": "R · 재구매", "S": "S · 같은 코너", "C": "C · 다른 코너", "popular": "인기 상품", "-": "기타"}
+ALGO_NAME = {"R": "R · 재구매", "L": "L · LightGBM", "S": "S · 같은 코너", "C": "C · 다른 코너", "popular": "인기 상품", "-": "기타"}
 
 
 def _rate(a, b):
@@ -64,8 +64,8 @@ def recommendations(db, f):
                    "conversion": _rate(tot["purchase"], tot["impression"]),
                    "rec_revenue": sum(rec_rev.values()), "total_revenue": total_rev,
                    "rec_revenue_share": _rate(sum(rec_rev.values()), total_rev)},
-           "by_algo": sorted(rows(by_algo, ALGO_NAME), key=lambda r: ["R", "S", "C", "popular", "-"].index(r["key"])
-                             if r["key"] in ("R", "S", "C", "popular", "-") else 9),
+           "by_algo": sorted(rows(by_algo, ALGO_NAME), key=lambda r: ["R", "L", "S", "C", "popular", "-"].index(r["key"])
+                             if r["key"] in ("R", "L", "S", "C", "popular", "-") else 9),
            "by_product": sorted(rows(by_prod, {pid: pname(pid) for pid in by_prod}),
                                 key=lambda r: (-r["impression"], -r["purchase"]))[:15],
            "lift": association(db, f),

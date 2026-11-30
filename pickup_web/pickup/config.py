@@ -14,6 +14,11 @@ RECS_FILE = REC_DATA / "our_recs.json"         # 대체 상품, 예비 인기도
 HYBRID_FILE = REC_DATA / "hybrid_scores_optimized.json"
 SAME_FILE = REC_DATA / "same_aisle_scores.json"
 CROSS_FILE = REC_DATA / "cross_aisle_scores.json"
+# 첫 화면 단골 손님 추천: "r" = 재구매율 R (기본) / "lgbm" = LightGBM 랭킹 (data/recommend/lgbm_v1, pickup/rec_lgbm.py)
+#   lightgbm 이 없거나 모델 파일이 없으면 경고만 찍고 "r" 로 동작. 환경변수로도 바꿀 수 있음 (재생 비교용)
+REC_HOME_MODEL = os.environ.get("PICKUP_REC_HOME_MODEL", "r")
+# LGBM 첫 화면은 장바구니가 비어 있음 (학습 때는 1개 이상): "zero" = 장바구니 특징 0 / "fill" = 학습 평균
+REC_LGBM_EMPTY_BASKET = os.environ.get("PICKUP_REC_LGBM_EMPTY_BASKET", "zero")
 
 # 서버가 만드는 파일 (git 제외, /data 로 공개하지 않음)
 # PICKUP_RUNTIME_DIR 로 바꿀 수 있음 (테스트용 DB 를 따로 쓸 때: 운영 데이터에 테스트 주문이 섞이지 않게)
