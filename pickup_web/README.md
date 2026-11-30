@@ -383,6 +383,25 @@ python3 web_server.py --mock
 - `product_mapping.csv`의 상품별 코너 id와 `hybrid_scores_optimized.json`의 `item_aisle`이 모두 일치함을 확인
 - `new_item`은 분석 데이터에 없음 (인기도 0)
 
+### 기본값과 선택 옵션 정리
+기본값: 첫 화면 `REC_HOME_MODEL="r"`, 장바구니 `REC_CART_MODE="A"`, 칸3 `NEWITEM_MODE="sc"` — 아래 선택 옵션은 모두 설정(환경변수)으로 계속 고를 수 있습니다.
+
+새 상품 모드(R+lgbm 등)는 오프라인에서 새 상품 Hit@3이 높았지만(S→C 25.0% → LGBM 36.0%),
+웹 재생에서는 A가 전체 CTR·묶음 적중·새 상품 클릭 모두 높아 기본값은 A로 유지한다.
+
+| 웹 재생 (손님 1,000명 × seed 1·2·3, seed 간 범위) | 전체 CTR | 묶음 적중 | 새 상품 클릭 |
+|---|---|---|---|
+| A (기본) | 4.8% ~ 5.7% | 12.9% ~ 15.7% | 57 ~ 76 |
+| R+sc_new | 2.0% ~ 2.4% | 5.8% ~ 7.0% | 36 ~ 52 |
+| R+newpop | 2.0% ~ 2.5% | 6.0% ~ 7.4% | 38 ~ 52 |
+| R+lgbm | 2.5% ~ 2.6% | 7.3% ~ 7.7% | 50 ~ 62 |
+
+재생 결과 파일 (git 제외 — 다시 만들려면 아래 비교 스크립트 실행):
+- 첫 화면 R / LGBM: `analysis/recommender/lgbm_v1/replay_compare.md` (표는 커밋됨, 원본 기록은 `data/rec_compare/s<seed>_*/`)
+- 장바구니 A / B / C / D: `data/rec_compare/compare_cart.md` (표는 `replay_compare.md` 의 '장바구니' 절에도)
+- 칸3 새 상품 칸 (NEWITEM_MODE): `data/rec_compare/newitem/newitem_ab.csv`, `newitem_ab.html`
+- R 1칸 + 새 상품 2칸 (REC_CART_MODE R+…): `data/rec_compare/newitem_r/newitem_r.csv`, `newitem_r.html`, `newitem_r_check.csv`
+
 ### 선택 옵션: LightGBM 첫 화면 (`REC_HOME_MODEL`, `pickup/rec_lgbm.py`)
 05번 노트북(`analysis/05_LightGBM_Ranking.ipynb`, 결과 `analysis/recommender/lgbm_v1/`)의 LambdaRank 모델로
 **단골 손님 첫 화면의 R 3자리** 순서를 정합니다. 인기 상품 2자리, 처음 온 손님(인기순), 장바구니 추천은 그대로입니다.
