@@ -24,9 +24,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 VARIANTS = [("R", "r", "zero"), ("LGBM(zero)", "lgbm", "zero"), ("LGBM(fill)", "lgbm", "fill")]
 
 
-def metrics(db_path):
+def metrics(db_path, slot="home"):
     db = sqlite3.connect(db_path)
-    ev = db.execute("SELECT customer_id, rec_id, algo, product_id, event, ts FROM rec_events WHERE slot='home'").fetchall()
+    ev = db.execute("SELECT customer_id, rec_id, algo, product_id, event, ts FROM rec_events WHERE slot=?", (slot,)).fetchall()
     bought = {}
     for cid, pid, t in db.execute("SELECT customer_id, product_id, MIN(purchased_at) FROM purchases GROUP BY 1, 2"):
         bought[(cid, pid)] = t
@@ -51,11 +51,11 @@ def metrics(db_path):
             "algos": sorted({r[2] for r in ev})}
 
 
-def run(args, seed, name, model, empty, cache):
+def run(args, seed, name, model, empty, cache, extra=(), slot="home"):
     out = os.path.join(args.out, f"s{seed}_{name.replace('(', '_').replace(')', '')}")
     cmd = [sys.executable, os.path.join(HERE, "replay_instacart.py"), "--customers", str(args.customers),
            "--seed", str(seed), "--days", str(args.days), "--out", out, "--fresh", "--keep-gaps",
-           "--home-model", model, "--empty-basket", empty, "--customers-cache", cache]
+           "--home-model", model, "--empty-basket", empty, "--customers-cache", cache, *extra]
     if args.instacart:
         cmd += ["--instacart", args.instacart]
     print(f"[compare] seed {seed} {name} ...", flush=True)
@@ -63,9 +63,9 @@ def run(args, seed, name, model, empty, cache):
     log = p.stdout + p.stderr
     if p.returncode:
         sys.exit(f"replay 실패 (seed {seed} {name}):\n{log[-2000:]}")
-    if model == "lgbm" and "LightGBM" not in log:
+    if (model == "lgbm" or "D" in extra) and "LightGBM" not in log:
         sys.exit(f"LGBM 을 못 켬 (seed {seed} {name}) — lightgbm 설치 · 모델 파일 확인:\n{log[-1500:]}")
-    return metrics(os.path.join(out, "customer_history.db"))
+    return metrics(os.path.join(out, "customer_history.db"), slot)
 
 
 def pct(x):

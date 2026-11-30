@@ -19,6 +19,10 @@ CROSS_FILE = REC_DATA / "cross_aisle_scores.json"
 REC_HOME_MODEL = os.environ.get("PICKUP_REC_HOME_MODEL", "r")
 # LGBM 첫 화면은 장바구니가 비어 있음 (학습 때는 1개 이상): "zero" = 장바구니 특징 0 / "fill" = 학습 평균
 REC_LGBM_EMPTY_BASKET = os.environ.get("PICKUP_REC_LGBM_EMPTY_BASKET", "zero")
+# 장바구니 추천 3칸 (비교 실험용, 기본 "A"):
+#   A 지금 (방금 담은 상품 S→C 2 + 장바구니 전체 1)   B 예전에 산 상품(R 순) 먼저, 남는 칸은 A
+#   C 1칸 최근에 산 상품 + 1칸 S→C + 1칸 안 사 본 인기 상품   D C 와 같은데 1칸을 LGBM 상위 예전 구매로
+REC_CART_MODE = os.environ.get("PICKUP_REC_CART_MODE", "A")
 
 # 서버가 만드는 파일 (git 제외, /data 로 공개하지 않음)
 # PICKUP_RUNTIME_DIR 로 바꿀 수 있음 (테스트용 DB 를 따로 쓸 때: 운영 데이터에 테스트 주문이 섞이지 않게)

@@ -247,7 +247,7 @@ def _replay_order(svc, cid, target, clock, rnd, stats):
         if pid in basket:
             continue
         basket.append(pid)
-        items, rid = svc.serve_rec("cart", cid, lambda: svc.rec.for_basket(list(basket)))
+        items, rid = svc.serve_rec("cart", cid, lambda: svc.rec.for_basket(list(basket), customer_id=cid))
         clock.advance(rnd.uniform(5, 20))
         for rank, it in enumerate(items, 1):
             if it["id"] in want and it["id"] not in basket:

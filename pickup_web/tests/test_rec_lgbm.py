@@ -251,6 +251,55 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(algos, ["L", "L", "L", "popular", "popular"])
 
 
+class CartModeTest(unittest.TestCase):
+    """장바구니 3칸 A / B / C / D (config.REC_CART_MODE, 기본 A)"""
+    ORDERS = [(T0, {"milk_pack", "cereal"}), (T0 + 10 * D, {"milk_pack", "bread"}), (T0 + 25 * D, {"cola", "snack_bag"})]
+
+    def cart(self, mode, cid="u", lgbm=None):
+        rec = Recommender(cart_mode=mode, lgbm=lgbm, orders_fn=lambda c: self.ORDERS)
+        return rec.for_basket(["water"], customer_id=cid, now=T0 + 30 * D)
+
+    def test_default_a_same_without_customer(self):
+        rec = Recommender(orders_fn=lambda c: self.ORDERS)
+        self.assertEqual(rec.cart_mode, "A")
+        self.assertEqual(self.cart("A"), Recommender().for_basket(["water"]))
+        self.assertEqual(self.cart("C", cid=None), Recommender().for_basket(["water"]))   # 비회원은 A
+
+    def test_b_bought_first(self):
+        items = self.cart("B")
+        self.assertEqual([it["algo"] for it in items], ["R", "R", "R"])
+        self.assertEqual(items[0]["id"], "milk_pack")                    # R 2/3 이 가장 높음
+
+    def test_c_slots(self):
+        items = self.cart("C")
+        bought = {p for _, its in self.ORDERS for p in its}
+        self.assertEqual(len(items), 3)
+        self.assertEqual(items[0]["algo"], "R")
+        self.assertIn(items[0]["id"], {"cola", "snack_bag"})              # 가장 최근 주문의 상품
+        self.assertIn(items[1]["algo"], ("S", "C"))
+        self.assertEqual(items[2]["algo"], "popular")
+        self.assertNotIn(items[2]["id"], bought)                          # 안 사 본 인기 상품
+
+    @unittest.skipUnless(HAS_LGBM, "lightgbm 없음")
+    def test_d_lgbm_first_slot(self):
+        items = self.cart("D", lgbm=LGBMHome.load())
+        bought = {p for _, its in self.ORDERS for p in its}
+        self.assertEqual(items[0]["algo"], "L")
+        self.assertIn(items[0]["id"], bought)
+        self.assertEqual(items[2]["algo"], "popular")
+        self.assertNotIn(items[2]["id"], bought)
+
+    def test_d_without_lgbm_uses_recent(self):
+        with mock.patch.object(LGBMHome, "load", classmethod(lambda cls, *a, **k: None)):
+            items = self.cart("D")
+        self.assertEqual(items[0]["algo"], "R")
+
+    def test_home_stays_r_when_only_cart_d(self):
+        rec = Recommender(cart_mode="D", lgbm=object(), orders_fn=lambda c: self.ORDERS)
+        h = history_stats(self.ORDERS)
+        self.assertEqual(rec.home(history=h, customer_id="u")[0]["algo"], "R")
+
+
 def tearDownModule():
     shutil.rmtree(TMP, True)
 

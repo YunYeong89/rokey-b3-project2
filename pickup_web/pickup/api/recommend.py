@@ -30,7 +30,7 @@ def build(svc):
         """장바구니 '함께 구매하면 좋은 상품'. basket 은 담은 순서 (마지막 = 방금 담은 상품 -> 그 상품 기준 2개 + 전체 기준 1개)"""
         ids = _ids(basket)
         cid = _cid(user)
-        items, rec_id = svc.serve_rec("cart", cid, lambda: rec.for_basket(ids))
+        items, rec_id = svc.serve_rec("cart", cid, lambda: rec.for_basket(ids, customer_id=cid))
         return {"items": items, "rec_id": rec_id, "title": REC_TITLE["cart"]}
 
     @r.get("/api/recommend/home")

@@ -41,7 +41,7 @@ import time
 from pathlib import Path
 
 from .catalog import PRODUCTS
-from .config import CROSS_FILE, HYBRID_FILE, REC_HOME_MODEL, REC_LGBM_EMPTY_BASKET, RECS_FILE, SAME_FILE
+from .config import CROSS_FILE, HYBRID_FILE, REC_CART_MODE, REC_HOME_MODEL, REC_LGBM_EMPTY_BASKET, RECS_FILE, SAME_FILE
 
 TOP_K = 3
 BASKET_LAST_K = 2            # 장바구니 추천 중 방금 담은 상품 기준으로 고르는 수 (나머지는 장바구니 전체 기준)
@@ -72,7 +72,7 @@ def _wa(word):
 class Recommender:
     def __init__(self, recs_file=RECS_FILE, stock_fn=None, rng=None,
                  hybrid_file=HYBRID_FILE, same_file=SAME_FILE, cross_file=CROSS_FILE,
-                 orders_fn=None, home_model=None, empty_basket=None, lgbm=None):
+                 orders_fn=None, home_model=None, empty_basket=None, lgbm=None, cart_mode=None):
         self.products = {p["id"]: p for p in PRODUCTS}   # 판매 상품 (pickup/catalog.py)
         self.recs = _load_json(recs_file, {})        # substitute, 예전 인기도
         hy = _load_json(hybrid_file, {})
@@ -116,11 +116,15 @@ class Recommender:
         self.home_model = home_model or REC_HOME_MODEL
         self.empty_basket = empty_basket or REC_LGBM_EMPTY_BASKET
         self.lgbm = lgbm
-        if self.home_model == "lgbm" and self.lgbm is None:
+        self.cart_mode = cart_mode or REC_CART_MODE
+        if (self.home_model == "lgbm" or self.cart_mode == "D") and self.lgbm is None:
             from .rec_lgbm import LGBMHome
             self.lgbm = LGBMHome.load()
             if self.lgbm is not None:
-                print(f"[recommender] 첫 화면 단골 추천: LightGBM (빈 장바구니 {self.empty_basket})")
+                print(f"[recommender] LightGBM 사용: 첫 화면 {self.home_model}, 장바구니 {self.cart_mode}"
+                      f" (빈 장바구니 {self.empty_basket})")
+        if self.cart_mode != "A":
+            print(f"[recommender] 장바구니 추천 방식 {self.cart_mode}")
 
     # ------------------------------------------------------------ 도우미
     def stock(self, pid):
@@ -178,7 +182,7 @@ class Recommender:
         seen = set(exclude)
         out = []
         n = (history or {}).get("n_orders") or 0
-        if n and self.lgbm is not None and customer_id and self.orders_fn is not None:
+        if n and self.home_model == "lgbm" and self.lgbm is not None and customer_id and self.orders_fn is not None:
             out = self._home_lgbm(k, history, seen, customer_id, now)
         if n and not out:
             counts = history.get("counts") or {}
@@ -241,7 +245,7 @@ class Recommender:
         return out
 
     # ------------------------------------------------------------ 장바구니
-    def for_basket(self, basket_ids, k=TOP_K, n_last=BASKET_LAST_K):
+    def for_basket(self, basket_ids, k=TOP_K, n_last=BASKET_LAST_K, customer_id=None, now=None):
         """'함께 구매하면 좋은 상품' Top k. basket_ids 는 담은 순서 (마지막 = 방금 담은 상품)
         1) 방금 담은 상품의 연관 상품 n_last 개  (담을 때마다 추천이 바로 바뀌게)
         2) 장바구니 전체를 본 연관 상품으로 k 개까지 (여러 상품과 관련 있으면 점수를 더함)
@@ -253,9 +257,72 @@ class Recommender:
             return []
         ctx = {"basket": basket}
         seen, used_aisles, out = set(basket), set(), []
+        if self.cart_mode in ("B", "C", "D") and customer_id and self.orders_fn is not None:
+            self._basket_history(basket, k, customer_id, now, seen, used_aisles, out, ctx)
         self._pick(self._related([basket[-1]], seen, ctx), n_last, seen, used_aisles, out)
         self._pick(self._related(basket, seen, ctx), k, seen, used_aisles, out)
         return out + self._popular(k - len(out), seen, used_aisles, ctx)
+
+    def _basket_history(self, basket, k, customer_id, now, seen, used_aisles, out, ctx):
+        """장바구니 B · C · D: 손님 구매 이력으로 칸을 먼저 채움 (못 채운 칸은 for_basket 이 A 방식으로)"""
+        try:
+            orders = self.orders_fn(customer_id) or []
+        except Exception as e:
+            print(f"[recommender] 구매 이력 읽기 실패 ({e}) → 장바구니 A")
+            return
+        if not orders:
+            return
+        n, counts, last = len(orders), {}, {}
+        for t, items in orders:
+            for p in items:
+                counts[p] = counts.get(p, 0) + 1
+                last[p] = max(last.get(p, 0), t)
+        now = now or time.time()
+
+        def add(pid, algo, reason, score, basis):
+            a = self.item_aisle.get(pid)
+            if not self.sellable(pid, seen) or (a is not None and a in used_aisles):
+                return False
+            out.append(self._item(pid, algo, reason, score, basis))
+            seen.add(pid)
+            if a is not None:
+                used_aisles.add(a)
+            return True
+
+        def r_item(pid, why):
+            return add(pid, "R", why, round(counts[pid] / n, 4), {"orders_with_item": counts[pid], "orders": n})
+
+        by_r = sorted(counts, reverse=True, key=lambda p: (counts[p] / n, last[p], self.popularity(p)))
+        if self.cart_mode == "B":                     # 예전에 산 상품 무조건 먼저
+            for pid in by_r:
+                if len(out) >= k:
+                    break
+                r_item(pid, f"주문 {n}번 중 {counts[pid]}번 구매")
+            return
+        # C · D: 1칸 예전 구매
+        first = None
+        if self.cart_mode == "D" and self.lgbm is not None:
+            try:
+                sc = self.lgbm.score(orders, now=now, exclude=seen, basket=basket, empty_basket=self.empty_basket)
+                from .rec_lgbm import reason
+                for pid, (s, f) in sorted(sc.items(), key=lambda kv: kv[1][0], reverse=True):
+                    if f["cnt"] > 0 and add(pid, "L", reason(f), round(s, 4), {"model": "lgbm_v1"}):
+                        first = pid
+                        break
+            except Exception as e:
+                print(f"[recommender] 장바구니 LGBM 실패 ({type(e).__name__}: {e}) → 최근 구매")
+        if first is None:                             # C, 또는 D 에서 LGBM 이 없을 때: 가장 최근에 산 상품
+            for pid in sorted(counts, reverse=True, key=lambda p: (last[p], counts[p])):
+                days = int((now - last[pid]) // 86400)
+                if r_item(pid, f"최근 구매 · {days}일 전" if days else "최근 구매 · 오늘"):
+                    break
+        # 1칸 S→C (방금 담은 상품 먼저, 없으면 장바구니 전체)
+        upto = len(out) + 1
+        self._pick(self._related([basket[-1]], seen, ctx), upto, seen, used_aisles, out)
+        self._pick(self._related(basket, seen, ctx), upto, seen, used_aisles, out)
+        # 1칸 안 사 본 인기 상품
+        out.extend(self._popular(1, seen | set(counts), used_aisles, ctx))
+        seen.update(it["id"] for it in out)
 
     def _related(self, items, seen, ctx):
         """items 와 함께 사는 상품 후보를 순서대로 [((pid, algo), {"score": 합, "best": (기여 점수, 근거)})]"""

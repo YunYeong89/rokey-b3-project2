@@ -433,6 +433,16 @@ python3 compare_rec_home.py --instacart data/instacart --customers 300 --seeds 1
 ```
 `--keep-gaps`: 과거 주문 시각을 Instacart 주문 간격(일) 그대로 (0일 = 같은 날 1시간 전) → 웹에서 다시 계산한 간격이 Instacart 값과 같음. 결과 표는 `analysis/recommender/lgbm_v1/replay_compare.md`
 
+### 비교 실험용: 장바구니 3칸 방식 (`REC_CART_MODE`, 환경변수 `PICKUP_REC_CART_MODE`, 기본 `"A"`)
+| 값 | 3칸 |
+|---|---|
+| `A` | 지금 방식 (방금 담은 상품 S→C 2칸 + 장바구니 전체 1칸) |
+| `B` | 예전에 산 상품(R 순) 먼저, 남는 칸은 A |
+| `C` | 1칸 가장 최근에 산 상품 + 1칸 S→C + 1칸 안 사 본 인기 상품 |
+| `D` | 1칸 LGBM 상위 예전 구매(실제 장바구니 특징) + 1칸 S→C + 1칸 안 사 본 인기 상품 (lightgbm 없으면 1칸은 C 처럼) |
+
+비회원 · 이력 없는 손님은 모든 방식에서 A. 칸을 못 채우면 A 방식 → 인기 상품으로. 비교: `python3 compare_rec_cart.py --instacart data/instacart --customers 1000 --seeds 1 2 3` (표: `data/rec_compare/compare_cart.md`)
+
 ## 상품 바꾸기
 `data/products.json` 하나만 고치면 서버·로봇 노드·브라우저 데모에 함께 반영됩니다.
 
