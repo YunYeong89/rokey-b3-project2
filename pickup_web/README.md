@@ -397,7 +397,11 @@ PICKUP_REC_HOME_MODEL=lgbm python3 web_server.py --mock      # 서버 로그: "[
 ```
 - 추천 기록 `algo` 는 **`L`** → 분석 탭 · `rec_stats` 에서 R 과 나뉘어 보임. 화면 색은 R 과 같은 단골 카드
 - 화면 문구는 시간 특징으로: "지난번 구매 후 2번째 주문 · 12일 — 평소 이맘때 다시 사셨어요" (`due_ratio` 0.7~1.5), 1.5 넘으면 "— 평소보다 오래됐어요", 산 적 없으면 "처음 사 보는 상품 · 구매 패턴 추천"
-- 모델의 27개 상품군에 없는 상품(`cider`, `pepero`, `pineapple`, `new_item`)은 점수 없이, LGBM 이 3자리를 못 채울 때 지금 방식(R 순)으로
+- 모델의 27개 상품군에 없는 상품
+  - **proxy** (`products.json` 의 `lgbm_proxy`): `cider` → `cola`, `pepero` → `choco_box`. 상품군 특징(`item`, `popularity`, S · C)은 proxy 것, 이력 특징은 그 상품 자체 구매 이력.
+    장바구니 특징도 상품군 단위 (후보와 같은 상품군은 장바구니에서 뺌 — 학습 때 후보 상품군은 장바구니에 없었음)
+  - 점수가 같으면 (예: 사이다 · 콜라 둘 다 산 적 없어 특징이 같을 때) 인기도(특징값) → 재고 많은 쪽 → 상품 id 순
+  - proxy 도 없는 상품(`pineapple`, `new_item`)은 **R 로 끼워 넣기**: 그 상품의 R 이 LGBM 3자리 중 R 이 가장 낮은 상품보다 높으면 그 자리를 바꿈 (같으면 안 바꿈). LGBM 이 3자리를 못 채우면 R 순으로 채움
 - **lightgbm 이 없거나 모델 파일(`data/recommend/lgbm_v1/`)을 못 읽으면** 경고 한 줄만 찍고 R 로 동작. 점수 계산 중 오류가 나도 그 요청은 R
 - cold 모델(`model_cold.txt`, 이력 · 시간 특징을 NaN)은 비교용으로만 읽어 둠 (`LGBMHome.score(..., model="cold")`)
 - 장바구니가 빈 첫 화면: 학습 때는 장바구니에 1개 이상 있었음 → `zero` 는 basket_size=0 (학습에 없던 값), `fill` 은 학습 평균 (`lgbm_basket_means.json`, 노트북 출력 `describe()` 의 mean)

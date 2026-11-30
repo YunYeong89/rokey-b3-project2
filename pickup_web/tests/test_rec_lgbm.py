@@ -228,7 +228,7 @@ class ModelTest(unittest.TestCase):
 
     def test_cold_model_runs(self):
         sc = self.lg.score([(T0, {"cola"})], T0 + D, model="cold")
-        self.assertEqual(len(sc), 27)
+        self.assertEqual(len(sc), 27 + 2)                                 # + proxy 상품 cider, pepero
         self.assertTrue(math.isnan(sc["cola"][1]["last_gap"]))
 
     def test_service_logs_algo_l(self):
@@ -298,6 +298,94 @@ class CartModeTest(unittest.TestCase):
         rec = Recommender(cart_mode="D", lgbm=object(), orders_fn=lambda c: self.ORDERS)
         h = history_stats(self.ORDERS)
         self.assertEqual(rec.home(history=h, customer_id="u")[0]["algo"], "R")
+
+
+class ProxyTest(unittest.TestCase):
+    """모델 27개에 없는 상품: proxy (cider → cola, pepero → choco_box) / 없으면 R 끼워 넣기 (pineapple, new_item)"""
+
+    def test_products_json_proxies(self):
+        from pickup.catalog import PRODUCTS
+        got = {p["id"]: p["lgbm_proxy"] for p in PRODUCTS if p.get("lgbm_proxy")}
+        self.assertEqual(got, {"cider": "cola", "pepero": "choco_box"})
+
+    @unittest.skipUnless(HAS_LGBM, "lightgbm 없음")
+    def test_proxy_features_group_from_proxy_history_from_self(self):
+        lg = LGBMHome.load()
+        self.assertEqual(lg.proxy, {"cider": "cola", "pepero": "choco_box"})
+        orders = [(T0, {"cider", "bread"}), (T0 + 4 * D, {"cola"}), (T0 + 9 * D, {"cider"})]
+        f = lg.rows(orders, T0 + 12 * D)
+        self.assertEqual(f["cider"]["item"], f["cola"]["item"])           # 상품군 특징은 proxy 것
+        self.assertEqual(f["cider"]["popularity"], f["cola"]["popularity"])
+        self.assertEqual((f["cider"]["cnt"], f["cider"]["last_gap"], f["cider"]["days_since"]), (2.0, 1.0, 3.0))  # 이력은 자기 것
+        self.assertEqual((f["cola"]["cnt"], f["cola"]["last_gap"], f["cola"]["days_since"]), (1.0, 2.0, 8.0))
+        self.assertEqual(f["cola"]["user_mapped_per_order"], (2 + 1 + 1) / 3)   # 상품군 단위 (사이다 = 콜라 상품군)
+
+    @unittest.skipUnless(HAS_LGBM, "lightgbm 없음")
+    def test_proxy_basket_features(self):
+        lg = LGBMHome.load()
+        self.assertEqual(lg.basket_features("pepero", ["snack_bag"]), lg.basket_features("choco_box", ["snack_bag"]))
+        # 같은 상품군을 담음: 장바구니에서 뺌 (학습 때 후보 상품군은 장바구니에 없었음)
+        self.assertEqual(lg.basket_features("cider", ["cola"]), lg.basket_features("cider", []))
+        self.assertEqual(lg.basket_features("cider", ["cola"], "fill"), lg.basket_features("cider", [], "fill"))
+        self.assertEqual(lg.basket_features("cola", ["cider", "orange_soda"]), lg.basket_features("cola", ["orange_soda"]))
+
+    @unittest.skipUnless(HAS_LGBM, "lightgbm 없음")
+    def test_tie_between_proxy_and_original(self):
+        """이력이 없어 특징이 같으면 점수도 같음 → 인기도(같음) → 재고 → 상품 id"""
+        lg = LGBMHome.load()
+        orders = [(T0, {"bread"}), (T0 + 5 * D, {"bread"})]
+        sc = lg.score(orders, T0 + 9 * D)
+        self.assertEqual(sc["cider"][0], sc["cola"][0])
+        stock = {"cider": 2, "cola": 7}
+        rec = Recommender(stock_fn=lambda p: stock.get(p, 5))
+        order = [p for p in rec.lgbm_order(sc) if p in ("cider", "cola")]
+        self.assertEqual(order, ["cola", "cider"])                         # 재고 많은 쪽
+        stock.update(cider=9)
+        self.assertEqual([p for p in rec.lgbm_order(sc) if p in ("cider", "cola")], ["cider", "cola"])
+        stock.update(cider=7)
+        self.assertEqual([p for p in rec.lgbm_order(sc) if p in ("cider", "cola")], ["cider", "cola"])   # 같으면 id 순
+
+
+class FakeLGBM:
+    """점수를 정해 둔 LGBM (R 끼워 넣기 테스트)"""
+    group = {p: p for p in ("milk_pack", "bread", "cola", "yogurt")}
+    proxy = {}
+
+    def __init__(self, scores):
+        self.scores = scores
+
+    def score(self, orders, now=None, exclude=(), **k):
+        return {p: (s, {"R": r, "cnt": 1.0 if r else 0.0, "last_gap": 1.0 if r else NAN_, "days_since": 1.0,
+                        "due_ratio": NAN_, "popularity": 0.1})
+                for p, (s, r) in self.scores.items() if p not in exclude}
+
+
+NAN_ = float("nan")
+
+
+class RInsertTest(unittest.TestCase):
+    def home(self, counts, n):
+        lg = FakeLGBM({"milk_pack": (3.0, 0.5), "bread": (2.0, 0.25), "cola": (1.0, 0.0), "yogurt": (0.5, 0.0)})
+        rec = Recommender(home_model="lgbm", lgbm=lg, orders_fn=lambda c: [(T0, set(counts))])
+        return rec.home(history={"n_orders": n, "counts": counts, "last": {}}, customer_id="u", now=T0 + D)[:3]
+
+    def test_higher_r_replaces_lowest_r_l(self):
+        items = self.home({"milk_pack": 2, "bread": 1, "pineapple": 2}, 4)   # pineapple R 0.5 > cola R 0
+        self.assertEqual([it["id"] for it in items], ["milk_pack", "bread", "pineapple"])
+        self.assertEqual(items[2]["algo"], "R")
+
+    def test_lower_r_does_not_replace(self):
+        items = self.home({"milk_pack": 4, "bread": 4, "pineapple": 1}, 4)
+        lg = [it["id"] for it in items]
+        self.assertNotIn("pineapple", lg[:2])
+        self.assertEqual(lg[:2], ["milk_pack", "bread"])
+
+    def test_equal_r_does_not_replace(self):
+        lg = FakeLGBM({"milk_pack": (3.0, 0.5), "bread": (2.0, 0.5), "cola": (1.0, 0.5)})
+        rec = Recommender(home_model="lgbm", lgbm=lg, orders_fn=lambda c: [(T0, {"pineapple"})])
+        items = rec.home(history={"n_orders": 2, "counts": {"milk_pack": 1, "bread": 1, "cola": 1, "pineapple": 1},
+                                  "last": {}}, customer_id="u", now=T0 + D)[:3]
+        self.assertEqual([it["algo"] for it in items], ["L", "L", "L"])
 
 
 def tearDownModule():

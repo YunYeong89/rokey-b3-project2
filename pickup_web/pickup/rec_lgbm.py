@@ -76,8 +76,9 @@ def instacart_dow(ts):
     return (datetime.fromtimestamp(ts, KST).weekday() + 1) % 7
 
 
-def history_features(orders, now, item_ids):
-    """노트북 history_arrays 와 같은 정의 → ({상품: {cnt, last_gap, days_since, mean_interval, due_ratio, R}}, 손님 특징)"""
+def history_features(orders, now, item_ids, group=None):
+    """노트북 history_arrays 와 같은 정의 → ({상품: {cnt, last_gap, days_since, mean_interval, due_ratio, R}}, 손님 특징)
+    group: {상품: 모델 상품군} (proxy 상품 포함). user_mapped_per_order 는 주문마다 상품군 수 (노트북처럼 상품군 단위로 중복 제거)"""
     n = len(orders)
     cum, days = [], 0
     for k, (t, _) in enumerate(orders):
@@ -87,10 +88,11 @@ def history_features(orders, now, item_ids):
     dsp = day_gap(orders[-1][0], now) if orders else NAN
     cum_now = (cum[-1] + dsp) if orders else NAN
     model_items = set(item_ids)
+    group = group or {p: p for p in item_ids}
     per = {}
     mapped_lines = 0
     for k, (_, items) in enumerate(orders, 1):
-        mapped_lines += len(items & model_items)
+        mapped_lines += len({group[p] for p in items if p in group})
         for pid in items & model_items:
             e = per.setdefault(pid, {"cnt": 0, "first_no": k, "first_day": cum[k - 1]})
             e["cnt"] += 1
@@ -113,10 +115,17 @@ def history_features(orders, now, item_ids):
 
 # ------------------------------------------------------------------ 모델
 class LGBMHome:
-    def __init__(self, spec, models, means, hybrid, cross_rows):
+    def __init__(self, spec, models, means, hybrid, cross_rows, proxies=None):
         self.spec, self.models, self.means = spec, models, means
         self.item_ids = list(spec["item_ids"])
         self.index = {pid: i for i, pid in enumerate(self.item_ids)}
+        # proxy 상품 (products.json 의 lgbm_proxy): 상품군 특징(item, popularity, S · C)은 proxy 것, 이력은 그 상품 자체
+        self.proxy = {p: g for p, g in (proxies or {}).items() if g in self.index and p not in self.index}
+        for p, g in (proxies or {}).items():
+            if p not in self.proxy and p not in self.index:
+                _warn(f"{p} 의 lgbm_proxy '{g}' 가 모델 상품군이 아님 → 무시")
+        self.group = {**{p: p for p in self.item_ids}, **self.proxy}      # 후보 상품 → 모델 상품군
+        self.candidates = self.item_ids + sorted(self.proxy)
         self.features = list(spec["features"])
         self.groups = spec.get("groups") or {}
         self.pop = {pid: float((hybrid.get("popularity") or {}).get(pid, 0.0)) for pid in self.item_ids}
@@ -130,7 +139,7 @@ class LGBMHome:
         self.lock = threading.Lock()
 
     @classmethod
-    def load(cls, model_dir=LGBM_DIR, hybrid_file=HYBRID_FILE, cross_file=CROSS_FILE):
+    def load(cls, model_dir=LGBM_DIR, hybrid_file=HYBRID_FILE, cross_file=CROSS_FILE, proxies=None):
         """모델 · 데이터 읽기 → LGBMHome 또는 None (경고만 — 첫 화면은 R 로)"""
         model_dir = Path(model_dir)
         try:
@@ -153,15 +162,22 @@ class LGBMHome:
         if models["full"].feature_name() != spec["features"]:
             _warn(f"모델 특징 이름이 lgbm_features.json 과 다름 ({models['full'].feature_name()[:3]}…) → 첫 화면은 R")
             return None
-        return cls(spec, models, means, hybrid, cross)
+        if proxies is None:
+            from .catalog import PRODUCTS
+            proxies = {p["id"]: p["lgbm_proxy"] for p in PRODUCTS if p.get("lgbm_proxy")}
+        return cls(spec, models, means, hybrid, cross, proxies)
 
     # -------------------------------------------------------------- 장바구니 특징
     def basket_features(self, pid, basket, empty_basket="zero"):
-        basket = [b for b in dict.fromkeys(basket) if b in self.index and b != pid]
+        """후보 pid 와 장바구니의 특징. 상품은 모두 모델 상품군으로 바꿔서 (proxy), 장바구니는 상품군 단위로 중복 제거.
+        후보와 같은 상품군(예: 사이다 후보 + 콜라를 담음)은 장바구니에서 뺌 — 학습 때 후보 상품군은 장바구니에 없었음"""
+        g = self.group.get(pid, pid)
+        basket = list(dict.fromkeys(self.group[b] for b in basket if b in self.group and self.group[b] != g))
         if not basket:
             if empty_basket == "fill":
                 return {k: float(self.means.get(k, 0.0)) for k in self.groups.get("basket", [])}
             return {k: 0.0 for k in self.groups.get("basket", [])}
+        pid = g
         a = self.aisle.get(pid)
         s = c = 0.0
         s_ev = c_ev = same = 0
@@ -184,15 +200,15 @@ class LGBMHome:
 
     # -------------------------------------------------------------- 점수
     def rows(self, orders, now, exclude=(), basket=(), cold=False, empty_basket="zero"):
-        """후보(모델 상품군 중 exclude · 장바구니가 아닌 것)마다 특징 dict"""
-        hist, user = history_features(orders, now, self.item_ids)
+        """후보(모델 상품군 + proxy 상품 중 exclude · 장바구니가 아닌 것)마다 특징 dict"""
+        hist, user = history_features(orders, now, self.candidates, self.group)
         skip = set(exclude) | set(basket)
         out = {}
-        for pid in self.item_ids:
+        for pid in self.candidates:
             if pid in skip:
                 continue
-            h = hist[pid]
-            f = {"item": float(self.index[pid]), "popularity": self.pop[pid], "R": h["R"], "cnt": float(h["cnt"]),
+            h, g = hist[pid], self.group[pid]
+            f = {"item": float(self.index[g]), "popularity": self.pop[g], "R": h["R"], "cnt": float(h["cnt"]),
                  **user, "last_gap": float(h["last_gap"]), "days_since": float(h["days_since"]),
                  "mean_interval": float(h["mean_interval"]), "due_ratio": float(h["due_ratio"]),
                  **self.basket_features(pid, basket, empty_basket)}

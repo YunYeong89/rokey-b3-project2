@@ -210,8 +210,15 @@ class Recommender:
             out.insert(self.rng.randrange(len(out) + 1), self._item(NEW_ITEM, "popular", "새로 들어왔어요"))
         return out
 
+    def lgbm_order(self, scored):
+        """LGBM 점수 순서. 점수가 같으면 (proxy 상품과 원래 상품의 특징이 같을 때) 인기도(특징의 popularity) → 재고 → 상품 id"""
+        return sorted(scored, key=lambda p: (-scored[p][0], -scored[p][1].get("popularity", 0.0), -self.stock(p), p))
+
     def _home_lgbm(self, k, history, seen, customer_id, now=None):
-        """단골 손님 첫 화면 k 자리: LGBM 점수 순 (모델 상품군) → 그다음 모델에 없는 산 상품을 R 순. 실패하면 [] (→ R)"""
+        """단골 손님 첫 화면 k 자리: LGBM 점수 순 (모델 상품군 + proxy 상품)
+        → 모델에도 proxy 에도 없는 산 상품(pineapple, new_item)은 R 로 끼워 넣기:
+          LGBM 자리 중 R 이 가장 낮은 상품보다 R 이 높으면 그 자리를 바꿈 (LGBM 이 k 개를 못 채우면 R 순으로 채움)
+        실패하면 [] (→ R)"""
         try:
             orders = self.orders_fn(customer_id)
             if not orders:
@@ -222,25 +229,38 @@ class Recommender:
             return []
         from .rec_lgbm import reason
         out = []
-        for pid, (score, f) in sorted(scored.items(), key=lambda kv: kv[1][0], reverse=True):
+        for pid in self.lgbm_order(scored):
             if len(out) >= k:
                 break
             if not self.sellable(pid, seen):
                 continue
+            score, f = scored[pid]
             basis = {"model": "lgbm_v1", "empty_basket": self.empty_basket,
                      **{x: (None if v != v else round(v, 3)) for x, v in f.items()
                         if x in ("R", "cnt", "last_gap", "days_since", "mean_interval", "due_ratio")}}
+            if pid in getattr(self.lgbm, "proxy", {}):
+                basis["proxy"] = self.lgbm.proxy[pid]
             out.append(self._item(pid, "L", reason(f), round(score, 4), basis))
             seen.add(pid)
         n, counts, last = history["n_orders"], history.get("counts") or {}, history.get("last") or {}
-        rest = sorted((p for p in counts if p not in getattr(self.lgbm, "index", {})), reverse=True,
+        known = getattr(self.lgbm, "group", None) or getattr(self.lgbm, "index", {})
+        rest = sorted((p for p in counts if p not in known), reverse=True,
                       key=lambda p: (counts[p] / n, last.get(p, 0), self.popularity(p)))
-        for pid in rest:                                    # 모델 27개 상품군에 없는 상품: 지금 방식(R)
-            if len(out) >= k:
-                break
-            if self.sellable(pid, seen):
-                out.append(self._item(pid, "R", f"주문 {n}번 중 {counts[pid]}번 구매", round(counts[pid] / n, 4),
-                                      {"orders_with_item": counts[pid], "orders": n}))
+        for pid in rest:                                    # 모델 · proxy 에 없는 상품: R 로 끼워 넣기
+            if not self.sellable(pid, seen):
+                continue
+            r = counts[pid] / n
+            item = self._item(pid, "R", f"주문 {n}번 중 {counts[pid]}번 구매", round(r, 4),
+                              {"orders_with_item": counts[pid], "orders": n})
+            if len(out) < k:
+                out.append(item)
+                seen.add(pid)
+                continue
+            lows = [(it["basis"].get("R") or 0.0, i) for i, it in enumerate(out) if it["algo"] == "L"]
+            if lows and r > min(lows)[0]:
+                i = min(lows, key=lambda x: (x[0], -x[1]))[1]     # R 이 가장 낮은 L (같으면 뒤쪽)
+                seen.discard(out[i]["id"])
+                out[i] = item
                 seen.add(pid)
         return out
 
@@ -305,7 +325,8 @@ class Recommender:
             try:
                 sc = self.lgbm.score(orders, now=now, exclude=seen, basket=basket, empty_basket=self.empty_basket)
                 from .rec_lgbm import reason
-                for pid, (s, f) in sorted(sc.items(), key=lambda kv: kv[1][0], reverse=True):
+                for pid in self.lgbm_order(sc):
+                    s, f = sc[pid]
                     if f["cnt"] > 0 and add(pid, "L", reason(f), round(s, 4), {"model": "lgbm_v1"}):
                         first = pid
                         break
