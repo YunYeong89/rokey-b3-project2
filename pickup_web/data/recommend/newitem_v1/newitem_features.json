@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "source": "pattern_analysis_v3",
+  "item_ids": [
+    "tuna_can",
+    "spam_can",
+    "milk_pack",
+    "soap_box",
+    "choco_box",
+    "snack_bag",
+    "mini_tissue",
+    "egg_pack",
+    "cup_ramen",
+    "cola",
+    "water",
+    "can_coffee",
+    "yogurt",
+    "bread",
+    "cookie",
+    "ice_cream",
+    "cereal",
+    "nuts",
+    "toothpaste",
+    "juice",
+    "sausage",
+    "cracker",
+    "lunchbox",
+    "tortilla_chips",
+    "dark_chocolate",
+    "strawberry_yogurt",
+    "orange_soda"
+  ],
+  "features": [
+    "item",
+    "popularity",
+    "item_new_pop",
+    "S",
+    "C",
+    "S_evidence",
+    "C_evidence",
+    "lift_max",
+    "same_aisle_in_basket",
+    "basket_size",
+    "hist_S",
+    "hist_C",
+    "hist_lift_max",
+    "emb_basket",
+    "emb_basket_max",
+    "emb_user",
+    "n_prior_orders",
+    "user_distinct",
+    "user_new_rate",
+    "days_since_prior_order",
+    "dow",
+    "hour"
+  ],
+  "categorical": [
+    "item"
+  ],
+  "groups": {
+    "item": [
+      "item",
+      "popularity",
+      "item_new_pop"
+    ],
+    "basket": [
+      "S",
+      "C",
+      "S_evidence",
+      "C_evidence",
+      "lift_max",
+      "same_aisle_in_basket",
+      "basket_size"
+    ],
+    "hist": [
+      "hist_S",
+      "hist_C",
+      "hist_lift_max"
+    ],
+    "emb": [
+      "emb_basket",
+      "emb_basket_max",
+      "emb_user"
+    ],
+    "user": [
+      "n_prior_orders",
+      "user_distinct",
+      "user_new_rate",
+      "days_since_prior_order",
+      "dow",
+      "hour"
+    ]
+  },
+  "params": {
+    "objective": "lambdarank",
+    "metric": "ndcg",
+    "eval_at": [
+      1,
+      3
+    ],
+    "learning_rate": 0.05,
+    "num_leaves": 31,
+    "min_child_samples": 100,
+    "feature_fraction": 0.8,
+    "bagging_fraction": 0.8,
+    "bagging_freq": 1,
+    "lambdarank_truncation_level": 10,
+    "seed": 42,
+    "deterministic": true,
+    "num_threads": 0,
+    "verbose": -1
+  },
+  "best_iteration": {
+    "새 상품 LGBM": 57,
+    "LGBM 임베딩 없이": 5,
+    "LGBM 이력·임베딩 없이": 129
+  },
+  "candidates": "손님이 산 적 없고 장바구니에 없는 상품",
+  "split": {
+    "fit": 5444,
+    "early_stopping": 1362,
+    "test": 6928,
+    "seed": 42
+  },
+  "feature_notes": {
+    "item_new_pop": "첫 주문이 아닌 주문에서 처음 산 횟수 비율",
+    "user_new_rate": "산 상품 종류 수 / 구매 횟수 합",
+    "hist_S": "R 가중 평균 같은 코너 점수",
+    "hist_C": "R 가중 평균 다른 코너 점수",
+    "emb_basket": "장바구니 평균 벡터와 코사인",
+    "emb_user": "R 가중 손님 취향 벡터와 코사인"
+  }
+}

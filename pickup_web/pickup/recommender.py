@@ -41,7 +41,7 @@ import time
 from pathlib import Path
 
 from .catalog import PRODUCTS
-from .config import CROSS_FILE, HYBRID_FILE, REC_CART_MODE, REC_HOME_MODEL, REC_LGBM_EMPTY_BASKET, RECS_FILE, SAME_FILE
+from .config import CROSS_FILE, HYBRID_FILE, NEWITEM_MODE, REC_CART_MODE, REC_HOME_MODEL, REC_LGBM_EMPTY_BASKET, RECS_FILE, SAME_FILE
 
 TOP_K = 3
 BASKET_LAST_K = 2            # 장바구니 추천 중 방금 담은 상품 기준으로 고르는 수 (나머지는 장바구니 전체 기준)
@@ -49,8 +49,11 @@ HOME_POPULAR_WITH_R = 2      # 구매 이력 있는 고객의 첫 화면: R 뒤�
 NEW_ITEM = "new_item"        # 콜드 스타트 실험용 상품 (분석 데이터에 없음)
 NEW_ITEM_RATE = 0.0          # 홈 추천에 new_item 을 끼워 넣을 확률 (예전 0.2. 새 방식은 Top 3 을 그대로 보여 주므로 꺼 둠)
 MIN_C_LIFT = 1.0             # C(다른 코너)는 lift 가 이보다 큰 관계만 (lift < 1 은 오히려 같이 안 사는 관계)
-ALGO_RANK = {"L": 3, "R": 3, "S": 2, "C": 1, "popular": 0}   # 같은 목록 안에서의 순서
-LEVEL = {"L": "personal", "R": "personal", "S": "strong", "C": "weak", "popular": "popular"}  # 화면 색 (index.html .chip.*)
+ALGO_RANK = {"L": 3, "R": 3, "S": 2, "C": 1, "N": 0, "popular": 0}   # 같은 목록 안에서의 순서
+LEVEL = {"L": "personal", "R": "personal", "S": "strong", "C": "weak", "N": "popular",
+         "popular": "popular"}  # 화면 색 (index.html .chip.*). N = 장바구니 새 상품 칸 (NEWITEM_MODE)
+NEWITEM_REASON = {"sc_new": "처음 보는 상품 · 장바구니와 함께 사요", "newpop": "처음 보는 상품 · 새로 많이 사는 상품",
+                  "lgbm": "처음 보는 상품 · 장바구니와 취향으로 골랐어요"}
 
 
 def _load_json(path, default):
@@ -72,7 +75,8 @@ def _wa(word):
 class Recommender:
     def __init__(self, recs_file=RECS_FILE, stock_fn=None, rng=None,
                  hybrid_file=HYBRID_FILE, same_file=SAME_FILE, cross_file=CROSS_FILE,
-                 orders_fn=None, home_model=None, empty_basket=None, lgbm=None, cart_mode=None):
+                 orders_fn=None, home_model=None, empty_basket=None, lgbm=None, cart_mode=None,
+                 newitem_mode=None, newitem=None):
         self.products = {p["id"]: p for p in PRODUCTS}   # 판매 상품 (pickup/catalog.py)
         self.recs = _load_json(recs_file, {})        # substitute, 예전 인기도
         hy = _load_json(hybrid_file, {})
@@ -125,6 +129,19 @@ class Recommender:
                       f" (빈 장바구니 {self.empty_basket})")
         if self.cart_mode != "A":
             print(f"[recommender] 장바구니 추천 방식 {self.cart_mode}")
+        # 장바구니 칸3 새 상품 칸 (NEWITEM_MODE). 데이터를 못 읽으면 sc
+        self.newitem_mode = newitem_mode or NEWITEM_MODE
+        self.newitem = newitem
+        self.newitem_fallback = 0                         # 새 상품 후보가 0개라 칸3을 sc 로 채운 횟수
+        if self.newitem_mode != "sc" and self.newitem is None:
+            from .rec_newitem import NewItemRanker
+            self.newitem = NewItemRanker.load(need_model=(self.newitem_mode == "lgbm"))
+            if self.newitem is None:
+                self.newitem_mode = "sc"
+            else:
+                used = "newpop" if self.newitem_mode == "lgbm" and self.newitem.model is None else self.newitem_mode
+                print(f"[recommender] 장바구니 칸3 새 상품 칸: {used}"
+                      + (" (lgbm 대신)" if used != self.newitem_mode else ""))
 
     # ------------------------------------------------------------ 도우미
     def stock(self, pid):
@@ -281,7 +298,31 @@ class Recommender:
             self._basket_history(basket, k, customer_id, now, seen, used_aisles, out, ctx)
         self._pick(self._related([basket[-1]], seen, ctx), n_last, seen, used_aisles, out)
         self._pick(self._related(basket, seen, ctx), k, seen, used_aisles, out)
-        return out + self._popular(k - len(out), seen, used_aisles, ctx)
+        out += self._popular(k - len(out), seen, used_aisles, ctx)
+        if self.cart_mode == "A" and self.newitem_mode != "sc" and self.newitem is not None and k >= 3:
+            out = self._newitem_slot(out, basket, customer_id, now)
+        return out
+
+    def _newitem_slot(self, out, basket, customer_id, now=None):
+        """칸1 · 칸2 는 그대로, 칸3 을 새 상품 후보 중 NEWITEM_MODE 1위로. 후보가 없거나 오류면 칸3 은 sc 그대로"""
+        head = out[:2]
+        try:
+            orders = (self.orders_fn(customer_id) or []) if (customer_id and self.orders_fn) else []
+            shown = [it["id"] for it in head]
+            cands = self.newitem.candidates(orders, basket, shown, lambda p: self.sellable(p))
+            ranked = self.newitem.rank(self.newitem_mode, orders, basket, cands, now or time.time(), self.stock)
+        except Exception as e:
+            print(f"[recommender] 새 상품 칸 실패 ({type(e).__name__}: {e}) → sc")
+            ranked = []
+        if not ranked:
+            self.newitem_fallback += 1
+            return out
+        pid, score, f = ranked[0]
+        mode = "newpop" if self.newitem_mode == "lgbm" and self.newitem.model is None else self.newitem_mode
+        basis = {"newitem_mode": mode, "item_new_pop": round(f["item_new_pop"], 4)}
+        if pid in self.newitem.tab.proxy:
+            basis["proxy"] = self.newitem.tab.proxy[pid]
+        return head + [self._item(pid, "N", NEWITEM_REASON[mode], round(score, 4), basis)] + out[3:]
 
     def _basket_history(self, basket, k, customer_id, now, seen, used_aisles, out, ctx):
         """장바구니 B · C · D: 손님 구매 이력으로 칸을 먼저 채움 (못 채운 칸은 for_basket 이 A 방식으로)"""

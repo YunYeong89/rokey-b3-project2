@@ -35,7 +35,7 @@ def summary(db_path):
     for algo, ev, n in rows:
         g.setdefault(algo, {"impression": 0, "click": 0, "purchase": 0})[ev] = n
     out = []
-    for algo in ("R", "L", "S", "C", "popular"):
+    for algo in ("R", "L", "S", "C", "N", "popular"):
         v = g.get(algo, {"impression": 0, "click": 0, "purchase": 0})
         imp = v["impression"]
         out.append((algo, imp, v["click"], v["purchase"], v["click"] / imp if imp else None,
@@ -55,6 +55,7 @@ def main():
     ap.add_argument("--home-model", choices=("r", "lgbm"), help="첫 화면 단골 추천 (기본: config.REC_HOME_MODEL)")
     ap.add_argument("--empty-basket", choices=("zero", "fill"), help="LGBM 빈 장바구니 (기본: config.REC_LGBM_EMPTY_BASKET)")
     ap.add_argument("--cart-mode", choices=("A", "B", "C", "D"), help="장바구니 추천 방식 (기본: config.REC_CART_MODE)")
+    ap.add_argument("--newitem-mode", choices=("sc", "sc_new", "newpop", "lgbm"), help="장바구니 칸3 새 상품 칸 (기본: config.NEWITEM_MODE)")
     ap.add_argument("--customers-cache", help="고른 손님 JSON (있으면 읽고, 없으면 만들어 저장)")
     args = ap.parse_args()
     if not args.instacart and not (args.customers_cache and os.path.exists(args.customers_cache)):
@@ -71,6 +72,8 @@ def main():
     os.environ["PICKUP_RUNTIME_DIR"] = out          # pickup 패키지를 import 하기 전에
     if args.home_model:
         os.environ["PICKUP_REC_HOME_MODEL"] = args.home_model
+    if args.newitem_mode:
+        os.environ["PICKUP_NEWITEM_MODE"] = args.newitem_mode
     if args.cart_mode:
         os.environ["PICKUP_REC_CART_MODE"] = args.cart_mode
     if args.empty_basket:
