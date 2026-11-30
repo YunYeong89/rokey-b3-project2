@@ -1,0 +1,7 @@
+# pickup_web 서버 (pip install -r requirements.txt)
+fastapi
+uvicorn
+qrcode[pil]
+# 선택: 첫 화면 LightGBM 추천 (config.REC_HOME_MODEL = "lgbm"). 없으면 경고만 찍고 R 로 동작
+lightgbm>=4.0
+numpy

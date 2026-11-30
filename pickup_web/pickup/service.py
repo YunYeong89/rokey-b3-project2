@@ -15,6 +15,7 @@ from .history import CustomerHistory
 from .inventory import Store
 from .orders import Orders, order_uid
 from .recommender import Recommender
+from .rec_lgbm import user_orders
 
 ACTIVE_STATES = ("checking", "picking", "need_choice")   # 로봇이 주문을 처리 중인 상태
 
@@ -45,7 +46,8 @@ class PickupService:
             "inventory_change", p, kind, shelf, wh, ref, note)
         self.track("startup", self.store.products, self.orders.orders)
         # 추천: 재고는 store 의 실시간 값 사용 (store.lock 을 잡은 상태에서 호출)
-        self.rec = Recommender(stock_fn=self.store.stock)
+        self.rec = Recommender(stock_fn=self.store.stock,       # orders_fn: REC_HOME_MODEL="lgbm" 일 때만 씀
+                               orders_fn=lambda cid: user_orders(self.history, cid))
         self.robot = None   # robot.connect_robot() 이 채움 (RobotLink / MockRobot)
         self.last_status = {}            # 주문별 마지막 로봇 상태 (음성 주문이 결과를 물어볼 때)
         self.bag_pending = {}            # 봉투 명령 req_id → {"event", "reply"}

@@ -30,6 +30,8 @@ pickup_web/
 │   ├── history.py         고객 구매 이력·추천 반응 (SQLite). CLI: python3 -m pickup.history
 │   ├── auth.py            로그인 계정·세션 (admin / user). CLI: python3 -m pickup.auth
 │   ├── recommender.py     추천 (Recommender.home / for_basket / substitute)
+│   ├── rec_lgbm.py        선택 옵션: 첫 화면 LightGBM 랭킹 (특징 계산 · 모델 점수, 아래 "LightGBM 첫 화면")
+│   ├── rec_newitem.py     선택 옵션: 장바구니 칸3 새 상품 칸 (아래 "새 상품 칸")
 │   ├── robot.py           웹 ↔ 로봇 연결: RobotLink(ROS2) / MockRobot(데모)
 │   ├── service.py         위를 하나로 묶은 서버 상태 (PickupService), 로봇 상태 처리
 │   └── api/               FastAPI 라우터 (화면별)
@@ -62,6 +64,7 @@ pickup_web/
 ## 실행
 ```bash
 pip install fastapi uvicorn "qrcode[pil]"   # 컨테이너 안이면 --break-system-packages
+# 또는 pip install -r requirements.txt  (첫 화면 LightGBM 옵션용 lightgbm 포함. 없어도 서버는 R 로 동작)
 # 또는 QR 패키지만 apt 로: sudo apt install python3-qrcode
 
 # 1) 로봇 없이 웹만 시연 (데모 로봇이 흉내 냄)
@@ -322,7 +325,7 @@ Instacart 주문 76,781건 (Validation 38,390 / Final Test 38,391), 11개 알고
 | `POST /api/rec_event` | 추천 클릭 기록 `{"event":"click","slot":"home"/"cart","product_id","algo","rec_id","rank"}` |
 | `GET /api/rec_stats` | (관리자) 화면(slot)·알고리즘별 노출 / 클릭 / 구매 수, CTR, 구매율 |
 
-추천 항목: `{"id", "name", "emoji", "reason", "algo": "R"/"S"/"C"/"popular", "level", "score", "basis": {"from", "confidence", "lift"}}`
+추천 항목: `{"id", "name", "emoji", "reason", "algo": "R"/"L"/"S"/"C"/"N"/"popular", "level", "score", "basis": {"from", "confidence", "lift"}}`
 (`level`은 예전 화면 색 이름과 호환: S=`strong`, C=`weak`, 인기=`popular`, R=`personal`)
 
 ### 고객 구매 이력 (`pickup/history.py`, `data/runtime/customer_history.db`)
@@ -348,7 +351,7 @@ python3 -m pickup.history events      # 추천 노출/클릭/구매 집계
 | `click` | 손님이 추천 카드·칩을 눌러 담을 때 |
 | `purchase` | 추천에서 담은 상품이 들어 있는 주문을 로봇이 완료했을 때 (주문의 `rec_attrib`로 연결) |
 
-`slot`(home / cart)과 `algo`(R / S / C / popular)별로 모아서 화면 분리 방식이 효과가 있는지 비교할 수 있습니다 (`GET /api/rec_stats`).
+`slot`(home / cart)과 `algo`(R / L / S / C / N / popular, L = LightGBM 옵션, N = 새 상품 칸)별로 모아서 화면 분리 방식이 효과가 있는지 비교할 수 있습니다 (`GET /api/rec_stats`).
 
 ### Mock 모드로 추천 시험
 ```bash
@@ -379,6 +382,124 @@ python3 web_server.py --mock
 - 새 4종은 기존 상품과 같은 Instacart 코너로 세분화됨 (과자 107, 초콜릿 45, 콜라 77, 요구르트 120) → `products.json`의 `aisle` 이름도 같게 맞춤
 - `product_mapping.csv`의 상품별 코너 id와 `hybrid_scores_optimized.json`의 `item_aisle`이 모두 일치함을 확인
 - `new_item`은 분석 데이터에 없음 (인기도 0)
+
+### 기본값과 선택 옵션 정리
+기본값: 첫 화면 `REC_HOME_MODEL="r"`, 장바구니 `REC_CART_MODE="A"`, 칸3 `NEWITEM_MODE="sc"` — 아래 선택 옵션은 모두 설정(환경변수)으로 계속 고를 수 있습니다.
+
+새 상품 모드(R+lgbm 등)는 오프라인에서 새 상품 Hit@3이 높았지만(S→C 25.0% → LGBM 36.0%),
+웹 재생에서는 A가 전체 CTR·묶음 적중·새 상품 클릭 모두 높아 기본값은 A로 유지한다.
+
+| 웹 재생 (손님 1,000명 × seed 1·2·3, seed 간 범위) | 전체 CTR | 묶음 적중 | 새 상품 클릭 |
+|---|---|---|---|
+| A (기본) | 4.8% ~ 5.7% | 12.9% ~ 15.7% | 57 ~ 76 |
+| R+sc_new | 2.0% ~ 2.4% | 5.8% ~ 7.0% | 36 ~ 52 |
+| R+newpop | 2.0% ~ 2.5% | 6.0% ~ 7.4% | 38 ~ 52 |
+| R+lgbm | 2.5% ~ 2.6% | 7.3% ~ 7.7% | 50 ~ 62 |
+
+재생 결과 파일 (git 제외 — 다시 만들려면 아래 비교 스크립트 실행):
+- 첫 화면 R / LGBM: `analysis/recommender/lgbm_v1/replay_compare.md` (표는 커밋됨, 원본 기록은 `data/rec_compare/s<seed>_*/`)
+- 장바구니 A / B / C / D: `data/rec_compare/compare_cart.md` (표는 `replay_compare.md` 의 '장바구니' 절에도)
+- 칸3 새 상품 칸 (NEWITEM_MODE): `data/rec_compare/newitem/newitem_ab.csv`, `newitem_ab.html`
+- R 1칸 + 새 상품 2칸 (REC_CART_MODE R+…): `data/rec_compare/newitem_r/newitem_r.csv`, `newitem_r.html`, `newitem_r_check.csv`
+
+### 선택 옵션: LightGBM 첫 화면 (`REC_HOME_MODEL`, `pickup/rec_lgbm.py`)
+05번 노트북(`analysis/05_LightGBM_Ranking.ipynb`, 결과 `analysis/recommender/lgbm_v1/`)의 LambdaRank 모델로
+**단골 손님 첫 화면의 R 3자리** 순서를 정합니다. 인기 상품 2자리, 처음 온 손님(인기순), 장바구니 추천은 그대로입니다.
+
+| 설정 (`pickup/config.py`) | 값 | 환경변수 |
+|---|---|---|
+| `REC_HOME_MODEL` | `"r"` 재구매율 (기본) / `"lgbm"` LightGBM | `PICKUP_REC_HOME_MODEL` |
+| `REC_LGBM_EMPTY_BASKET` | `"zero"` 장바구니 특징 0 (기본) / `"fill"` 학습 평균 | `PICKUP_REC_LGBM_EMPTY_BASKET` |
+
+```bash
+pip install lightgbm
+PICKUP_REC_HOME_MODEL=lgbm python3 web_server.py --mock      # 서버 로그: "[recommender] 첫 화면 단골 추천: LightGBM (빈 장바구니 zero)"
+```
+- 추천 기록 `algo` 는 **`L`** → 분석 탭 · `rec_stats` 에서 R 과 나뉘어 보임. 화면 색은 R 과 같은 단골 카드
+- 화면 문구는 시간 특징으로: "지난번 구매 후 2번째 주문 · 12일 — 평소 이맘때 다시 사셨어요" (`due_ratio` 0.7~1.5), 1.5 넘으면 "— 평소보다 오래됐어요", 산 적 없으면 "처음 사 보는 상품 · 구매 패턴 추천"
+- 모델의 27개 상품군에 없는 상품
+  - **proxy** (`products.json` 의 `lgbm_proxy`): `cider` → `cola`, `pepero` → `choco_box`. 상품군 특징(`item`, `popularity`, S · C)은 proxy 것, 이력 특징은 그 상품 자체 구매 이력.
+    장바구니 특징도 상품군 단위 (후보와 같은 상품군은 장바구니에서 뺌 — 학습 때 후보 상품군은 장바구니에 없었음)
+  - 점수가 같으면 (예: 사이다 · 콜라 둘 다 산 적 없어 특징이 같을 때) 인기도(특징값) → 재고 많은 쪽 → 상품 id 순
+  - proxy 도 없는 상품(`pineapple`, `new_item`)은 **R 로 끼워 넣기**: 그 상품의 R 이 LGBM 3자리 중 R 이 가장 낮은 상품보다 높으면 그 자리를 바꿈 (같으면 안 바꿈). LGBM 이 3자리를 못 채우면 R 순으로 채움
+- **lightgbm 이 없거나 모델 파일(`data/recommend/lgbm_v1/`)을 못 읽으면** 경고 한 줄만 찍고 R 로 동작. 점수 계산 중 오류가 나도 그 요청은 R
+- cold 모델(`model_cold.txt`, 이력 · 시간 특징을 NaN)은 비교용으로만 읽어 둠 (`LGBMHome.score(..., model="cold")`)
+- 장바구니가 빈 첫 화면: 학습 때는 장바구니에 1개 이상 있었음 → `zero` 는 basket_size=0 (학습에 없던 값), `fill` 은 학습 평균 (`lgbm_basket_means.json`, 노트북 출력 `describe()` 의 mean)
+
+특징 20개 (`data/recommend/lgbm_v1/lgbm_features.json` 순서, 노트북과 같은 정의). 주문 1..n = 이 웹의 구매 완료 · 수령 주문, 지금 = n+1번째 주문
+
+| 묶음 | 특징 | 뜻 |
+|---|---|---|
+| 상품 | `item`(범주형), `popularity` | 상품군 번호, Instacart 주문 중 그 상품군이 든 비율 |
+| 이력 | `R`, `cnt`, `n_prior_orders`, `user_mapped_per_order` | 산 주문 비율, 산 주문 수, 지난 주문 수 n, 주문당 모델 상품군 수 |
+| 시간 | `last_gap` | 지금 주문 번호 − 마지막으로 산 주문 번호 |
+| | `days_since` | 마지막으로 산 뒤 지난 날짜 |
+| | `mean_interval`, `due_ratio` | (마지막 − 처음 산 날) / (산 횟수 − 1) (2번 이상), `days_since / mean_interval` |
+| | `days_since_prior_order`, `dow`, `hour` | 지난 주문 뒤 날짜, 요일(0=일요일), 시간 (한국 시간) |
+| 장바구니 | `S`, `C`, `S_evidence`, `C_evidence`, `lift_max`, `same_aisle_in_basket`, `basket_size` | 04번 S · C 점수 평균과 근거 수, 다른 코너 lift 최댓값, 같은 코너 상품 수, 담은 수 |
+
+- 날짜는 Instacart `days_since_prior_order` 처럼 주문 사이 간격을 하루 단위로 반올림하고 30일에서 자른 뒤 누적
+- 산 적 없는 상품은 `cnt` 0, `R` 0, 시간 특징 NaN (노트북과 같음). S · C · lift 는 `hybrid_scores_optimized.json` / `cross_aisle_scores.json` (노트북 공식으로 다시 계산해 같음을 확인)
+
+05번 결과 (Instacart test 38,391건, Hit@3)
+
+| 대상 | 기존 | LightGBM |
+|---|---:|---:|
+| 이력 있는 손님 | R 62.94% | **64.91%** (시간 특징 뺀 모델 63.39%) |
+| 처음 온 손님 (모의) | 인기순 35.92% | 36.55% (cold) |
+
+중요 특징 (gain): `last_gap` 37.3%, `R` 28.3%, `days_since` 9.0%, `item` 6.6%
+
+웹 재생 비교 (같은 손님으로 R / LGBM(zero) / LGBM(fill)):
+```bash
+python3 replay_instacart.py --instacart data/instacart --keep-gaps --home-model lgbm --fresh   # 한 방식만
+python3 compare_rec_home.py --instacart data/instacart --customers 300 --seeds 1 2 3          # 표: data/rec_compare/compare.md
+```
+`--keep-gaps`: 과거 주문 시각을 Instacart 주문 간격(일) 그대로 (0일 = 같은 날 1시간 전) → 웹에서 다시 계산한 간격이 Instacart 값과 같음. 결과 표는 `analysis/recommender/lgbm_v1/replay_compare.md`
+
+### 선택 옵션: 장바구니 칸3 '새 상품 칸' (`NEWITEM_MODE`, `pickup/rec_newitem.py`)
+Colab 06번(`analysis/06_NewItem_Embedding_LightGBM.ipynb`, 결과 `analysis/recommender/newitem_v1/`). 장바구니 방식 A 에서 **칸1 · 칸2 는 그대로**(방금 담은 상품 S→C), **칸3 만** 바꿉니다.
+
+| `NEWITEM_MODE` (환경변수 `PICKUP_NEWITEM_MODE`) | 칸3 |
+|---|---|
+| `"sc"` (기본) | 장바구니 전체 S→C — 지금 그대로 |
+| `"sc_new"` | 새 상품 후보 중 S×100 + C + 0.001×인기 |
+| `"newpop"` | 새 상품 후보 중 `item_new_pop` (첫 주문이 아닌 주문에서 처음 산 비율) |
+| `"lgbm"` | 새 상품 후보 중 `model_newitem.txt` 점수 (lightgbm 을 못 불러오면 `newpop`, 로그 한 줄) |
+
+```bash
+PICKUP_NEWITEM_MODE=lgbm python3 web_server.py --mock    # 로그: "[recommender] 장바구니 칸3 새 상품 칸: lgbm"
+```
+- **새 상품 후보** = 산 적 없고, 장바구니에 없고, 재고 있고, 칸1 · 칸2 에 없는 상품. 모델 27개 상품군 + proxy(`cider`→`cola`, `pepero`→`choco_box`). `pineapple` · `new_item` 은 데이터가 없어 후보에서 빠짐
+- 후보가 0개(또는 오류)면 칸3 은 `sc` 그대로 (`Recommender.newitem_fallback` 에 횟수). 동점은 인기도 → 재고 → 상품 id
+- 칸3 추천 기록 `algo` 는 **`N`** (분석 탭에서 "N · 새 상품 칸"). 비회원 · 이력 없는 손님도 같은 규칙 (이력 · 손님 취향 특징은 0)
+- 웹이 읽는 파일: `data/recommend/newitem_v1/` (`model_newitem.txt`, `newitem_features.json`, `item_vectors.json`, `item_new_pop.json`)
+- 특징 22개 (노트북 `score_table` 과 같은 정의, 테스트로 1e-5 안 일치 확인): 상품(`item`, `popularity`, `item_new_pop`), 장바구니(S · C … `basket_size`, `rec_lgbm` 계산 재사용),
+  이력(`hist_S` · `hist_C` = R 가중 평균 같은/다른 코너 점수, `hist_lift_max`), 임베딩(`emb_basket` 장바구니 벡터 합과 코사인, `emb_basket_max`, `emb_user` R 가중 벡터와 코사인),
+  손님(`n_prior_orders`, `user_distinct`, `user_new_rate` = 산 상품군 수 / 상품군별 산 주문 수 합, `days_since_prior_order`, `dow`, `hour`)
+- 웹 재생 비교: `python3 compare_rec_newitem.py --instacart data/instacart --customers 1000 --seeds 1 2 3` → `data/rec_compare/newitem/newitem_ab.csv`, `newitem_ab.html` (git 제외)
+
+### 비교 실험용: 장바구니 3칸 방식 (`REC_CART_MODE`, 환경변수 `PICKUP_REC_CART_MODE`, 기본 `"A"`)
+| 값 | 3칸 |
+|---|---|
+| `A` | 지금 방식 (방금 담은 상품 S→C 2칸 + 장바구니 전체 1칸) |
+| `B` | 예전에 산 상품(R 순) 먼저, 남는 칸은 A |
+| `C` | 1칸 가장 최근에 산 상품 + 1칸 S→C + 1칸 안 사 본 인기 상품 |
+| `D` | 1칸 LGBM 상위 예전 구매(실제 장바구니 특징) + 1칸 S→C + 1칸 안 사 본 인기 상품 (lightgbm 없으면 1칸은 C 처럼) |
+
+비회원 · 이력 없는 손님은 모든 방식에서 A. 칸을 못 채우면 A 방식 → 인기 상품으로.
+
+R 1칸 + 새 상품 2칸 (같은 `REC_CART_MODE`):
+| 값 | 3칸 |
+|---|---|
+| `R+sc_new` | R 1칸 + 새 상품 후보 중 S×100 + C + 0.001×인기 2칸 |
+| `R+newpop` | R 1칸 + 새 상품 후보 중 `item_new_pop` 2칸 |
+| `R+lgbm` | R 1칸 + 새 상품 후보 중 `model_newitem` 2칸 (lightgbm 없으면 newpop) |
+
+- R 칸: 장바구니에 없고 재고 있는 산 상품 중 R 1위 (동점 인기 → 재고 → id). 세 모드가 같은 규칙이라 같은 손님 · 같은 장바구니면 같은 상품. 추천 기록 `algo` R
+- 새 상품 2칸: 산 적 없고, 장바구니에 없고, 재고 있고, R 칸 상품이 아닌 것 (`NEWITEM_MODE` 와 같은 후보 · 점수, `algo` N). 코너 1개 제한은 없음
+- R 후보가 없으면(새 손님 · 비회원 등) R 칸도 새 상품으로 (`Recommender.r_fallback`), 새 상품이 모자라면 A 방식으로 채움 (`new_short`)
+- 비교: `python3 compare_rec_newitem_r.py --customers 1000 --seeds 1 2 3` → `data/rec_compare/newitem_r/newitem_r.csv`, `newitem_r.html`, `newitem_r_check.csv` (git 제외) 비교: `python3 compare_rec_cart.py --instacart data/instacart --customers 1000 --seeds 1 2 3` (표: `data/rec_compare/compare_cart.md`)
 
 ## 상품 바꾸기
 `data/products.json` 하나만 고치면 서버·로봇 노드·브라우저 데모에 함께 반영됩니다.

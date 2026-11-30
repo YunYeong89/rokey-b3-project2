@@ -15,7 +15,9 @@
                  로봇 기록은 만들지 않음 (Instacart 에는 로봇이 없음): Analytics.robot_status 가 replay 를 건너뜀
                  -> 로봇 탭에서 replay 를 고르면 '재생 데이터에는 로봇 기록이 없어요'
 4) 시각          주문 시각 = Instacart order_dow(0=일요일로 봄) · order_hour_of_day, 날짜는 최근 N일에 펼침
-                 과거 주문은 days_since_prior_order 를 거슬러 올라가 시각을 정함
+                 과거 주문은 days_since_prior_order 를 거슬러 올라가 시각을 정함 (간격 0일은 반나절로)
+                 keep_gaps=True (--keep-gaps): 간격을 정확히 그 날짜 수만큼 (0일 = 같은 날 1시간 전) -> 웹에서 다시 계산한
+                 주문 사이 날짜(pickup/rec_lgbm.day_gap)가 Instacart days_since_prior_order 와 같아짐 (LGBM 시간 특징용)
                  재생하는 동안 time.time 을 그 시각으로 바꿔 끼움 (웹 코드는 모두 time.time() 으로 시각을 기록)
 수량은 Instacart 에 없으므로 상품마다 1개. 같은 우리 상품으로 바뀐 Instacart 상품이 여러 개면 1개로 합침
 """
@@ -151,7 +153,8 @@ def target_time(order, days, rnd, now):
 
 
 # ------------------------------------------------------------------ 재생
-def replay(svc, customers, days=30, seed=42, now=None, log=print):
+def replay(svc, customers, days=30, seed=42, now=None, log=print, keep_gaps=False, basket_log=None):
+    """basket_log: 파일 경로면 장바구니 추천마다 {"customer_id", "rec_id", "basket", "items"} 를 JSON 한 줄씩 (비교 확인용)"""
     """customers: load_customers() 결과. svc: PickupService (robot 은 ReplayRobot 으로 바꿈) -> 요약 dict"""
     rnd = random.Random(seed)
     now = now or time.time()
@@ -164,27 +167,35 @@ def replay(svc, customers, days=30, seed=42, now=None, log=print):
     plan.sort(key=lambda x: x[0])
     stats = defaultdict(int)
     clock = Clock(now)
+    blog = open(basket_log, "w", encoding="utf-8") if basket_log else None
     with mock.patch.object(time, "time", clock):
         for i, (t, c) in enumerate(plan, 1):
             cid = f"ic{c['user_id']}"
-            _write_history(svc, an, cid, c, t, stats)
+            _write_history(svc, an, cid, c, t, stats, keep_gaps)
             clock.t = t
-            _replay_order(svc, cid, c["target"]["items"], clock, rnd, stats)
+            _replay_order(svc, cid, c["target"]["items"], clock, rnd, stats, blog)
             if i % 50 == 0:
                 log(f"[replay] {i}/{len(plan)}명 재생")
+    if blog:
+        blog.close()
     return dict(stats)
 
 
-def _write_history(svc, an, cid, c, t, stats):
-    """과거 주문: 다음 주문까지의 간격을 거슬러 올라가 시각을 정하고 구매 이력 · 분석 주문으로 (수령 완료)"""
-    ts = t
-    gaps = c["gaps_after"]
-    hist = c["history"]
-    times = []
-    for k in range(len(hist) - 1, -1, -1):          # 마지막 과거 주문부터 거꾸로
-        ts -= max(gaps[k], 0.5) * 86400
+def history_times(t, gaps_after, n_hist, keep_gaps=False):
+    """과거 주문 n_hist 개의 시각: 재생 주문 시각 t 에서 다음 주문까지의 간격을 거꾸로 빼 나감"""
+    ts, times = t, []
+    for k in range(n_hist - 1, -1, -1):             # 마지막 과거 주문부터 거꾸로
+        g = gaps_after[k]
+        ts -= (g * 86400 if g >= 1 else 3600) if keep_gaps else max(g, 0.5) * 86400
         times.append(ts)
     times.reverse()
+    return times
+
+
+def _write_history(svc, an, cid, c, t, stats, keep_gaps=False):
+    """과거 주문: 다음 주문까지의 간격을 거슬러 올라가 시각을 정하고 구매 이력 · 분석 주문으로 (수령 완료)"""
+    hist = c["history"]
+    times = history_times(t, c["gaps_after"], len(hist), keep_gaps)
     for k, (o, ts) in enumerate(zip(hist, times)):
         if len(o["items"]) < MIN_ITEMS:
             continue
@@ -221,13 +232,13 @@ def _click(svc, cid, slot, it, rec_id, rank):
                              "rec_id": rec_id, "rank": rank, "customer_id": cid, "source": svc.mode}])
 
 
-def _replay_order(svc, cid, target, clock, rnd, stats):
+def _replay_order(svc, cid, target, clock, rnd, stats, blog=None):
     want = set(target)
     basket, attrib = [], {}
     _top_up(svc, [p["id"] for p in PRODUCTS])   # 추천 후보도 재고가 있어야 나오므로 전체 상품
     # 첫 화면 (api/recommend.py recommend_home 과 같은 순서)
     st = svc.hist("stats", cid) or {"n_orders": 0}
-    items, rid = svc.serve_rec("home", cid, lambda: svc.rec.home(history=st, exclude=[]))
+    items, rid = svc.serve_rec("home", cid, lambda: svc.rec.home(history=st, exclude=[], customer_id=cid))
     for rank, it in enumerate(items, 1):
         stats[f"imp_home_{it['algo']}"] += 1
         if it["id"] in want and it["id"] not in basket:
@@ -240,7 +251,11 @@ def _replay_order(svc, cid, target, clock, rnd, stats):
         if pid in basket:
             continue
         basket.append(pid)
-        items, rid = svc.serve_rec("cart", cid, lambda: svc.rec.for_basket(list(basket)))
+        items, rid = svc.serve_rec("cart", cid, lambda: svc.rec.for_basket(list(basket), customer_id=cid))
+        if blog:
+            import json
+            blog.write(json.dumps({"customer_id": cid, "rec_id": rid, "basket": list(basket),
+                                   "items": [[it["id"], it["algo"]] for it in items]}, ensure_ascii=False) + "\n")
         clock.advance(rnd.uniform(5, 20))
         for rank, it in enumerate(items, 1):
             if it["id"] in want and it["id"] not in basket:
