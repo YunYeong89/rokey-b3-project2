@@ -1,7 +1,7 @@
 # test04 (나랑드 사이다 캔) 실측값과 결과
 
 세션: `test4_scan`(정방향 21장), `test4_1_scan`(뒤집음 19장). 2026-11-30 촬영.
-원본 촬영(`view-*.npz`, 약 34 MB)은 포함하지 않았다.
+원본 촬영은 `raw/`에 있다(40장, 33 MB). 각 파일에는 카메라 좌표 점군, BASE 변환, 시각, 프레임 이름만 있고 이미지는 없다.
 
 ## 실측값
 
@@ -33,3 +33,19 @@
 
 이 캔의 치수로 만든 자동 교시 계획(고도 60/50/40도, 34/36곳). 촬영 결과가 아니다.
 계획은 만들 때의 URDF에 묶여 있어 다른 컴퓨터에서는 거부되므로 **기록용**이다. 실행하려면 다시 계획한다.
+
+## 다시 실행
+
+`product_scan_3d` 폴더에서 실행한다. 결과는 새 폴더(`data/`, git 제외)에 저장된다.
+
+```bash
+# 실측 기준 모델
+.venv/bin/product-scan merge --method model --product narangd_cider --config config/scan.toml \
+  --up results/test04/raw/test4_scan --down results/test04/raw/test4_1_scan --output data/test04_model \
+  --camera-correction-up config/camera_correction_test4.json --camera-correction-down config/camera_correction_test4.json
+
+# 회전체 병합 (불일치를 무시한 확인용)
+.venv/bin/product-scan merge --method round --allow-mismatch --config config/scan.toml \
+  --up results/test04/raw/test4_scan --down results/test04/raw/test4_1_scan --output data/test04_round \
+  --camera-correction-up config/camera_correction_test4.json --camera-correction-down config/camera_correction_test4.json
+```
