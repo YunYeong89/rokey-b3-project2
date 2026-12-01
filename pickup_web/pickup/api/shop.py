@@ -1,6 +1,7 @@
 """손님 주문: 상품 목록, 주문, 로봇 진행 상황, 재고 부족 시 선택"""
 from fastapi import APIRouter, Depends, HTTPException
 
+from ..catalog import with_image
 from ..history import clean_customer_id
 from ..service import BusyError
 from .auth import current_user
@@ -14,7 +15,8 @@ def build(svc):
     @r.get("/api/products")
     def products():
         with store.lock:
-            return {"products": store.products, "mode": svc.mode}
+            products = [with_image(p) for p in store.products]   # image: 사진이 있는 상품만
+        return {"products": products, "mode": svc.mode}
 
     @r.post("/api/order")
     def order(req: OrderReq, user=Depends(current_user)):
