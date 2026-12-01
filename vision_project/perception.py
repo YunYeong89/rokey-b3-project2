@@ -86,6 +86,7 @@ class DetectionPipeline:
             from vision_project.background import BackgroundFilter
             self.background = BackgroundFilter()
         self.gripper_region = None
+        self.gripper_filter = None
         if args.gripper_mask:
             self.gripper_region = cv2.imread(str(args.gripper_mask), cv2.IMREAD_GRAYSCALE)
             if self.gripper_region is None:
@@ -123,6 +124,8 @@ class DetectionPipeline:
 
     def filter(self, masks, depth, intrinsics, pose, foreground=None):
         near = (depth > 0) & (depth < self.args.minimum_depth)
+        if self.gripper_filter is not None:
+            near |= self.gripper_filter(depth)
         if self.gripper_region is not None:
             if self.gripper_region.shape != depth.shape:
                 raise ValueError('Gripper mask resolution does not match the RGB-D stream')
@@ -403,12 +406,16 @@ def create_parser():
     parser.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')
     parser.add_argument('--motion-timeout', type=float, default=120)
     parser.add_argument('--settle', type=float, default=.5)
-    parser.add_argument('--grasp', action='store_true', help='Scan -> scan 2 -> actual pre-grasp RGB-D -> final grasp plans.')
+    parser.add_argument('--grasp', action='store_true', help='Scan -> scan 2 -> centered pre-grasp RGB-D -> final grasp plans.')
     parser.add_argument('--pick', action='store_true', help='Execute the final grasp, lift 10 mm and retreat 150 mm; implies --grasp/--scan.')
     parser.add_argument('--grasp-backend', choices=('dino',), default='dino')
     parser.add_argument('--top-k', type=int, default=3)
     parser.add_argument('--positions', type=int, default=30)
     parser.add_argument('--grasp-frames', type=int, default=5)
+    parser.add_argument('--observation-min-distance', type=float, default=.35,
+                        help='Minimum depth in meters of the selected object during centered pre-grasp observation.')
+    parser.add_argument('--observation-fill', type=float, default=.7,
+                        help='Fraction of the image available to the selected object during centered observation.')
     parser.add_argument('--shelf-normal', type=float, nargs=3, default=(0., 1., 0.), metavar=('X', 'Y', 'Z'))
     parser.add_argument('--gripper-ip', default='192.168.1.1')
     parser.add_argument('--gripper-port', type=int, default=502)

@@ -142,7 +142,8 @@ def fake_node(pick=False):
             gap=.09, terms=dict(label='spam-0', pick_allowed=not observe_only))]
     detector.engine = SimpleNamespace(configure=lambda *args: None, tf=None, surfaces=lambda *args, **kw: np.ones((10, 3)),
         observation_validator=lambda *args: (lambda q: True), plan=plan, best=lambda p: p[0],
-        payload=lambda plans: [dict(label='spam-0', pick_allowed=p.terms['pick_allowed']) for p in plans], stats={})
+        payload=lambda plans: [dict(label='spam-0', pick_allowed=p.terms['pick_allowed']) for p in plans], stats={},
+        diagnostics={'spam-0': {'usable_depth_ratio': .9, 'fused_points': 250}})
     detector.node = SimpleNamespace(get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=source.stamp_ns)))
     detector.rg = SimpleNamespace(get_width=lambda: 80., status_word=lambda: 2)
     detector.grip = lambda width=None: events.append(('grip', width))
@@ -228,6 +229,7 @@ class StateTests(unittest.TestCase):
         self.assertFalse(any(name == 'grip' and value is None for name, value in events))
         self.assertEqual(len([x for x in events if x[0] == 'path']), 1)
         self.assertFalse(node.result['detection_only'])
+        self.assertEqual(node.result['observation_quality']['spam-0']['fused_points'], 250)
         json.dumps(node.result)
 
     def test_pick_closes_after_reach_and_splits_lift_retreat(self):
@@ -253,6 +255,8 @@ class StateTests(unittest.TestCase):
         node.process((node.source.bgr, node.source.depth))
         self.assertEqual(node.state, 'error')
         self.assertIn('moved during', node.result['error'])
+        self.assertEqual(node.result['state_at_failure'], 'fine')
+        self.assertIn('spam-0', node.result['observation_quality'])
         self.assertFalse(any(e[0] == 'grip' for e in events))
 
     def test_observation_only_cannot_execute(self):

@@ -24,7 +24,7 @@ from scipy.spatial import ConvexHull, cKDTree
 
 from vision_project.environment import table_bounds
 from vision_project.robot import (BASE, FLANGE, GRIPPER, GRIPPER_BASE, PADS, JOINTS,
-                                  TCP, ROBOT, eased, solve_ik, configure_camera)
+                                  TCP, ROBOT, eased, solve_ik, configure_camera, observation_view)
 
 UP = np.array([0.0, 0.0, 1.0])
 UP_LIMIT = np.cos(np.radians(75))  # approach . up above this rises more than 15 deg: a grasp from below
@@ -485,6 +485,7 @@ class GraspPlanner:
         self.shelf_normal = normal / np.linalg.norm(normal)
         self.top_pinch = False
         self.observe_only = False
+        self.observation = None  # intrinsics, image shape, minimum object depth, image fill
         self.section = None
         _, _, _, gaps, (self.half, low, high) = fingers()
         order = np.argsort(gaps)
@@ -697,27 +698,37 @@ class GraspPlanner:
         candidates = self.candidates(point, a0, solid, surface, major)
         self.stats['candidates'] += len(candidates)
         if self.observe_only:
-            # Only the observation motion is executable at scan 2. The grasp,
-            # closure and extraction are checked after obtaining frontal RGB-D.
-            for tcp, gap, width, align, center, offset in candidates:
-                pre = straight(tcp, -PRE * tcp[None, :3, 2])[0]
+            # Center the selected individual object using the camera extrinsics. Its final horizontal
+            # entry pose is planned only after fresh RGB-D at this checked observation configuration.
+            if self.observation is None:
+                raise ValueError('Centered pre-grasp observation requires camera intrinsics and image shape')
+            intrinsics, shape, near, fill = self.observation
+            for tcp, gap, width, align, center, offset in candidates[:1]:
                 scene.open(gap)
-                if scene.hand(pre, ignore=owner).min() < HAND_GAP:
-                    self.stats['observation: hand'] += 1
-                    continue
-                for q in self.tf.solve(pre @ self.tf.tcp_camera, joints, starts=16)[:3]:
-                    if not all(self.clear(scene, eased(joints, q, s), ARM_GAP, start, owner)
-                               for s in np.linspace(1, 0, PATH_SAMPLES)):
-                        self.stats['observation: transit'] += 1
-                        continue
-                    joint = float(abs(q-joints).max())
-                    self.stats['observation: pose'] += 1
-                    return GraspPose(point, center, tcp, gap, scene.open(gap), q,
-                                     np.empty((0, len(joints))), np.empty((0, len(joints))), heat,
-                                     dict(heat=heat, align=align, axis=1-abs(tcp[:3, 1] @ major),
-                                          clear=HAND_GAP, offset=offset, joint=joint,
-                                          width_m=float(width), opening_extra_m=float(gap-width),
-                                          observation_only=True))
+                for back in np.arange(0., .201, .05):
+                    for tilt in np.radians((0, 10, 20, 30)):
+                        direction = np.cos(tilt)*a0-np.sin(tilt)*UP
+                        camera = observation_view(surface[0], intrinsics, shape, direction, near+back, fill)
+                        observation_tcp = camera @ np.linalg.inv(self.tf.tcp_camera)
+                        if scene.hand(observation_tcp).min() < HAND_GAP:
+                            self.stats['observation: hand'] += 1
+                            continue
+                        solutions = self.tf.solve(camera, joints, starts=16)[:3]
+                        if not solutions:
+                            self.stats['observation: IK'] += 1
+                        for q in solutions:
+                            if not all(self.clear(scene, eased(joints, q, s), ARM_GAP, start)
+                                       for s in np.linspace(1, 0, PATH_SAMPLES)):
+                                self.stats['observation: transit'] += 1
+                                continue
+                            joint = float(abs(q-joints).max())
+                            self.stats['observation: pose'] += 1
+                            return GraspPose(point, center, tcp, gap, scene.open(gap), q,
+                                             np.empty((0, len(joints))), np.empty((0, len(joints))), heat,
+                                             dict(heat=heat, align=align, axis=1-abs(tcp[:3, 1] @ major),
+                                                  clear=HAND_GAP, offset=offset, joint=joint,
+                                                  width_m=float(width), opening_extra_m=float(gap-width),
+                                                  observation_camera=camera.tolist(), observation_only=True))
             return None
         if candidates:
             blocked = scene.blocked(np.array([row[0] for row in candidates]), ignore=owner)

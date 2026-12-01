@@ -1,4 +1,4 @@
-"""ROS robot flow: scan 1 -> scan 2 -> actual pre-grasp RGB-D -> checked DINOv3 grasp.
+"""ROS robot flow: scan 1 -> scan 2 -> centered pre-grasp RGB-D -> checked DINOv3 grasp.
 
 --scan keeps detection-only observation; --grasp plans and re-observes; --pick executes once.
 """
@@ -146,10 +146,11 @@ class GraspDetector(ObjectDetector):
                         self.grip(self.selected.gap*1000)
                         self.robot.move_path(self.selected.pre)
                         self.settle_after_motion('grasp_refine')
-                        return bgr, 'At actual pre-grasp; waiting for fresh RGB-D to refine the grasp'
+                        return bgr, 'At centered pre-grasp observation; waiting for fresh RGB-D to refine the grasp'
                     self.plan_joints = joints.copy()
                     payload.update(detection_only=False, grasp_backend='dino', grasps=self.engine.payload(self.plans),
                                    selected_grasp=self.engine.payload([self.selected])[0], state='grasp_ready', ready=True,
+                                   observation_quality=getattr(self.engine, 'diagnostics', {}),
                                    capture_stamp_ns=self.source.stamp_ns)
                     self.state = 'grasp_ready'
                     if self.args.pick:
@@ -166,9 +167,13 @@ class GraspDetector(ObjectDetector):
             self.publish(overlay, payload)
             return overlay, f'{self.state}: {len(result.masks)} detections, {payload["clusters"]} groups'
         except (ValueError, RuntimeError, TimeoutError, ConnectionError) as error:
+            failed_stage = self.state
             self.state = 'error'
             payload = empty_payload('error')
             payload['error'] = str(error)
+            payload['state_at_failure'] = failed_stage
+            if self.engine is not None:
+                payload['observation_quality'] = getattr(self.engine, 'diagnostics', {})
             self.publish(bgr, payload)
             print(f'Detection stopped: {error}', flush=True)
             return bgr, str(error)
@@ -273,6 +278,9 @@ def parse_args():
     args.scan = args.scan or args.grasp
     if min(args.top_k, args.positions, args.grasp_frames) < 1:
         parser.error('--top-k, --positions and --grasp-frames must be positive')
+    if (not np.isfinite(args.observation_min_distance) or args.observation_min_distance <= 0
+            or not 0 < args.observation_fill < 1):
+        parser.error('--observation-min-distance must be positive and --observation-fill must be between 0 and 1')
     return args
 
 

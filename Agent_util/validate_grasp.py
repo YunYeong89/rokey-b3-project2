@@ -21,14 +21,97 @@ if not os.environ.get('VISION_TEST_INSTALLED'):
     sys.path.insert(0, str(ROOT))
 from vision_project import calibration
 from vision_project.environment import table_bounds
-from vision_project.grasp import GraspEngine
+from vision_project.grasp import GraspEngine, GripperMask, fuse, observation_quality
 from vision_project.perception import create_parser, DetectionResult, tracked_objects
-from vision_project.planning import (Centroid, GraspPlanner, PlanningScene, PRE, LIFT, STEPS, UP,
+from vision_project.planning import (Centroid, GraspPlanner, PlanningScene, PRE, LIFT, STEPS, UP, HAND_GAP, ARM_GAP,
                                      grasp_centroids, scene_clouds)
-from vision_project.robot import CameraGeometry, ModelKinematics, HOME_J, task_pose, matrix
+from vision_project.robot import CameraGeometry, ModelKinematics, HOME_J, SCAN_J, task_pose, matrix, observation_view, eased
 
 
 class GeometryTests(unittest.TestCase):
+    def test_individual_object_observation_centers_and_fits_visible_bounds(self):
+        intrinsics, shape = (610., 600., 318., 242.), (480, 640)
+        for size in ((.08, .03, .03), (.10, .06, .10), (.05, .04, .24)):
+            with self.subTest(size=size):
+                target = np.array(np.meshgrid(*[[-v/2, v/2] for v in size])).reshape(3, -1).T
+                target += [.2, -.6, .25]
+                for direction in (np.array([0., -1., 0.]), np.array([0., -1., -.3])):
+                    camera = observation_view(target, intrinsics, shape, direction)
+                    local = (target-camera[:3, 3]) @ camera[:3, :3]
+                    center = (target.min(0)+target.max(0))/2
+                    np.testing.assert_allclose((center-camera[:3, 3]) @ camera[:3, :2], 0., atol=1e-12)
+                    self.assertGreaterEqual(local[:, 2].min(), .35-1e-12)
+                    pixels = local[:, :2]/local[:, 2:]*intrinsics[:2]+intrinsics[2:]
+                    border = np.array([min(intrinsics[2], shape[1]-1-intrinsics[2]),
+                                       min(intrinsics[3], shape[0]-1-intrinsics[3])])*.7
+                    self.assertTrue((abs(pixels-intrinsics[2:]) <= border+1e-9).all())
+
+    def test_gripper_cutoff_does_not_remove_near_object_outside_gripper(self):
+        mask = GripperMask.__new__(GripperMask)
+        mask.region = np.array([[False, True, False, False]])
+        mask.minimum_depth, mask.near = .2, .262
+        np.testing.assert_array_equal(mask(np.array([[.24, .24, .19, .4]])), [[False, True, True, False]])
+
+    def test_configure_keeps_sensor_minimum_separate_from_gripper_depth(self):
+        args = create_parser().parse_args([])
+        engine = GraspEngine(args, CameraGeometry(calibration.load()))
+        perception = SimpleNamespace(gripper_region=None, args=args)
+        engine.configure((600., 600., 320., 240.), (480, 640), perception)
+        self.assertEqual(args.minimum_depth, .2)
+        self.assertIs(perception.gripper_filter, engine.gripper)
+        self.assertGreaterEqual(engine.planner.observation[2], .35)
+
+    def test_quality_distinguishes_missing_depth_from_filtering(self):
+        depth = np.array([[.24, .24, 0., .4]])
+        gripper = GripperMask.__new__(GripperMask)
+        gripper.region = np.array([[False, True, False, False]])
+        gripper.minimum_depth, gripper.near = .2, .262
+        quality = observation_quality([depth], np.ones_like(depth, bool), gripper, (1., 1., 1.5, 0.))
+        self.assertEqual(quality['valid_depth_ratio'], .75)
+        self.assertEqual(quality['usable_depth_ratio'], .5)
+        self.assertEqual(quality['center_error_px'], [0., 0.])
+        self.assertEqual(quality['depth_p10_p50_p90_mm'][1], 240.)
+
+    def test_tsdf_ignores_fully_missing_frames_without_losing_valid_surface(self):
+        # Avoid placing the entire synthetic surface exactly on a TSDF voxel boundary.
+        depth = np.full((32, 32), .401, np.float32)
+        rgb = np.full((32, 32, 3), 128, np.uint8)
+        mask = np.ones(depth.shape, bool)
+        reject = lambda frame: np.zeros(frame.shape, bool)
+        cloud = fuse(rgb, [depth]+[np.zeros_like(depth)]*4, mask, reject,
+                     (100., 100., 15.5, 15.5), np.eye(4), .002)
+        self.assertGreater(len(cloud.points), 100)
+        np.testing.assert_allclose(np.asarray(cloud.points)[:, 2], .401, atol=.004)
+
+    def test_centered_observation_ik_and_transit_are_checked_before_final_grasp(self):
+        tf = ModelKinematics(CameraGeometry(calibration.load()))
+        planner = GraspPlanner(tf, 1)
+        planner.observe_only = True
+        planner.observation = (600., 600., 320., 240.), (480, 640), .35, .7
+        center = np.array([0., -.65, .35])
+        a, z = np.meshgrid(np.linspace(-np.pi/2, np.pi/2, 40), np.linspace(-.05, .05, 15))
+        normals = np.column_stack([np.sin(a.ravel()), np.cos(a.ravel()), np.zeros(a.size)])
+        target = center+normals*.04+z.ravel()[:, None]*UP
+        joints = np.radians(SCAN_J)
+        scene = PlanningScene([(target, tf.base_camera(joints)[:3, 3], .005, 0)], tf.tcp_camera)
+        planner.section = Centroid(center, UP, .8, 'round', .08)
+        start = scene.arm(joints, HAND_GAP)[1]
+        plan = planner.best(scene, 0, target, (target, normals), center, np.array([0., -1., 0.]), .8, UP, joints, start)
+        self.assertIsNotNone(plan)
+        self.assertTrue(plan.terms['observation_only'])
+        self.assertFalse(len(plan.reach) or len(plan.leave))
+        np.testing.assert_allclose(plan.tcp[:3, 2], [0., -1., 0.])
+        actual = tf.base_camera(plan.pre)
+        desired = np.asarray(plan.terms['observation_camera'])
+        np.testing.assert_allclose(actual[:3, 3], desired[:3, 3], atol=.0003)
+        np.testing.assert_allclose(actual[:3, :3], desired[:3, :3], atol=.002)
+        self.assertTrue(all(planner.clear(scene, eased(joints, plan.pre, t), ARM_GAP, start)
+                            for t in np.linspace(0, 1, 30)))
+        plan.terms.update(label='unit', rank=1, pick_allowed=False)
+        engine = GraspEngine.__new__(GraspEngine)
+        engine.tf = tf
+        np.testing.assert_allclose(engine.payload([plan])[0]['pre_mm_zyz_deg'], tf.controller_pose(tf.base_tcp(plan.pre)))
+
     def test_fixed_table_geometry_uses_confirmed_base_frame_bounds(self):
         np.testing.assert_allclose(table_bounds(), [[-.275, -.325, -.5], [.925, .325, 0.]])
         scene = PlanningScene([])

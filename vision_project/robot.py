@@ -72,6 +72,35 @@ def approach_view(points, base_camera, intrinsics, fill=.7, near=.35):
     return camera, center
 
 
+def observation_view(points, intrinsics, shape, direction, near=.35, fill=.7):
+    """Center the individual object's 3D bounds on the optical axis and fit them inside the image."""
+    points = np.asarray(points, float)
+    direction = np.asarray(direction, float)
+    if (points.ndim != 2 or points.shape[1] != 3 or not len(points) or not np.isfinite(points).all()
+            or not np.isfinite(direction).all() or np.linalg.norm(direction) == 0
+            or not np.isfinite(near) or near <= 0 or not 0 < fill < 1):
+        raise ValueError('Centered observation needs finite points, direction, positive distance and 0 < fill < 1')
+    fx, fy, cx, cy = intrinsics
+    height, width = shape
+    borders = np.array([min(cx, width-1-cx), min(cy, height-1-cy)]) * fill
+    if min(fx, fy, *borders) <= 0:
+        raise ValueError('Camera intrinsics must place the principal point inside the image')
+    center = (points.min(0)+points.max(0))/2
+    z = direction/np.linalg.norm(direction)
+    y = (np.array([0., 0., 1.]) @ z)*z-np.array([0., 0., 1.])
+    if np.linalg.norm(y) < 1e-6:
+        raise ValueError('Observation direction must not be vertical')
+    y /= np.linalg.norm(y)
+    x = np.cross(y, z)
+    r = points-center
+    distance = max(near-(r@z).min(), (abs(r@x)*fx/borders[0]-r@z).max(),
+                   (abs(r@y)*fy/borders[1]-r@z).max())
+    camera = np.eye(4)
+    camera[:3, :3] = np.column_stack([x, y, z])
+    camera[:3, 3] = center-distance*z
+    return camera
+
+
 class ObservationRobot:
     """Synchronous M0609 services: observation poses, FK checks and planned joint paths."""
     def __init__(self, node, group, namespace='/dsr01/dsr_controller2/', motion_timeout=120.):

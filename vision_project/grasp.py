@@ -1,6 +1,7 @@
 """DINOv3 heatmaps, RGB-D fusion and collision-checked M0609/RG2 grasp plans."""
 from argparse import Namespace
 from dataclasses import dataclass
+import json
 
 import cv2
 import mujoco
@@ -60,12 +61,19 @@ def fuse(rgb, depths, mask, gripper, intrinsics, base_camera, voxel):
     K = o3c.Tensor([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], o3c.float64)
     E = o3c.Tensor(np.linalg.inv(base_camera), o3c.float64)  # extrinsic = camera <- base
     color = o3d.t.geometry.Image(o3c.Tensor(rgb.astype(np.float32) / 255))
+    integrated = 0
     for depth in depths:
-        image = o3d.t.geometry.Image(o3c.Tensor(np.where(mask & ~gripper(depth), depth, 0).astype(np.float32)))
+        valid = mask & np.isfinite(depth) & (depth > 0) & ~gripper(depth)
+        if not valid.any():
+            continue
+        image = o3d.t.geometry.Image(o3c.Tensor(np.where(valid, depth, 0).astype(np.float32)))
         blocks = grid.compute_unique_block_coordinates(image, K, E, depth_scale=1.0, depth_max=3.0,
                                                        trunc_voxel_multiplier=5.0)
         grid.integrate(blocks, image, color, K, E, depth_scale=1.0, depth_max=3.0, trunc_voxel_multiplier=5.0)
-    cloud = grid.extract_point_cloud(weight_threshold=0.5 * len(depths)).to_legacy()
+        integrated += 1
+    if not integrated:
+        return o3d.geometry.PointCloud()
+    cloud = grid.extract_point_cloud(weight_threshold=0.5 * integrated).to_legacy()
     points, colors = np.asarray(cloud.points), np.asarray(cloud.colors)
     order = np.lexsort(points.round(6).T)  # select_by_index would keep the original order
     cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points[order]))
@@ -87,9 +95,28 @@ def measured(depths, gripper, intrinsics, base_camera, stride=2, region=None):
 
 
 
+def observation_quality(depths, mask, gripper, intrinsics):
+    """Diagnostics only: distinguish missing depth, filtering, framing and subsequent fusion loss."""
+    mask = np.asarray(mask, dtype=bool)
+    stack = np.asarray(depths)
+    depth = np.ma.median(np.ma.masked_where(~np.isfinite(stack) | (stack <= 0), stack), axis=0).filled(0)
+    valid = mask & np.isfinite(depth) & (depth > 0)
+    usable = valid & ~gripper(depth)
+    v, u = np.nonzero(mask)
+    count = int(mask.sum())
+    center = None if not count else [(float(u.min())+float(u.max()))/2, (float(v.min())+float(v.max()))/2]
+    percentiles = np.percentile(depth[valid]*1000, [10, 50, 90]).tolist() if valid.any() else None
+    return dict(mask_pixels=count, valid_depth_pixels=int(valid.sum()), usable_depth_pixels=int(usable.sum()),
+                valid_depth_ratio=float(valid.sum()/max(count, 1)), usable_depth_ratio=float(usable.sum()/max(count, 1)),
+                depth_p10_p50_p90_mm=percentiles, mask_center_px=center,
+                center_error_px=None if center is None else [center[0]-intrinsics[2], center[1]-intrinsics[3]],
+                touches_image_edge=bool(count and (u.min() == 0 or v.min() == 0
+                    or u.max() == mask.shape[1]-1 or v.max() == mask.shape[0]-1)))
+
+
 class GripperMask:
     """Project the calibrated RG2 collision geometry over its full finger stroke."""
-    def __init__(self, kinematics, intrinsics, shape, measured=None):
+    def __init__(self, kinematics, intrinsics, shape, measured=None, minimum_depth=.2):
         model, data = kinematics.model, mujoco.MjData(kinematics.model)
         _, names, states, _, _ = fingers()
         addresses = [model.joint(name).qposadr[0] for name in names]
@@ -117,9 +144,10 @@ class GripperMask:
                 raise ValueError('Gripper mask resolution does not match the RGB-D stream')
             self.region = measured
         self.near = far+.03
+        self.minimum_depth = minimum_depth
 
     def __call__(self, depth):
-        return (depth < self.near) & (self.region | (depth > 0))
+        return ((depth > 0) & (depth < self.minimum_depth)) | (self.region & (depth > 0) & (depth < self.near))
 
 
 class GraspEngine:
@@ -130,12 +158,15 @@ class GraspEngine:
         self.planner = GraspPlanner(self.tf, args.top_k, 'shelf', args.shelf_normal)
         self.pipeline, self.gripper, self.scene = None, None, None
         self.stats = {}
+        self.diagnostics = {}
 
     def configure(self, intrinsics, shape, perception):
         if self.gripper is None or self.gripper.region.shape != shape:
-            self.gripper = GripperMask(self.tf, intrinsics, shape, perception.gripper_region)
+            self.gripper = GripperMask(self.tf, intrinsics, shape, perception.gripper_region, self.args.minimum_depth)
             perception.gripper_region = self.gripper.region
-            perception.args.minimum_depth = max(perception.args.minimum_depth, self.gripper.near)
+        perception.gripper_filter = self.gripper
+        near = max(self.args.observation_min_distance, self.args.minimum_depth+.05, self.gripper.near+.05)
+        self.planner.observation = intrinsics, shape, near, self.args.observation_fill
 
     def surfaces(self, depths, intrinsics, pose, stride=2):
         return measured(depths, self.gripper, intrinsics, self.geometry.base_camera(pose), stride=stride)
@@ -149,6 +180,7 @@ class GraspEngine:
                              for s in np.linspace(1, 0, PATH_SAMPLES))
 
     def plan(self, rgb, depths, result, intrinsics, pose, joints, region=None, far=None, observe_only=False):
+        self.stats, self.diagnostics = {}, {}
         if self.pipeline is None:
             self.pipeline = load_affordance().AffordancePipeline(Namespace(
                 device=self.args.device, voxel=.0055, camera=np.zeros(3), top_k=self.args.positions, spacing=.02))
@@ -157,6 +189,8 @@ class GraspEngine:
         self.pipeline.processor.camera = camera
         objects = []
         for label, ownership in zip(result.labels, result.masks):
+            diagnostic = self.diagnostics[label] = observation_quality(depths, ownership, self.gripper, intrinsics)
+            diagnostic.update(stage='pre_grasp_observation' if observe_only else 'final_grasp', fused_points=0)
             mask = cv2.erode(ownership.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
             if region is not None:
                 v, u = np.nonzero(mask & np.isfinite(depths[0]) & (depths[0] > 0))
@@ -164,16 +198,28 @@ class GraspEngine:
                 valid = ((points >= region[0]) & (points <= region[1])).all(1)
                 mask[:] = False
                 mask[v[valid], u[valid]] = True
-            cloud = fuse(rgb, depths, mask, self.gripper, intrinsics, base_camera, .002)
-            if len(cloud.points) < 100:
+            diagnostic['planning_mask_pixels'] = int(mask.sum())
+            if not any((mask & np.isfinite(depth) & (depth > 0) & ~self.gripper(depth)).any() for depth in depths):
+                diagnostic['failure'] = 'no_usable_depth'
+                print('Observation quality: '+json.dumps({label: diagnostic}), flush=True)
                 continue
+            cloud = fuse(rgb, depths, mask, self.gripper, intrinsics, base_camera, .002)
+            diagnostic['fused_points'] = len(cloud.points)
+            if len(cloud.points) < 100:
+                diagnostic['failure'] = 'insufficient_fused_points'
+                print('Observation quality: '+json.dumps({label: diagnostic}), flush=True)
+                continue
+            print('Observation quality: '+json.dumps({label: diagnostic}), flush=True)
             self.pipeline.view = rgb, mask, intrinsics, base_camera
             try:
                 prediction = self.pipeline(np.asarray(cloud.points))
-            except ValueError:
+            except ValueError as error:
+                diagnostic.update(failure='affordance', error=str(error))
+                print('Observation quality: '+json.dumps({label: diagnostic}), flush=True)
                 continue
             objects.append((label, cloud, prediction, ownership))
         if not objects:
+            self.stats['depth_quality'] = self.diagnostics
             return []
         surfaces = measured(depths, self.gripper, intrinsics, base_camera)
         own = [measured(depths, self.gripper, intrinsics, base_camera, region=mask) for *_, mask in objects]
@@ -200,6 +246,8 @@ class GraspEngine:
         for plan in plans:
             pre = plan.tcp.copy()
             pre[:3, 3] -= PRE*plan.tcp[:3, 2]
+            if plan.terms.get('observation_only'):
+                pre = self.tf.base_tcp(plan.pre)
             rows.append(dict(label=plan.terms['label'], rank=plan.terms['rank'], backend='dino',
                 tcp_mm_zyz_deg=self.tf.controller_pose(plan.tcp), pre_mm_zyz_deg=self.tf.controller_pose(pre),
                 center_mm=(plan.center*1000).tolist(), width_mm=plan.terms['width_m']*1000,
