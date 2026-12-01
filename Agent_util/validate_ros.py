@@ -130,10 +130,11 @@ def fake_node(pick=False):
         p = empty_payload('fine')
         p.update(ready=True, clusters=1)
         return p
-    detector.pipeline = SimpleNamespace(geometry=geometry, parent=0, instruction='spam', region=None,
+    detector.pipeline = SimpleNamespace(geometry=geometry, parent=0, instruction='spam', region=None, map_recorded=True,
         scan=lambda *args: result, select_category=lambda: (np.ones((12, 3)), np.ones((8, 3)), [1.]),
         set_region=lambda *args: None, fine=lambda *args: result, payload=payload,
         focus=lambda *args: events.append(('focus', source.reads)), render=lambda bgr, result: bgr)
+    detector.pipeline.set_instruction = lambda text: setattr(detector.pipeline, 'instruction', text)
     def plan(*args, observe_only=False, **kwargs):
         events.append(('plan', (observe_only, source.reads)))
         return [SimpleNamespace(pre=np.full(6, .2), reach=np.full((8, 6), .3) if not observe_only else np.empty((0, 6)),
@@ -164,6 +165,59 @@ def drive(detector):
 
 
 class StateTests(unittest.TestCase):
+    def test_instruction_after_initial_scan_skips_home_and_reuses_scan(self):
+        node, events, _ = fake_node(pick=True)
+        node.pipeline.instruction = None
+        for _ in range(2):
+            node.source.stamp_ns += 100_000_000
+            node.process((node.source.bgr, node.source.depth))
+        self.assertEqual(node.state, 'waiting')
+        self.assertEqual(len([event for event in events if event[0] == 'move']), 2)
+        events.clear()
+        node.set_instruction('Spam can')
+        self.assertEqual(node.state, 'select')
+        drive(node)
+        self.assertEqual(node.state, 'picked')
+        self.assertFalse(any(name == 'move' for name, _ in events))
+        self.assertEqual(events[0][0], 'approach')
+
+    def test_new_instruction_after_planning_rescans_without_home(self):
+        node, events, _ = fake_node()
+        drive(node)
+        self.assertEqual(node.state, 'grasp_ready')
+        events.clear()
+        node.set_instruction('tuna can')
+        self.assertEqual(node.state, 'rescan')
+        self.assertFalse(node.plans)
+        self.assertIsNone(node.selected)
+        self.assertIsNone(node.plan_joints)
+        self.assertIsNone(node.far)
+        drive(node)
+        self.assertEqual(node.state, 'grasp_ready')
+        moves = [joints for name, joints in events if name == 'move']
+        self.assertEqual(len(moves), 1)
+        from vision_project.robot import SCAN_J
+        np.testing.assert_allclose(moves[0], SCAN_J)
+
+    def test_instruction_at_start_preserves_initial_home_and_scan(self):
+        node, events, _ = fake_node()
+        node.set_instruction('Spam can')
+        self.assertEqual(node.state, 'start')
+        drive(node)
+        self.assertEqual(node.state, 'grasp_ready')
+        self.assertEqual(len([event for event in events if event[0] == 'move']), 2)
+
+    def test_explicit_home_service_still_moves_home(self):
+        node, events, _ = fake_node()
+        node.state = 'waiting'
+        node.commands.put('home')
+        node.process((node.source.bgr, node.source.depth))
+        from vision_project.robot import HOME_J
+        moves = [joints for name, joints in events if name == 'move']
+        self.assertEqual(len(moves), 1)
+        np.testing.assert_allclose(moves[0], HOME_J)
+        self.assertEqual(node.state, 'home_ready')
+
     def test_plan_only_reobserves_before_final_plan(self):
         node, events, _ = fake_node()
         drive(node)

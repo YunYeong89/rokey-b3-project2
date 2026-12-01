@@ -1,5 +1,12 @@
 # Implementation log
 
+## 2026-12-01 — Avoid repeated home motion on interactive instructions
+
+- Previously every submitted instruction set the scan state to `start`, repeating `home -> scan 1` even when the robot had already completed its initial scan and was waiting for input.
+- Instructions received in `waiting` with a recorded scan now select the requested category from that scan and proceed directly to category observation/scan 2. Instructions arriving during initial `start` or settled `scan` retain that stage. Instructions submitted after planning or from other poses use a separate `rescan` transition that moves to scan 1 without going through home. Previous plans, selected pose, planned joints and earlier-view collision data are cleared when an instruction changes.
+- Initial startup still uses the existing home/scan sequence, and the explicit `/home_pose` command remains available. Explicit `/scan_objects` behavior is unchanged. Grasp depth +5mm, joint velocity 15 deg/s and acceleration 5 deg/s^2 remain in effect.
+- Added four regression cases to `Agent_util/validate_ros.py`: interactive input after initial scan, a new instruction after pre-grasp planning, initial instruction behavior, and explicit home behavior. All 10 state tests passed using the production `GraspDetector`/`ObjectDetector` class definitions and existing fake device fixtures in a lightweight local harness that bypasses ROS/model startup imports. The harness is under ignored `Agent_util/artifacts/validate_instruction_state.py`; the full ROS/import/service suite was not rerun. Python syntax checks and `git diff --check` passed. No Docker image/package build or physical robot operation was performed.
+
 ## 2026-12-01 — Advance shelf-front grasp depth 5mm and increase joint speed
 
 - The operator reported shallow physical contact due to calibration error and requested 5mm deeper insertion. Shelf-front candidate fitting now subtracts `GRASP_DEPTH=0.005` m from the outward contact offset, advancing the contact center/TCP along the inward approach axis. The adjustment is made before geometry/contact feasibility, hand/arm collision and IK checks, rather than modifying an already checked execution pose. Other approach modes are unchanged.

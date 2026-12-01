@@ -57,7 +57,11 @@ class GraspDetector(ObjectDetector):
     def set_instruction(self, text):
         super().set_instruction(text)
         if self.args.scan:
-            self.state = 'start'
+            self.far, self.plans, self.selected, self.plan_joints = None, [], None, None
+            if self.state == 'waiting' and self.pipeline.map_recorded:
+                self.state = 'select' if text else 'waiting'
+            elif self.state not in ('start', 'scan'):
+                self.state = 'rescan'
             self.result = empty_payload('moving')
 
     def settle_after_motion(self, state):
@@ -80,10 +84,11 @@ class GraspDetector(ObjectDetector):
                 else:
                     self.plans, self.selected = [], None
                     self.state = 'start' if command == 'scan' else 'home'
-            if self.state in ('start', 'home'):
+            if self.state in ('start', 'home', 'rescan'):
                 home_only = self.state == 'home'
-                self.publish(bgr, empty_payload('moving_home'))
-                self.robot.move(HOME_J)
+                if self.state != 'rescan':
+                    self.publish(bgr, empty_payload('moving_home'))
+                    self.robot.move(HOME_J)
                 if not home_only:
                     self.publish(bgr, empty_payload('moving_scan'))
                     self.robot.move(SCAN_J)
