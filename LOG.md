@@ -1,5 +1,11 @@
 # Implementation log
 
+## 2026-12-01 — Slower M0609 motion for initial physical grasp validation
+
+- Reduced the shared joint velocity and acceleration from 24 deg/s and 24 deg/s^2 to 5 deg/s and 5 deg/s^2. This applies to home/scan moves, category observation, actual pre-grasp, grasp entry, 10mm lift and extraction through the same synchronous `MoveJoint` request. These are joint limits, not a fixed TCP linear speed.
+- Confirmed that `ros2 run vision_project pick --instruction "Spam can" --headless` enables scan, grasp planning, pre-grasp re-observation and pick execution without a separate detection process. The real M0609 controller and aligned RealSense ROS streams must already be running; RG2 Modbus must be reachable. The operation stops holding the object at the lifted pre-grasp position.
+- Validation: Python syntax and a hardware-free mock of the actual `ObservationRobot.move` method confirmed both 5.0 values reach the service request with synchronous execution and zero blend radius; `git diff --check` passed. No image/package build or physical robot operation was performed.
+
 ## 2026-12-01 — M0609/RG2 DINOv3 grasp port to the package branch
 
 - Target: `package` branch of `vision_project`, starting at `88f2137`. Port the working `vision_with_ur5e` grasp behavior into the ROS package, including execution. Existing M0609 home/scan joint presets, real `T_gripper2camera.npy`, `GripperDA_v1` and `Tool Weight` remain the operator's calibrated resources.
