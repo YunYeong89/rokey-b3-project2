@@ -301,12 +301,12 @@ class CartModeTest(unittest.TestCase):
 
 
 class ProxyTest(unittest.TestCase):
-    """모델 27개에 없는 상품: proxy (cider → cola, pepero → choco_box) / 없으면 R 끼워 넣기 (pineapple, new_item)"""
+    """모델 27개에 없는 상품: proxy (cider · pepsi → cola, pepero → choco_box) / 없으면 R 끼워 넣기 (pineapple, new_item)"""
 
     def test_products_json_proxies(self):
         from pickup.catalog import PRODUCTS
         got = {p["id"]: p["lgbm_proxy"] for p in PRODUCTS if p.get("lgbm_proxy")}
-        self.assertEqual(got, {"cider": "cola", "pepero": "choco_box"})
+        self.assertEqual(got, {"cider": "cola", "pepsi": "cola", "pepero": "choco_box"})
 
     @unittest.skipUnless(HAS_LGBM, "lightgbm 없음")
     def test_proxy_features_group_from_proxy_history_from_self(self):

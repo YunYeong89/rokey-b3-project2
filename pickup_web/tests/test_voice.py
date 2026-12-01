@@ -23,7 +23,7 @@ class FakeRobot:
     def __init__(self):
         self.sent, self.svc, self.bag_reply = [], None, None
 
-    def send_order(self, oid, items, source="web", stock=None): self.sent.append(("order", oid, items, source)); self.stock = stock
+    def send_order(self, oid, items, source="web", stock=None, plan=None): self.sent.append(("order", oid, items, source)); self.stock = stock; self.plan = plan
     def send_choice(self, data): self.sent.append(("choice", data))
     def request_scan(self): pass
     def send_pickup(self, oid, code): self.sent.append(("pickup", oid, code))

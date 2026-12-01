@@ -27,7 +27,7 @@ from pickup.history import CustomerHistory  # noqa: E402
 
 # --demo 결과 지문 (시각 고정, PYTHONHASHSEED=0). 이 기능을 넣기 전 main 코드로 만든 값
 # products.json 이나 demo.py 의 시뮬레이션 값을 일부러 바꾸면 이 값도 다시 만들어야 함 (아래 DEMO_FP 를 실행해 출력값으로)
-DEMO_FP_EXPECTED = "428221b2a0b2e2ddb91e28b665237acf20f8fe5a786cabd0d4ed5a87c57f15fc"
+DEMO_FP_EXPECTED = "aa9ab45f597e94072e5d1c48106643015b3f8311f3b5094daa453e26b1e5c631"   # 펩시 상품 추가 후 다시 만든 값
 DEMO_FP = r'''
 import hashlib, os, sqlite3, sys, tempfile
 from pathlib import Path

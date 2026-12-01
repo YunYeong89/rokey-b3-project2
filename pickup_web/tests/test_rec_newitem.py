@@ -109,7 +109,7 @@ def score_table(t, b, r, user):
                 hour=full([u["hour"] for u in user]))
 
 
-GROUP = {"cider": "cola", "pepero": "choco_box"}      # products.json lgbm_proxy
+GROUP = {"cider": "cola", "pepsi": "cola", "pepero": "choco_box"}    # products.json lgbm_proxy
 
 
 def reference(t, orders, basket, now):

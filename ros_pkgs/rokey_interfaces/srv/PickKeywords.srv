@@ -1,0 +1,6 @@
+# 웹(pickup_web)이 주문 때 정한 담는 순서의 잡기 키워드 (data/vision_labels.json 이름) — 집을 순서대로, 같은 상품은 개수만큼
+string[] keywords
+int32 order_id
+---
+bool success
+string message
