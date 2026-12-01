@@ -81,6 +81,17 @@ python3 robot_order_node.py          # 터미널 2
 - 같은 와이파이의 휴대폰에서 접속 → 공유 메뉴 → **홈 화면에 추가** 하면 앱처럼 열립니다.
 - `index.html`만 브라우저로 열어도 서버 없이 **브라우저 데모**로 동작합니다.
 
+### 관리자 대시보드에 더미 기록 채우기 (`pickup/analytics/seed_history.py`)
+`--demo` 없이 실제 기록 폴더(`data/runtime`)의 대시보드에도 그래프가 보이게, **어제까지 30일치** 더미 기록을 한 번만 넣습니다. **서버를 끈 상태에서** 실행하세요.
+```bash
+python3 -m pickup.analytics.seed_history            # 넣기 (이미 있으면 넣지 않고 알려 줌)
+python3 -m pickup.analytics.seed_history --clear    # 더미만 지우기
+```
+- 모든 기록은 `source='mock'`이고 주문 uid · 추천 rec_id 가 `seed-mock-` 로 시작 → 지우기는 이 표시가 있는 행만 (`--mock` 테스트 주문은 남음)
+- 주문 번호는 음수, 더미 회원은 `seed_cust01`~`40` (로그인 계정 아님 → 실제 회원 추천에 영향 없음), 오늘 기록 없음
+- `inventory.json` · `orders.json` · `users.json` · 카메라 개수는 안 건드림. `inventory_history` 는 실제 기록이 없는 (날짜, 상품) 칸만 채움 (`source='mock'`)
+- 대시보드에 mock 기록(더미 또는 `--mock` 주문)이 섞여 있으면 위쪽에 **🧪 시연 데이터 포함** 띠. 데이터 필터를 "실제 로봇"으로 바꾸면 실제 기록만
+
 ## 로그인 (`pickup/auth.py`, `data/runtime/users.json`)
 손님 화면 오른쪽 위 **👤 로그인** → ID + 비밀번호. 로그인하지 않아도 손님 화면(주문·픽업)은 그대로 쓸 수 있습니다.
 
