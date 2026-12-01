@@ -121,7 +121,7 @@ class Analytics:
             t0 = time.time()
             data = fn()
             return {"tab": tab, "generated_at": time.time(), "version": self.db.tag(),
-                    "compute_ms": round((time.time() - t0) * 1000, 1), "replay": self.has_replay(f, tab), **data}
+                    "compute_ms": round((time.time() - t0) * 1000, 1), "replay": self.has_replay(f, tab), "mock": self.has_mock(f, tab), **data}
         return self._cached((tab, f.key(), extra), run)
 
     def has_replay(self, f, tab=None):
@@ -131,6 +131,14 @@ class Analytics:
             return False
         table = "rec_events" if tab == "recommendations" else "orders"
         return bool(self.db.query(f"SELECT 1 FROM {table} WHERE source='replay' LIMIT 1"))
+
+    def has_mock(self, f, tab=None):
+        """보고 있는 데이터에 데모 기록(source='mock': seed_history 더미, --mock · --demo 서버 주문)이 있는지 -> 화면 위 띠
+        로봇 탭은 로봇 기록, 추천 탭은 추천 기록, 나머지는 주문 기록 기준. 실험 탭은 운영 기록이 아니므로 띄우지 않음"""
+        if f.source not in ("all", "mock") or tab == "experiments":
+            return False
+        table = {"robot": "robot_logs", "recommendations": "rec_events"}.get(tab, "orders")
+        return bool(self.db.query(f"SELECT 1 FROM {table} WHERE source='mock' LIMIT 1"))
 
     def sales(self, f):
         """판매 · 고객 탭: 매출 · 평균 주문 금액 · 재구매 고객 비율 · 만료, 상품별 매출 순위, 요일 × 시간대, 신규 · 재구매"""
