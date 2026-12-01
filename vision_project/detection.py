@@ -16,7 +16,7 @@ from std_srvs.srv import Trigger
 from vision_project import calibration
 from vision_project.detect_obj import ObjectDetector
 from vision_project.perception import create_parser, empty_payload
-from vision_project.robot import CameraGeometry, HOME_J, SCAN_J, ObservationRobot
+from vision_project.robot import CameraGeometry, HOME_J, SCAN_J, ObservationRobot, PICK_EXTRA_DEPTH_MM
 
 
 class GraspDetector(ObjectDetector):
@@ -151,6 +151,8 @@ class GraspDetector(ObjectDetector):
                     payload.update(detection_only=False, grasp_backend='dino', grasps=self.engine.payload(self.plans),
                                    selected_grasp=self.engine.payload([self.selected])[0], state='grasp_ready', ready=True,
                                    observation_quality=getattr(self.engine, 'diagnostics', {}),
+                                   execution_depth_offset_mm=PICK_EXTRA_DEPTH_MM,
+                                   execution_depth_collision_checked=False,
                                    capture_stamp_ns=self.source.stamp_ns)
                     self.state = 'grasp_ready'
                     if self.args.pick:
@@ -219,7 +221,7 @@ class GraspDetector(ObjectDetector):
             time.sleep(.1)
 
     def execute(self, payload):
-        from vision_project.planning import STEPS
+        from vision_project.planning import STEPS, LIFT, UP
         plan = self.selected
         if not plan.terms['pick_allowed'] or not len(plan.reach) or not len(plan.leave):
             raise RuntimeError('An observation-only pose cannot be executed as a grasp')
@@ -229,8 +231,16 @@ class GraspDetector(ObjectDetector):
         self.grip(plan.gap*1000)
         self.robot.move_path(plan.pre)
         self.robot.move_path(plan.reach)
+        # Operator-requested heuristic: the planner checks the nominal pose/path, not these extra TCP moves.
+        extra = PICK_EXTRA_DEPTH_MM*plan.tcp[:3, 2]
+        self.robot.translate(extra)
+        payload.update(execution_depth_offset_mm=PICK_EXTRA_DEPTH_MM,
+                       execution_depth_collision_checked=False,
+                       heuristic_grasp_tcp_mm_zyz_deg=self.robot.pose())
         self.grip()
-        self.robot.move_path(plan.leave[:STEPS])
+        # Lift at the deeper position before removing the extra offset; then rejoin the nominal raised retreat.
+        self.robot.translate(LIFT*1000*UP)
+        self.robot.translate(-extra)
         self.robot.move_path(plan.leave[STEPS:])
         payload.update(state='picked', ready=False, robot_tcp_mm_zyz_deg=self.robot.pose(),
                        gripper_width_mm=self.rg.get_width(), grip_detected=bool(self.rg.status_word() & 2))

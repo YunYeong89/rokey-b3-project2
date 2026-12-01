@@ -119,6 +119,18 @@ class StartupTests(unittest.TestCase):
         self.assertIs(kind, srv.MoveJoint)
         self.assertEqual((request.vel, request.acc, request.sync_type, request.radius), (15., 5., 0, 0.))
 
+    def test_base_tcp_translation_uses_mm_and_preserves_orientation(self):
+        node = Controller()
+        robot = ObservationRobot(node, None)
+        robot.pose = lambda: [100., 200., 300., 10., 20., 30.]
+        robot.translate([0., -20., 0.])
+        kind, request = node.calls[-1]
+        self.assertIs(kind, srv.MoveLine)
+        self.assertEqual(list(request.pos), [100., 180., 300., 10., 20., 30.])
+        self.assertEqual(list(request.vel), [15., 15.])
+        self.assertEqual(list(request.acc), [5., 5.])
+        self.assertEqual((request.ref, request.mode, request.sync_type, request.radius), (0, 0, 0, 0.))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

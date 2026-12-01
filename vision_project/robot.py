@@ -10,6 +10,8 @@ SCAN_J = [-90.0, -54.91, 85.55, 0.0, 90.0, 90.0]
 HOME_J = [0, 0, 90, 0, 90, 90]
 # Joint velocity (deg/s) and acceleration (deg/s^2) for initial real-robot validation.
 VELOCITY, ACC = 15, 5
+LINEAR_VELOCITY, LINEAR_ACC = 15, 5  # mm/s, mm/s^2 for execution-only TCP translations
+PICK_EXTRA_DEPTH_MM = 20.0  # heuristic applied after the unmodified planned grasp is reached
 
 
 def pose_matrix(x, y, z, rx, ry, rz):
@@ -116,6 +118,7 @@ class ObservationRobot:
                            ('motion/check_motion', srv.CheckMotion),
                            ('motion/fkin', srv.Fkin),
                            ('motion/ikin', srv.Ikin), ('motion/move_joint', srv.MoveJoint),
+                           ('motion/move_line', srv.MoveLine),
                            ('tool/get_current_tool', srv.GetCurrentTool), ('tool/set_current_tool', srv.SetCurrentTool),
                            ('tcp/get_current_tcp', srv.GetCurrentTcp), ('tcp/set_current_tcp', srv.SetCurrentTcp)):
             self.clients[name] = node.create_client(kind, self.namespace+name, callback_group=group)
@@ -181,6 +184,18 @@ class ObservationRobot:
         """Execute the checked joint waypoints, converting radians to controller degrees once."""
         for joints in np.asarray(radians).reshape(-1, 6):
             self.move(np.degrees(joints))
+
+    def translate(self, delta_mm):
+        """Translate the live controller TCP in base coordinates, preserving its current orientation."""
+        delta = np.asarray(delta_mm, float)
+        if delta.shape != (3,) or not np.isfinite(delta).all():
+            raise ValueError('TCP translation must be a finite base-frame vector in millimeters')
+        target = self.pose()
+        target[:3] = (np.asarray(target[:3])+delta).tolist()
+        request = self.srv.MoveLine.Request(pos=target, vel=[float(LINEAR_VELOCITY), float(VELOCITY)],
+                                            acc=[float(LINEAR_ACC), float(ACC)], ref=0, mode=0,
+                                            time=0., radius=0., blend_type=0, sync_type=0)
+        self.call('motion/move_line', request, timeout=self.motion_timeout)
 
     def forward(self, radians):
         response = self.call('motion/fkin', self.srv.Fkin.Request(pos=np.degrees(radians).tolist(), ref=0))

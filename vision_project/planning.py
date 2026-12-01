@@ -63,7 +63,6 @@ REACH = 0.12        # m around the grasp point whose target points can be betwee
 PRE = 0.15          # m back: keep the wrist D435 beyond its 0.2 m depth minimum during pre-grasp observation
 LIFT, RETREAT = 0.01, PRE  # m up, then back to the pre-grasp position plus LIFT * UP
 OPEN_EXTRA = 0.01   # m total extra opening beyond the observed left/right width
-GRASP_DEPTH = 0.020  # m deeper along TCP +z for shelf-front grasps, included before geometry/collision/IK checks
 SHELF_NORMAL = np.array([0.0, 1.0, 0.0])  # base frame, outward from the shelf front
 STEPS = 8           # IK samples of a straight TCP move
 SHORTLIST = 40      # candidates per grasp point (best aligned first) that clear HAND_GAP at the grasp and get scored
@@ -606,8 +605,6 @@ class GraspPlanner:
             sx, sy = cos * (seen @ u) + sin * (seen @ v), cos * (seen @ v) - sin * (seen @ u)  # (roll, seen point)
             facing = np.abs(normals @ (cos * v - sin * u).T).T  # (roll, seen point): |normal . closing axis|
             for offset in OFFSETS:  # pads' middle `offset` toward the camera: coordinates along a from there
-                if frontal:
-                    offset -= GRASP_DEPTH
                 out += self.fit(point, a, a0, u, v, offset, major, x, y, pz + offset, sx, sy, seen @ a + offset,
                                 facing)
         return out
