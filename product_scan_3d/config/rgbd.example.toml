@@ -1,0 +1,12 @@
+[rgbd]
+# Native rectified depth + raw RGB. Do not substitute aligned_depth_to_color here.
+color_topic = "/camera/camera/color/image_raw"
+depth_topic = "/camera/camera/depth/image_rect_raw"
+color_info_topic = "/camera/camera/color/camera_info"
+depth_info_topic = "/camera/camera/depth/camera_info"
+max_skew_ms = 20.0
+depth_scale_m = 0.001 # uint16 ROS depth units; float32 depth is already metres
+min_depth_m = 0.10
+max_depth_m = 2.0
+grabcut_iterations = 5
+silhouette_tolerance_px = 6.0

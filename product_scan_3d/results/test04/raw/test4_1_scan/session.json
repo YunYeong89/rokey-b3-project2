@@ -1,0 +1,29 @@
+{
+  "scan": {
+    "topic": "/camera/camera/depth/color/points",
+    "base_frame": "base_link",
+    "camera_frame": "",
+    "roi_min_m": [
+      0.3,
+      -0.15,
+      0.002
+    ],
+    "roi_max_m": [
+      0.6,
+      0.15,
+      0.35
+    ],
+    "front_yaw_deg": 0.0,
+    "support_z_m": 0,
+    "expected_size_m": [
+      0.055,
+      0.065,
+      0.12
+    ],
+    "size_tolerance_m": 0.006,
+    "voxel_m": 0.002,
+    "min_points_per_view": 100,
+    "min_views": 5
+  },
+  "format": 1
+}

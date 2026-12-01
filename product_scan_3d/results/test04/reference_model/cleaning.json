@@ -1,0 +1,378 @@
+{
+  "0": {
+    "session": "data/test4_scan",
+    "views": [
+      {
+        "file": "view-01796028334690046875-3350be30.npz",
+        "status": "accepted",
+        "roi_points": 3062,
+        "sampled_points": 594,
+        "isolated_points_removed": 1,
+        "confirmed_fraction": 0.9730185497470489,
+        "retained_points": 577
+      },
+      {
+        "file": "view-01796028353036144043-fbd6a987.npz",
+        "status": "accepted",
+        "roi_points": 3628,
+        "sampled_points": 606,
+        "isolated_points_removed": 6,
+        "confirmed_fraction": 0.9716666666666667,
+        "retained_points": 583
+      },
+      {
+        "file": "view-01796028357939555664-4ba2f2b9.npz",
+        "status": "accepted",
+        "roi_points": 7268,
+        "sampled_points": 1344,
+        "isolated_points_removed": 11,
+        "confirmed_fraction": 0.986496624156039,
+        "retained_points": 1315
+      },
+      {
+        "file": "view-01796028363243264160-6222b7a0.npz",
+        "status": "accepted",
+        "roi_points": 8298,
+        "sampled_points": 2003,
+        "isolated_points_removed": 14,
+        "confirmed_fraction": 0.9487179487179487,
+        "retained_points": 1887
+      },
+      {
+        "file": "view-01796028369914782715-1c0c210c.npz",
+        "status": "accepted",
+        "roi_points": 7774,
+        "sampled_points": 1336,
+        "isolated_points_removed": 32,
+        "confirmed_fraction": 0.9708588957055214,
+        "retained_points": 1266
+      },
+      {
+        "file": "view-01796028377486851807-61481528.npz",
+        "status": "accepted",
+        "roi_points": 7635,
+        "sampled_points": 1191,
+        "isolated_points_removed": 3,
+        "confirmed_fraction": 0.9890572390572391,
+        "retained_points": 1175
+      },
+      {
+        "file": "view-01796028382023231201-5f8c1643.npz",
+        "status": "accepted",
+        "roi_points": 3499,
+        "sampled_points": 715,
+        "isolated_points_removed": 9,
+        "confirmed_fraction": 0.9660056657223796,
+        "retained_points": 682
+      },
+      {
+        "file": "view-01796028390462237549-b786a061.npz",
+        "status": "accepted",
+        "roi_points": 9024,
+        "sampled_points": 1151,
+        "isolated_points_removed": 1,
+        "confirmed_fraction": 0.908695652173913,
+        "retained_points": 1045
+      },
+      {
+        "file": "view-01796028395866114014-3bf1714c.npz",
+        "status": "accepted",
+        "roi_points": 4215,
+        "sampled_points": 585,
+        "isolated_points_removed": 16,
+        "confirmed_fraction": 0.8242530755711776,
+        "retained_points": 469
+      },
+      {
+        "file": "view-01796028401136420898-0413d1d9.npz",
+        "status": "accepted",
+        "roi_points": 6054,
+        "sampled_points": 739,
+        "isolated_points_removed": 8,
+        "confirmed_fraction": 0.8002735978112175,
+        "retained_points": 585
+      },
+      {
+        "file": "view-01796028408875140137-f15ca7f0.npz",
+        "status": "accepted",
+        "roi_points": 13093,
+        "sampled_points": 1630,
+        "isolated_points_removed": 13,
+        "confirmed_fraction": 0.9554730983302412,
+        "retained_points": 1545
+      },
+      {
+        "file": "view-01796028425353212891-24100344.npz",
+        "status": "accepted",
+        "roi_points": 12506,
+        "sampled_points": 2694,
+        "isolated_points_removed": 25,
+        "confirmed_fraction": 0.9745222929936306,
+        "retained_points": 2601
+      },
+      {
+        "file": "view-01796028434392875488-691eceed.npz",
+        "status": "accepted",
+        "roi_points": 14348,
+        "sampled_points": 2037,
+        "isolated_points_removed": 9,
+        "confirmed_fraction": 0.9087771203155819,
+        "retained_points": 1843
+      },
+      {
+        "file": "view-01796028455207469238-1e7263b8.npz",
+        "status": "accepted",
+        "roi_points": 6582,
+        "sampled_points": 730,
+        "isolated_points_removed": 5,
+        "confirmed_fraction": 1.0,
+        "retained_points": 725
+      },
+      {
+        "file": "view-01796028462946303711-76c5bdfe.npz",
+        "status": "accepted",
+        "roi_points": 1963,
+        "sampled_points": 385,
+        "isolated_points_removed": 9,
+        "confirmed_fraction": 1.0,
+        "retained_points": 376
+      },
+      {
+        "file": "view-01796028470785078125-ebd38f3c.npz",
+        "status": "accepted",
+        "roi_points": 1367,
+        "sampled_points": 233,
+        "isolated_points_removed": 3,
+        "confirmed_fraction": 0.908695652173913,
+        "retained_points": 209
+      },
+      {
+        "file": "view-01796028478223602539-8a8a7dee.npz",
+        "status": "accepted",
+        "roi_points": 1759,
+        "sampled_points": 250,
+        "isolated_points_removed": 14,
+        "confirmed_fraction": 1.0,
+        "retained_points": 236
+      },
+      {
+        "file": "view-01796028485195227539-1ea15413.npz",
+        "status": "accepted",
+        "roi_points": 5234,
+        "sampled_points": 2619,
+        "isolated_points_removed": 46,
+        "confirmed_fraction": 0.7026816945200155,
+        "retained_points": 1808
+      },
+      {
+        "file": "view-01796028495635677002-d54768c0.npz",
+        "status": "accepted",
+        "roi_points": 4284,
+        "sampled_points": 1367,
+        "isolated_points_removed": 3,
+        "confirmed_fraction": 0.9230205278592375,
+        "retained_points": 1259
+      },
+      {
+        "file": "view-01796028504908859863-148b9f7c.npz",
+        "status": "accepted",
+        "roi_points": 6075,
+        "sampled_points": 2343,
+        "isolated_points_removed": 28,
+        "confirmed_fraction": 0.9036717062634989,
+        "retained_points": 2092
+      },
+      {
+        "file": "view-01796028519785955078-cbdd26fd.npz",
+        "status": "accepted",
+        "roi_points": 3685,
+        "sampled_points": 2025,
+        "isolated_points_removed": 48,
+        "confirmed_fraction": 0.7814871016691958,
+        "retained_points": 1545
+      }
+    ],
+    "retained_points": 11522,
+    "rejected_sample_observations": 2887,
+    "note": "Counts are sampled observations, not original camera pixels. Raw captures are unchanged."
+  },
+  "1": {
+    "session": "data/test4_1_scan",
+    "views": [
+      {
+        "file": "view-01796028575591933350-d99e29bb.npz",
+        "status": "accepted",
+        "roi_points": 7084,
+        "sampled_points": 1814,
+        "isolated_points_removed": 25,
+        "confirmed_fraction": 0.9457797652319732,
+        "retained_points": 1692
+      },
+      {
+        "file": "view-01796028581395954102-463610a6.npz",
+        "status": "accepted",
+        "roi_points": 5585,
+        "sampled_points": 1354,
+        "isolated_points_removed": 16,
+        "confirmed_fraction": 0.8176382660687593,
+        "retained_points": 1094
+      },
+      {
+        "file": "view-01796028586432819336-3feb5ca1.npz",
+        "status": "accepted",
+        "roi_points": 7442,
+        "sampled_points": 1645,
+        "isolated_points_removed": 7,
+        "confirmed_fraction": 0.9218559218559218,
+        "retained_points": 1510
+      },
+      {
+        "file": "view-01796028595338979248-96919239.npz",
+        "status": "accepted",
+        "roi_points": 4728,
+        "sampled_points": 820,
+        "isolated_points_removed": 6,
+        "confirmed_fraction": 0.9742014742014742,
+        "retained_points": 793
+      },
+      {
+        "file": "view-01796028604979048096-d35b9421.npz",
+        "status": "accepted",
+        "roi_points": 5869,
+        "sampled_points": 1014,
+        "isolated_points_removed": 8,
+        "confirmed_fraction": 0.9025844930417495,
+        "retained_points": 908
+      },
+      {
+        "file": "view-01796028613852053711-cc013ba5.npz",
+        "status": "accepted",
+        "roi_points": 3064,
+        "sampled_points": 722,
+        "isolated_points_removed": 15,
+        "confirmed_fraction": 0.8854314002828855,
+        "retained_points": 626
+      },
+      {
+        "file": "view-01796028619956368164-a5279920.npz",
+        "status": "accepted",
+        "roi_points": 6221,
+        "sampled_points": 645,
+        "isolated_points_removed": 2,
+        "confirmed_fraction": 0.9984447900466563,
+        "retained_points": 642
+      },
+      {
+        "file": "view-01796028628429046631-61a776fb.npz",
+        "status": "accepted",
+        "roi_points": 2843,
+        "sampled_points": 333,
+        "isolated_points_removed": 14,
+        "confirmed_fraction": 0.7836990595611285,
+        "retained_points": 250
+      },
+      {
+        "file": "view-01796028641905093994-48fd27e3.npz",
+        "status": "accepted",
+        "roi_points": 10248,
+        "sampled_points": 1324,
+        "isolated_points_removed": 4,
+        "confirmed_fraction": 0.8477272727272728,
+        "retained_points": 1119
+      },
+      {
+        "file": "view-01796028649610468994-2832919f.npz",
+        "status": "accepted",
+        "roi_points": 2688,
+        "sampled_points": 437,
+        "isolated_points_removed": 17,
+        "confirmed_fraction": 0.7976190476190477,
+        "retained_points": 335
+      },
+      {
+        "file": "view-01796028658283313232-774080f2.npz",
+        "status": "accepted",
+        "roi_points": 6271,
+        "sampled_points": 866,
+        "isolated_points_removed": 18,
+        "confirmed_fraction": 0.8667452830188679,
+        "retained_points": 735
+      },
+      {
+        "file": "view-01796028664954617920-9b8335e7.npz",
+        "status": "accepted",
+        "roi_points": 14879,
+        "sampled_points": 2303,
+        "isolated_points_removed": 0,
+        "confirmed_fraction": 0.9973947025618758,
+        "retained_points": 2297
+      },
+      {
+        "file": "view-01796028670391802979-6f598843.npz",
+        "status": "accepted",
+        "roi_points": 12296,
+        "sampled_points": 2090,
+        "isolated_points_removed": 8,
+        "confirmed_fraction": 0.9870317002881844,
+        "retained_points": 2055
+      },
+      {
+        "file": "view-01796028677797103027-55daa2c2.npz",
+        "status": "accepted",
+        "roi_points": 10463,
+        "sampled_points": 1881,
+        "isolated_points_removed": 14,
+        "confirmed_fraction": 0.7803963577932512,
+        "retained_points": 1457
+      },
+      {
+        "file": "view-01796028708652110596-0730dbb0.npz",
+        "status": "accepted",
+        "roi_points": 4801,
+        "sampled_points": 712,
+        "isolated_points_removed": 19,
+        "confirmed_fraction": 0.6248196248196248,
+        "retained_points": 433
+      },
+      {
+        "file": "view-01796028718325607910-0d5f1b67.npz",
+        "status": "accepted",
+        "roi_points": 14083,
+        "sampled_points": 1351,
+        "isolated_points_removed": 11,
+        "confirmed_fraction": 0.9417910447761194,
+        "retained_points": 1262
+      },
+      {
+        "file": "view-01796028727865484131-1bccdb40.npz",
+        "status": "accepted",
+        "roi_points": 21017,
+        "sampled_points": 2438,
+        "isolated_points_removed": 16,
+        "confirmed_fraction": 0.6102394715111478,
+        "retained_points": 1478
+      },
+      {
+        "file": "view-01796028740474447021-cfe6e352.npz",
+        "status": "accepted",
+        "roi_points": 15645,
+        "sampled_points": 2455,
+        "isolated_points_removed": 16,
+        "confirmed_fraction": 0.9868798687986879,
+        "retained_points": 2407
+      },
+      {
+        "file": "view-01796028753016729492-8fdb05e2.npz",
+        "status": "accepted",
+        "roi_points": 5621,
+        "sampled_points": 1664,
+        "isolated_points_removed": 15,
+        "confirmed_fraction": 0.9205579138872043,
+        "retained_points": 1518
+      }
+    ],
+    "retained_points": 12616,
+    "rejected_sample_observations": 3448,
+    "note": "Counts are sampled observations, not original camera pixels. Raw captures are unchanged."
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "down_to_up": [
+    [
+      0.9200386946300572,
+      0.39168375524079346,
+      0.010613023315315781,
+      0.009133044436608095
+    ],
+    [
+      0.39182159599558825,
+      -0.9198361114052795,
+      -0.019425886499316914,
+      -0.1489607381790067
+    ],
+    [
+      0.002153437923679763,
+      0.02203097899060861,
+      -0.9997549693148936,
+      0.13797867716617623
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "up_base_frame": "base_link",
+  "down_base_frame": "base_link",
+  "quality": {
+    "source_overlap": 0.6950623982637005,
+    "target_overlap": 0.7813712807244502,
+    "source_p90_mm": 7.527239935993014,
+    "target_p90_mm": 6.1481439271363065,
+    "trimmed_mean_mm": 3.231310017599284,
+    "point_to_plane_mean_mm": 1.9343403561563535,
+    "down_yaw_hint_deg": null,
+    "ambiguous_yaw": true,
+    "yaw_free_requested": true,
+    "yaw_status": "undetermined_accepted",
+    "candidates_evaluated": 24,
+    "selection_point_to_plane_mean_mm": 2.0128800541341456,
+    "alignment_surface": "outward_side_normals_without_support_contact_bands",
+    "note": "Independent holdout overlap, not absolute dimensional accuracy; no scale adjustment."
+  },
+  "note": "Maps table-aligned down BASE points into table-aligned up BASE; not a robot-motion TF."
+}

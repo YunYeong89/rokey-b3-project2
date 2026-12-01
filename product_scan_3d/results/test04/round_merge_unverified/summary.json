@@ -1,0 +1,26 @@
+{
+  "volume_m3": 0.00030759986207998057,
+  "height_m": 0.1321266270044262,
+  "height_upright_m": 0.13089036616625055,
+  "height_flipped_m": 0.13336288784260186,
+  "max_diameter_m": 0.055249331235679586,
+  "bottom_diameter_m": 0.053798900040141893,
+  "top_diameter_m": 0.054781657395281166,
+  "radius_difference_median_m": 0.0009051122706017715,
+  "radius_difference_p90_m": 0.0038645416309604453,
+  "radius_bias_up_minus_down_m": -0.000874073203868524,
+  "compared_fraction": 0.8787878787878788,
+  "interpolated_bins": 0,
+  "outline_estimated_bins": 2,
+  "roundness_upright_m": 0.0009356463190341438,
+  "roundness_flipped_m": 0.0009637215881658553,
+  "problems": [
+    "height differs by 2.5 mm",
+    "radius differs by 0.9 mm (median), 3.9 mm (p90)"
+  ],
+  "up": "data/test4_scan",
+  "down": "data/test4_1_scan",
+  "camera_correction_up": "config/camera_correction_test4.json",
+  "camera_correction_down": "config/camera_correction_test4.json",
+  "note": "Exterior solid of revolution, not the capacity. Errors shared by both scans (camera pose, depth scale) are not detected. Not for robot motion."
+}

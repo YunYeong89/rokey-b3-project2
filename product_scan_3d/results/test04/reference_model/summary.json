@@ -1,0 +1,449 @@
+{
+  "method": "catalog_reference",
+  "product": {
+    "format": 1,
+    "id": "narangd_cider",
+    "name": "나랑드 사이다",
+    "family": "can",
+    "model": "cylinder",
+    "dimensions_mm": {
+      "diameter": 53.0,
+      "height": 134.0
+    },
+    "slack_mm": {},
+    "fit_tolerance_mm": 6.0,
+    "dimension_policy": "fixed",
+    "geometry_role": "ideal_reference"
+  },
+  "capture_product_references": [
+    null,
+    null
+  ],
+  "input_sessions": [
+    "data/test4_scan",
+    "data/test4_1_scan"
+  ],
+  "scan_settings": [
+    {
+      "topic": "/camera/camera/depth/color/points",
+      "base_frame": "base_link",
+      "camera_frame": "",
+      "roi_min_m": [
+        0.3,
+        -0.15,
+        0.002
+      ],
+      "roi_max_m": [
+        0.6,
+        0.15,
+        0.35
+      ],
+      "front_yaw_deg": 0.0,
+      "support_z_m": 0,
+      "expected_size_m": [
+        0.053,
+        0.053,
+        0.134
+      ],
+      "size_tolerance_m": 0.006,
+      "voxel_m": 0.002,
+      "min_points_per_view": 100,
+      "min_views": 5
+    },
+    {
+      "topic": "/camera/camera/depth/color/points",
+      "base_frame": "base_link",
+      "camera_frame": "",
+      "roi_min_m": [
+        0.3,
+        -0.15,
+        0.002
+      ],
+      "roi_max_m": [
+        0.6,
+        0.15,
+        0.35
+      ],
+      "front_yaw_deg": 0.0,
+      "support_z_m": 0,
+      "expected_size_m": [
+        0.053,
+        0.053,
+        0.134
+      ],
+      "size_tolerance_m": 0.006,
+      "voxel_m": 0.002,
+      "min_points_per_view": 100,
+      "min_views": 5
+    }
+  ],
+  "camera_corrections": [
+    {
+      "matrix": [
+        [
+          0.9999987851451172,
+          -0.0010666106628414035,
+          -0.0011366837658488903,
+          -0.013041578067735371
+        ],
+        [
+          0.0010475616627030426,
+          0.9998611756534295,
+          -0.016629252403663218,
+          -0.015307075441843666
+        ],
+        [
+          0.001154262904396667,
+          0.01662804145519902,
+          0.9998610783076375,
+          0.0008137770070369563
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "camera_frame": "camera_depth_optical_frame",
+      "validated_files": [
+        "view-01796006643683717285-079f377d.npz",
+        "view-01796006763033131104-22cc17a8.npz",
+        "view-01796006782880364990-665017e1.npz",
+        "view-01796006802294064697-283974e0.npz",
+        "view-01796006825510310059-7fbccdb1.npz",
+        "view-01796006848726675049-1f4cbd29.npz",
+        "view-01796006870942344727-703fc1b4.npz",
+        "view-01796006885986376709-4a1122b3.npz",
+        "view-01796006906467456055-f3fa1ab1.npz",
+        "view-01796006923412831055-03970b3c.npz",
+        "view-01796006942426317139-f8606217.npz",
+        "view-01796006959104867676-e628de1c.npz",
+        "view-01796020422758671387-d4e439ba.npz",
+        "view-01796020436702091064-208198c3.npz",
+        "view-01796020462020318848-05c7cc77.npz",
+        "view-01796020468825186279-7324c6a1.npz",
+        "view-01796020473128242188-709328bc.npz",
+        "view-01796020479999847656-65a389b6.npz",
+        "view-01796020485370462402-8bb5a5f5.npz",
+        "view-01796020491374779785-45c9591b.npz",
+        "view-01796020496311604492-6c9a28da.npz",
+        "view-01796020505384745117-aa727440.npz",
+        "view-01796020513157007813-ed2f83ba.npz",
+        "view-01796020527467285156-33184964.npz",
+        "view-01796020540076393066-e98ce4ac.npz",
+        "view-01796020554853662842-ea2bc39d.npz",
+        "view-01796020561992167236-586d54de.npz",
+        "view-01796020587076821533-f73c6c7b.npz",
+        "view-01796020613829381348-d62fa3d5.npz",
+        "view-01796020639814819824-9dd2109d.npz",
+        "view-01796020644551468750-c589e5c2.npz",
+        "view-01796020658161311035-0f95370b.npz",
+        "view-01796020668168485596-c623a015.npz",
+        "view-01796028334690046875-3350be30.npz",
+        "view-01796028353036144043-fbd6a987.npz",
+        "view-01796028357939555664-4ba2f2b9.npz",
+        "view-01796028363243264160-6222b7a0.npz",
+        "view-01796028369914782715-1c0c210c.npz",
+        "view-01796028377486851807-61481528.npz",
+        "view-01796028382023231201-5f8c1643.npz",
+        "view-01796028390462237549-b786a061.npz",
+        "view-01796028395866114014-3bf1714c.npz",
+        "view-01796028401136420898-0413d1d9.npz",
+        "view-01796028408875140137-f15ca7f0.npz",
+        "view-01796028425353212891-24100344.npz",
+        "view-01796028434392875488-691eceed.npz",
+        "view-01796028455207469238-1e7263b8.npz",
+        "view-01796028462946303711-76c5bdfe.npz",
+        "view-01796028470785078125-ebd38f3c.npz",
+        "view-01796028478223602539-8a8a7dee.npz",
+        "view-01796028485195227539-1ea15413.npz",
+        "view-01796028495635677002-d54768c0.npz",
+        "view-01796028504908859863-148b9f7c.npz",
+        "view-01796028519785955078-cbdd26fd.npz",
+        "view-01796028575591933350-d99e29bb.npz",
+        "view-01796028581395954102-463610a6.npz",
+        "view-01796028586432819336-3feb5ca1.npz",
+        "view-01796028595338979248-96919239.npz",
+        "view-01796028604979048096-d35b9421.npz",
+        "view-01796028613852053711-cc013ba5.npz",
+        "view-01796028619956368164-a5279920.npz",
+        "view-01796028628429046631-61a776fb.npz",
+        "view-01796028641905093994-48fd27e3.npz",
+        "view-01796028649610468994-2832919f.npz",
+        "view-01796028658283313232-774080f2.npz",
+        "view-01796028664954617920-9b8335e7.npz",
+        "view-01796028670391802979-6f598843.npz",
+        "view-01796028677797103027-55daa2c2.npz",
+        "view-01796028708652110596-0730dbb0.npz",
+        "view-01796028718325607910-0d5f1b67.npz",
+        "view-01796028727865484131-1bccdb40.npz",
+        "view-01796028740474447021-cfe6e352.npz",
+        "view-01796028753016729492-8fdb05e2.npz"
+      ]
+    },
+    {
+      "matrix": [
+        [
+          0.9999987851451172,
+          -0.0010666106628414035,
+          -0.0011366837658488903,
+          -0.013041578067735371
+        ],
+        [
+          0.0010475616627030426,
+          0.9998611756534295,
+          -0.016629252403663218,
+          -0.015307075441843666
+        ],
+        [
+          0.001154262904396667,
+          0.01662804145519902,
+          0.9998610783076375,
+          0.0008137770070369563
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "camera_frame": "camera_depth_optical_frame",
+      "validated_files": [
+        "view-01796006643683717285-079f377d.npz",
+        "view-01796006763033131104-22cc17a8.npz",
+        "view-01796006782880364990-665017e1.npz",
+        "view-01796006802294064697-283974e0.npz",
+        "view-01796006825510310059-7fbccdb1.npz",
+        "view-01796006848726675049-1f4cbd29.npz",
+        "view-01796006870942344727-703fc1b4.npz",
+        "view-01796006885986376709-4a1122b3.npz",
+        "view-01796006906467456055-f3fa1ab1.npz",
+        "view-01796006923412831055-03970b3c.npz",
+        "view-01796006942426317139-f8606217.npz",
+        "view-01796006959104867676-e628de1c.npz",
+        "view-01796020422758671387-d4e439ba.npz",
+        "view-01796020436702091064-208198c3.npz",
+        "view-01796020462020318848-05c7cc77.npz",
+        "view-01796020468825186279-7324c6a1.npz",
+        "view-01796020473128242188-709328bc.npz",
+        "view-01796020479999847656-65a389b6.npz",
+        "view-01796020485370462402-8bb5a5f5.npz",
+        "view-01796020491374779785-45c9591b.npz",
+        "view-01796020496311604492-6c9a28da.npz",
+        "view-01796020505384745117-aa727440.npz",
+        "view-01796020513157007813-ed2f83ba.npz",
+        "view-01796020527467285156-33184964.npz",
+        "view-01796020540076393066-e98ce4ac.npz",
+        "view-01796020554853662842-ea2bc39d.npz",
+        "view-01796020561992167236-586d54de.npz",
+        "view-01796020587076821533-f73c6c7b.npz",
+        "view-01796020613829381348-d62fa3d5.npz",
+        "view-01796020639814819824-9dd2109d.npz",
+        "view-01796020644551468750-c589e5c2.npz",
+        "view-01796020658161311035-0f95370b.npz",
+        "view-01796020668168485596-c623a015.npz",
+        "view-01796028334690046875-3350be30.npz",
+        "view-01796028353036144043-fbd6a987.npz",
+        "view-01796028357939555664-4ba2f2b9.npz",
+        "view-01796028363243264160-6222b7a0.npz",
+        "view-01796028369914782715-1c0c210c.npz",
+        "view-01796028377486851807-61481528.npz",
+        "view-01796028382023231201-5f8c1643.npz",
+        "view-01796028390462237549-b786a061.npz",
+        "view-01796028395866114014-3bf1714c.npz",
+        "view-01796028401136420898-0413d1d9.npz",
+        "view-01796028408875140137-f15ca7f0.npz",
+        "view-01796028425353212891-24100344.npz",
+        "view-01796028434392875488-691eceed.npz",
+        "view-01796028455207469238-1e7263b8.npz",
+        "view-01796028462946303711-76c5bdfe.npz",
+        "view-01796028470785078125-ebd38f3c.npz",
+        "view-01796028478223602539-8a8a7dee.npz",
+        "view-01796028485195227539-1ea15413.npz",
+        "view-01796028495635677002-d54768c0.npz",
+        "view-01796028504908859863-148b9f7c.npz",
+        "view-01796028519785955078-cbdd26fd.npz",
+        "view-01796028575591933350-d99e29bb.npz",
+        "view-01796028581395954102-463610a6.npz",
+        "view-01796028586432819336-3feb5ca1.npz",
+        "view-01796028595338979248-96919239.npz",
+        "view-01796028604979048096-d35b9421.npz",
+        "view-01796028613852053711-cc013ba5.npz",
+        "view-01796028619956368164-a5279920.npz",
+        "view-01796028628429046631-61a776fb.npz",
+        "view-01796028641905093994-48fd27e3.npz",
+        "view-01796028649610468994-2832919f.npz",
+        "view-01796028658283313232-774080f2.npz",
+        "view-01796028664954617920-9b8335e7.npz",
+        "view-01796028670391802979-6f598843.npz",
+        "view-01796028677797103027-55daa2c2.npz",
+        "view-01796028708652110596-0730dbb0.npz",
+        "view-01796028718325607910-0d5f1b67.npz",
+        "view-01796028727865484131-1bccdb40.npz",
+        "view-01796028740474447021-cfe6e352.npz",
+        "view-01796028753016729492-8fdb05e2.npz"
+      ]
+    }
+  ],
+  "table_removed": true,
+  "robot_removed": false,
+  "robot_padding_m": null,
+  "status": "reference_consistent",
+  "combined_observed_to_model_p90_mm": 4.862551628939685,
+  "combined_within_tolerance": 0.9364487530035629,
+  "sessions": [
+    {
+      "status": "reference_consistent",
+      "dimensions_source": "catalog_fixed",
+      "reference_dimensions_mm": {
+        "diameter": 53.0,
+        "height": 134.0
+      },
+      "model_dimensions_mm": {
+        "diameter": 53.0,
+        "height": 134.0
+      },
+      "pose_observable": true,
+      "solver_converged": true,
+      "fit_tolerance_mm": 6.0,
+      "dimension_limit_reached": false,
+      "observed_bounds_quantile_mm": [
+        60.149665844942476,
+        57.02269856599815,
+        131.03315747624944
+      ],
+      "observed_to_reference_median_mm": 1.6248714273499436,
+      "observed_to_reference_p90_mm": 4.845592429496232,
+      "within_tolerance": 0.9481860788057629,
+      "pose": "upright",
+      "note": "Dimensions are manual references, not proof of camera accuracy. Fine details are omitted.",
+      "observed_body_diameter_mm": 53.674448311322784
+    },
+    {
+      "status": "reference_consistent",
+      "dimensions_source": "catalog_fixed",
+      "reference_dimensions_mm": {
+        "diameter": 53.0,
+        "height": 134.0
+      },
+      "model_dimensions_mm": {
+        "diameter": 53.0,
+        "height": 134.0
+      },
+      "pose_observable": true,
+      "solver_converged": true,
+      "fit_tolerance_mm": 6.0,
+      "dimension_limit_reached": false,
+      "observed_bounds_quantile_mm": [
+        57.43447930748179,
+        58.95652894776483,
+        136.61300626325615
+      ],
+      "observed_to_reference_median_mm": 1.3580284645693546,
+      "observed_to_reference_p90_mm": 4.905770205648263,
+      "within_tolerance": 0.9257292327203551,
+      "pose": "inverted",
+      "note": "Dimensions are manual references, not proof of camera accuracy. Fine details are omitted.",
+      "observed_body_diameter_mm": 54.63442076200567
+    }
+  ],
+  "alignment": [
+    [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    [
+      [
+        1.0,
+        -1.5180775228867068e-17,
+        5.625155246719571e-09,
+        -0.02065373362961953
+      ],
+      [
+        1.657981654375096e-17,
+        -1.0,
+        -5.6461715951999535e-09,
+        0.00911042191309
+      ],
+      [
+        5.625155246719571e-09,
+        5.6461715951999535e-09,
+        -1.0,
+        0.13399999790456296
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ]
+  ],
+  "coordinate_frame": "upright_table_aligned_base",
+  "azimuth_policy": "axial rotation unresolved; no label or marker alignment",
+  "base_from_model": [
+    [
+      1.0,
+      1.2821983427170515e-17,
+      -4.932179035618144e-09,
+      0.3840865571090047
+    ],
+    [
+      1.2821983427170515e-17,
+      1.0,
+      5.19931792198762e-09,
+      0.0037131078152723247
+    ],
+    [
+      4.932179035618144e-09,
+      -5.19931792198762e-09,
+      1.0,
+      0.06700000018991331
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "model_size_m": [
+    0.053,
+    0.053,
+    0.134
+  ],
+  "observed_bounds_m": [
+    0.07893183783571672,
+    0.06642254432724923,
+    0.1507064654846766
+  ],
+  "model_volume_m3": 0.0002955098723661777,
+  "volume_definition": "ideal proxy exterior; not capacity or actual material volume",
+  "watertight": true,
+  "inferred_surface": true,
+  "note": "Raw observations and model-projected points are separate; fitting references does not calibrate the sensor."
+}
