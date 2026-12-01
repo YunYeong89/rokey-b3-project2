@@ -26,7 +26,11 @@ RUN INDEX=$([ "$TARGETARCH" = arm64 ] && echo cpu || echo "$TORCH_CUDA") \
 # Keep image dependencies identical to the package, without invalidating the Torch layer.
 # MuJoCo is used for FK/IK/collision geometry; grasp planning does not need a viewer or GPU rendering.
 COPY requirements.txt /tmp/vision-project-requirements.txt
-RUN pip install -r /tmp/vision-project-requirements.txt
+# Noble ships an apt-owned psutil without pip's RECORD metadata. Install a local
+# wheel first without uninstalling that distro package; keep this exception scoped
+# to psutil so the requirements install still reuses Torch and respects the ABI pins.
+RUN python3 -m pip install --ignore-installed --no-deps psutil \
+ && python3 -m pip install -r /tmp/vision-project-requirements.txt
 
 # setuptools<80: torch가 최신 setuptools를 끌어오는데, 80부터 develop --editable이 빠져 colcon --symlink-install이
 # 실행 파일(lib/vision_project/*)을 설치하지 못합니다 (ros2 run에서 안 보임). 위 torch 층 캐시를 살리려고 따로 둡니다.

@@ -36,3 +36,11 @@ ros2 run vision_project pick --instruction "Spam can" --headless
 ```
 
 `detection --pick` is equivalent to the pick executable. The first command with `--grasp` moves and opens the gripper for pre-grasp observation but does not close on the object. The pick command performs closure, 10mm lift and 150mm extraction. Use `--robot-namespace`, `--gripper-ip` and `--gripper-port` for the real cell's configured endpoints.
+
+## 2026-12-01 — Noble psutil RECORD installation failure
+
+- User reported `Cannot uninstall psutil 5.9.8, RECORD file not found` during the requirements layer on an amd64 Ubuntu 24.04 build machine. The error concerns pip uninstall metadata, rather than CPU instructions or M0609/grasp inference.
+- Confirmed the same Noble distro package layout in an existing cached ROS image: psutil5.9.8 under `/usr/lib/python3/dist-packages` with no `RECORD`. The existing `PIP_BREAK_SYSTEM_PACKAGES=1` permits a system-environment install but does not supply a missing uninstall manifest.
+- Dockerfile now bootstraps only `psutil` using `python3 -m pip install --ignore-installed --no-deps psutil`, then installs the shared requirements normally. This installs a wheel under `/usr/local` without uninstalling the apt-owned copy. The exception is not applied to all requirements, preserving the selected Torch wheel and NumPy/OpenCV ABI constraints and retaining the existing Torch cache layer.
+- Validation used a disposable existing-image Noble container, not an image build: local psutil7.2.2 imported from `/usr/local/lib/python3.12/dist-packages`, its wheel `RECORD` existed, the apt5.9.8 metadata remained unchanged, and a subsequent normal pip install reported the requirement already satisfied. This check ran on local arm64; a full amd64 requirements/image build was not performed. `git diff --check` and build-script syntax checks passed. The user remains responsible for the image build.
+- References: [pip install options](https://pip.pypa.io/en/stable/cli/pip_install/#cmdoption-ignore-installed), [distro/local directory separation](https://packaging.python.org/en/latest/specifications/externally-managed-environments/#create-separate-distro-and-local-directories).
