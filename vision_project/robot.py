@@ -83,12 +83,43 @@ class ObservationRobot:
         self.clients = {}
         for name, kind in (('aux_control/get_current_posx', srv.GetCurrentPosx),
                            ('aux_control/get_current_posj', srv.GetCurrentPosj),
+                           ('system/get_robot_mode', srv.GetRobotMode), ('system/set_robot_mode', srv.SetRobotMode),
+                           ('motion/check_motion', srv.CheckMotion),
                            ('motion/fkin', srv.Fkin),
                            ('motion/ikin', srv.Ikin), ('motion/move_joint', srv.MoveJoint),
-                           ('tool/set_current_tool', srv.SetCurrentTool), ('tcp/set_current_tcp', srv.SetCurrentTcp)):
+                           ('tool/get_current_tool', srv.GetCurrentTool), ('tool/set_current_tool', srv.SetCurrentTool),
+                           ('tcp/get_current_tcp', srv.GetCurrentTcp), ('tcp/set_current_tcp', srv.SetCurrentTcp)):
             self.clients[name] = node.create_client(kind, self.namespace+name, callback_group=group)
-        self.call('tool/set_current_tool', srv.SetCurrentTool.Request(name=calibration.TOOL_NAME))
-        self.call('tcp/set_current_tcp', srv.SetCurrentTcp.Request(name=calibration.TCP_NAME))
+        self.configure_tool(calibration.TOOL_NAME, calibration.TCP_NAME)
+
+    def set_mode(self, mode):
+        # Check the setter result first: DRFL can cache a requested mode even when it rejects it.
+        self.call('system/set_robot_mode', self.srv.SetRobotMode.Request(robot_mode=mode))
+        if self.call('system/get_robot_mode', self.srv.GetRobotMode.Request()).robot_mode != mode:
+            raise RuntimeError(f'Controller robot mode does not match requested mode {mode}')
+
+    def configure_tool(self, tool, tcp):
+        """Select registered tool/TCP in manual mode, then enter auto mode for motion."""
+        if self.call('motion/check_motion', self.srv.CheckMotion.Request()).status != 0:
+            raise RuntimeError('Robot must be stationary before tool/TCP initialization')
+        mode = self.call('system/get_robot_mode', self.srv.GetRobotMode.Request()).robot_mode
+        if mode not in (0, 1):
+            raise RuntimeError(f'Cannot initialize tool/TCP in robot mode {mode}; expected manual or auto')
+        settings = (('tool', tool, self.srv.GetCurrentTool, self.srv.SetCurrentTool),
+                    ('tcp', tcp, self.srv.GetCurrentTcp, self.srv.SetCurrentTcp))
+        pending = [(kind, name, get, put) for kind, name, get, put in settings
+                   if self.call(f'{kind}/get_current_{kind}', get.Request()).info != name]
+        if pending:
+            if mode != 0:
+                self.set_mode(0)
+                mode = 0
+            for kind, name, get, put in pending:
+                self.call(f'{kind}/set_current_{kind}', put.Request(name=name))
+            for kind, name, get, put in settings:
+                if self.call(f'{kind}/get_current_{kind}', get.Request()).info != name:
+                    raise RuntimeError(f'Controller did not activate {kind} {name!r}')
+        if mode != 1:
+            self.set_mode(1)
 
     def call(self, name, request, timeout=3.):
         client = self.clients[name]

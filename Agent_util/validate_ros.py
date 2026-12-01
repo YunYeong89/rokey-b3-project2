@@ -28,13 +28,30 @@ class ServiceNode:
         self.kinematics = ModelKinematics(CameraGeometry(calibration.load()))
         self.q = np.zeros(6)
         self.calls = []
+        self.mode, self.tool, self.tcp = 1, '', ''
 
     def create_client(self, kind, name, callback_group=None):
         def call(request):
             self.calls.append((name, request))
             response = kind.Response()
             response.success = True
-            if kind is srv.GetCurrentPosj:
+            if kind is srv.GetRobotMode:
+                response.robot_mode = self.mode
+            elif kind is srv.SetRobotMode:
+                self.mode = request.robot_mode
+            elif kind is srv.GetCurrentTool:
+                response.info = self.tool
+            elif kind is srv.SetCurrentTool:
+                response.success = self.mode == 0
+                if response.success:
+                    self.tool = request.name
+            elif kind is srv.GetCurrentTcp:
+                response.info = self.tcp
+            elif kind is srv.SetCurrentTcp:
+                response.success = self.mode == 0
+                if response.success:
+                    self.tcp = request.name
+            elif kind is srv.GetCurrentPosj:
                 response.pos = np.degrees(self.q).tolist()
             elif kind is srv.GetCurrentPosx:
                 pose = self.kinematics.controller_pose(self.kinematics.base_tcp(self.q))
