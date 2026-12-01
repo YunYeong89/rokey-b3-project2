@@ -20,14 +20,42 @@ ROOT = Path(__file__).resolve().parents[1]
 if not os.environ.get('VISION_TEST_INSTALLED'):
     sys.path.insert(0, str(ROOT))
 from vision_project import calibration
+from vision_project.environment import table_bounds
 from vision_project.grasp import GraspEngine
 from vision_project.perception import create_parser, DetectionResult, tracked_objects
 from vision_project.planning import (Centroid, GraspPlanner, PlanningScene, PRE, LIFT, STEPS, UP,
                                      grasp_centroids, scene_clouds)
-from vision_project.robot import CameraGeometry, ModelKinematics, task_pose, matrix
+from vision_project.robot import CameraGeometry, ModelKinematics, HOME_J, task_pose, matrix
 
 
 class GeometryTests(unittest.TestCase):
+    def test_fixed_table_geometry_uses_confirmed_base_frame_bounds(self):
+        np.testing.assert_allclose(table_bounds(), [[-.275, -.325, -.5], [.925, .325, 0.]])
+        scene = PlanningScene([])
+        table = scene.table_geom
+        np.testing.assert_allclose(scene.model.geom_pos[table], [.325, 0., -.25])
+        np.testing.assert_allclose(scene.model.geom_size[table], [.6, .325, .25])
+        self.assertEqual(scene.owner[table], -1)
+
+    def test_table_blocks_hand_even_when_target_is_ignored(self):
+        scene = PlanningScene([(np.array([[3., 3., 3.]]), np.zeros(3), .02, 0)])
+        tcp = np.eye(4)
+        for ignore in (None, 0):
+            tcp[:3, 3] = [.3, 0., -.1]
+            self.assertLess(scene.hand(tcp, ignore=ignore)[0], 0.)
+            tcp[:3, 3] = [.3, 0., .5]
+            self.assertGreaterEqual(scene.hand(tcp, ignore=ignore)[0], .003)
+
+    def test_table_blocks_moving_arm_without_rejecting_mounted_home(self):
+        scene = PlanningScene([])
+        self.assertGreaterEqual(scene.arm(np.radians(HOME_J), .003)[0][0], .003)
+        penetrating = np.radians([0., 40., 90., 0., 90., 90.])
+        self.assertLess(scene.arm(penetrating, .003)[0][0], 0.)
+        geoms, _ = scene.collide('arm', .003)
+        mounting = (geoms == scene.table_geom).any(1) & np.isin(geoms, scene.table_mount_geoms).any(1)
+        self.assertFalse(mounting.any())
+        self.assertTrue((geoms == scene.table_geom).any())
+
     def test_calibrated_camera_and_controller_frame(self):
         geometry = CameraGeometry(calibration.load())
         k = ModelKinematics(geometry)

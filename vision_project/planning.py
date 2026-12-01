@@ -22,6 +22,7 @@ import mujoco
 import numpy as np
 from scipy.spatial import ConvexHull, cKDTree
 
+from vision_project.environment import table_bounds
 from vision_project.robot import (BASE, FLANGE, GRIPPER, GRIPPER_BASE, PADS, JOINTS,
                                   TCP, ROBOT, eased, solve_ik, configure_camera)
 
@@ -226,15 +227,24 @@ def scene_clouds(points, camera, targets, far=None, own=None, round_ownership=Fa
 
 
 class PlanningScene:
-    """Planning model: the robot of ur5e.mjcf, a copy of its wrist subtree (camera mount + gripper) on a mocap body (the
+    """Planning model: M0609, a copy of its wrist subtree (camera mount + gripper) on a mocap body (the
     hand, placed by TCP pose without IK), and the measured surfaces as boxes owned by object ids (-1 = scene, k = target
     k). The hand meets only the boxes; the arm meets the boxes and itself. Distances are measured up to the margin of
     the call: colliding poses meet hundreds of overlapping boxes, so feasibility checks use a small one."""
 
-    def __init__(self, clouds, tcp_camera=None):
-        """clouds: [(points (N, 3) base m, camera position (3,), voxel m, object id)]."""
+    def __init__(self, clouds, tcp_camera=None, table=True):
+        """clouds: [(points (N, 3) base m, camera position (3,), voxel m, object id)].
+
+        The fixed robot table remains an environment obstacle even without observed depth.
+        table=False is available for isolated geometry comparisons in offline tests.
+        """
         spec = mujoco.MjSpec.from_string(PLANNING)
         owners, samples, sample_owners, quat = [], [], [], np.empty(4)
+        if table:
+            lower, upper = table_bounds()
+            spec.worldbody.add_geom(name='robot_table', type=mujoco.mjtGeom.mjGEOM_BOX,
+                                    pos=(lower+upper)/2, size=(upper-lower)/2, group=4)
+            owners.append(-1)
         self.targets = {owner: (points, camera) for points, camera, _, owner in clouds if owner >= 0}  # as modeled
         for points, camera, voxel, owner in clouds:
             centers = voxelize(points, voxel)
@@ -262,6 +272,8 @@ class PlanningScene:
         self.boxes = boxes = model.geom_bodyid == 0
         self.owner = np.full(model.ngeom, -2)
         self.owner[boxes] = owners
+        self.table_geom = model.geom('robot_table').id if table else None
+        self.table_mount_geoms = np.flatnonzero(self.arm_geoms & (model.geom_bodyid == model.body('arm_' + BASE).id))
         self.modes = {}
         for mode, moving, bit in (('hand', self.hand_geoms, 2), ('arm', self.arm_geoms, 1)):
             contype, conaffinity = np.zeros(model.ngeom, np.int32), np.zeros(model.ngeom, np.int32)
@@ -302,7 +314,12 @@ class PlanningScene:
         mujoco.mj_kinematics(self.model, self.data)
         mujoco.mj_collision(self.model, self.data)
         n = self.data.ncon
-        return self.data.contact.geom[:n], self.data.contact.dist[:n]
+        geoms, distances = self.data.contact.geom[:n], self.data.contact.dist[:n]
+        if self.table_geom is not None:
+            # Only the bolted, stationary base may touch the table; moving links and the hand remain checked.
+            mounting = (geoms == self.table_geom).any(1) & np.isin(geoms, self.table_mount_geoms).any(1)
+            return geoms[~mounting], distances[~mounting]
+        return geoms, distances
 
     def distances(self, geoms, dist):
         """Smallest distance (capped at the margin) per object slot: scene, target 0, 1, ..."""
