@@ -3,12 +3,13 @@
 <package format="3">
   <name>vision_project</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>Calibrated two-stage RGB-D detection with SAM3 or DINOv3-based grouping.</description>
   <maintainer email="ms-07@todo.todo">ms-07</maintainer>
   <license>Apache-2.0</license>
 
   <depend>rclpy</depend>
   <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>cv_bridge</depend>
   <depend>ament_index_python</depend>

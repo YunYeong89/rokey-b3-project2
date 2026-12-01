@@ -19,11 +19,8 @@ from std_srvs.srv import Trigger
 
 from vision_project.calibration import TCP_NAME, TOOL_NAME  # T_gripper2camera 보정 때의 TCP·공구 (detection과 같은 기준)
 from vision_project.onrobot import RG
+from vision_project.robot import ROBOT_ID, ROBOT_MODEL, VELOCITY, ACC, SCAN_J, HOME_J
 
-ROBOT_ID, ROBOT_MODEL = "dsr01", "m0609"
-VELOCITY, ACC = 24, 24                             # movej deg/s·deg/s², movel mm/s·mm/s²
-SCAN_J = [-90.0, -54.91, 85.55, 0.0, 90.0, 90.0]  # 검출 자세
-HOME_J = [0, 0, 90, 0, 90, 90]                     # 홈 자세
 APPROACH = 100.0                                   # mm, target에서 pre_grasp까지 (base +y)
 GRASP_DEPTH = 50.0                               # mm, target(보이는 앞면)보다 더 집어넣는 깊이 (base -y)
 LIFT = 10.0                                        # mm, 잡은 뒤 들어 올리는 높이

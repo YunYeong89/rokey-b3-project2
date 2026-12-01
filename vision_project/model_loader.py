@@ -6,13 +6,44 @@ import importlib.util
 import os
 from pathlib import Path
 import sys
+from functools import lru_cache
 
-MODEL_DIR = Path(os.environ.get("VISION_MODEL_DIR") or Path(__file__).resolve().parents[1] / "model")
+
+def package_resource(name):
+    local = Path(__file__).resolve().parents[1] / 'resource' / name
+    if local.exists():
+        return local
+    from ament_index_python.packages import get_package_share_directory
+    return Path(get_package_share_directory('vision_project')) / 'resource' / name
 
 
+def model_directory():
+    if os.environ.get('VISION_MODEL_DIR'):
+        return Path(os.environ['VISION_MODEL_DIR']).expanduser().resolve()
+    local = Path(__file__).resolve().parents[1] / 'model'
+    if local.is_dir():
+        return local
+    from ament_index_python.packages import get_package_share_directory
+    return Path(get_package_share_directory('vision_project')) / 'model'
+
+
+MODEL_DIR = model_directory()
+
+
+@lru_cache(maxsize=1)
 def load_grasp_clustering():
     """MODEL_DIR/DINOv3/grasp_clustering.py 모듈을 반환합니다 (GraspStream, create_parser 등)."""
     spec = importlib.util.spec_from_file_location("grasp_clustering", MODEL_DIR / "DINOv3" / "grasp_clustering.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@lru_cache(maxsize=1)
+def load_sam3():
+    path = MODEL_DIR / 'sam3' / 'runtime.py'
+    spec = importlib.util.spec_from_file_location('_vision_project_sam3', path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)

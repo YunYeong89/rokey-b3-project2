@@ -4,13 +4,11 @@ handeye_calibration.py가 저장한 T_gripper2camera.npy는 TCP 좌표계에서 
     base 점 = posx(ZYZ) 행렬 @ T_gripper2camera @ [x, y, z, 1]   (x, y, z = 컬러 intrinsics·정렬 depth로 구한 카메라 좌표, mm)
 보정을 다시 하면 resource/T_gripper2camera.npy를 덮어쓰고, 아래 이름을 data_recording.py의 set_tcp·set_tool과 같게 둡니다."""
 
-from pathlib import Path
-
-from ament_index_python.packages import get_package_share_directory
 import numpy as np
+from vision_project.model_loader import package_resource
 
 TCP_NAME, TOOL_NAME = "GripperDA_v1", "Tool Weight"  # data_recording.py의 set_tcp(…)·set_tool(…)과 같게
-FILE = Path(get_package_share_directory("vision_project")) / "resource" / "T_gripper2camera.npy"
+FILE = package_resource('T_gripper2camera.npy')
 
 
 def load():

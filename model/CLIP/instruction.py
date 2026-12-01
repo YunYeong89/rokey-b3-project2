@@ -1,9 +1,11 @@
 """웹캠 공유메모리 프레임을 SAM2/FastSAM으로 분할하고, instruction과의 CLIP 점수가 기준을 넘는 마스크를 표시합니다."""
 
 import argparse
+import codecs
 from collections import deque
 import os
 from pathlib import Path
+from queue import Empty, SimpleQueue
 import select
 import sys
 from threading import Event, Lock, Thread
@@ -69,6 +71,7 @@ class ClipSelector:
     MIN_AREA, MAX_AREA = 0.001, 0.8  # 프레임 대비 면적 비율: 노이즈와 책상·배경 제외
 
     def __init__(self, name, device):
+        self.model_name = name
         self.device = device
         self.model, self.preprocess = clip.load(name, device=device,
                                                 download_root=str(CLIP_DIR / "checkpoints"))
@@ -76,9 +79,13 @@ class ClipSelector:
         self.text = None  # 정규화된 텍스트 임베딩 (D,)
 
     @torch.inference_mode()
+    def encode_texts(self, instructions):
+        text = self.model.encode_text(clip.tokenize([f"a photo of a {item}" for item in instructions]).to(self.device))
+        return (text / text.norm(dim=-1, keepdim=True)).float().cpu().numpy()
+
     def set_text(self, instruction):
-        text = self.model.encode_text(clip.tokenize(f"a photo of a {instruction}").to(self.device))
-        self.text = (text / text.norm(dim=-1, keepdim=True)).float().cpu().numpy()[0]
+        self.instruction = instruction
+        self.text = self.encode_texts([instruction])[0]
 
     @classmethod
     def keep(cls, masks):
@@ -105,33 +112,47 @@ class InstructionStream:
     """추론 스레드는 분할·선택, 입력 스레드는 instruction 갱신, 메인 스레드는 OpenCV 표시를 담당합니다."""
 
     def __init__(self, args):
+        self.initialize_stream(args)
+        self.name = "SAM2" if args.model == "sam2" else "FastSAM"
+        self.segmenter = SEGMENTERS[args.model](args.variant, self.device)
+        self.selector = ClipSelector(args.clip_model, self.device)
+        self.prompt_backend = f'CLIP {args.clip_model}'
+
+    def initialize_stream(self, args):
+        """Shared camera/input-thread state without constructing a perception model."""
         self.args = args
         self.device = args.device if args.device != "auto" else (
             "cuda" if torch.cuda.is_available()
             else "mps" if torch.backends.mps.is_available()
             else "cpu"
         )
-        self.name = "SAM2" if args.model == "sam2" else "FastSAM"
-        self.segmenter = SEGMENTERS[args.model](args.variant, self.device)
-        self.selector = ClipSelector(args.clip_model, self.device)
         self.source = None  # run()에서 연결해 공유메모리 없이도 process()를 쓸 수 있습니다.
         self.instruction = args.instruction
+        self._instructions = SimpleQueue()
         self.stop = Event()
         self.lock = Lock()
         self.latest = None
         self.error = None
 
     def _read_input(self):
-        """터미널에 입력한 줄을 다음 프레임부터 새 instruction으로 사용합니다."""
+        """Queue each submitted line, including repeated text and lines arriving in one pipe read."""
+        decoder = codecs.getincrementaldecoder(sys.stdin.encoding or 'utf-8')()
+        buffered = ''
         while not self.stop.is_set():
             if not select.select([sys.stdin], [], [], 0.2)[0]:
                 continue
-            line = sys.stdin.readline()
-            if not line:  # stdin closed
+            chunk = os.read(sys.stdin.fileno(), 4096)
+            buffered += decoder.decode(chunk, final=not chunk)
+            lines = buffered.split('\n')
+            buffered = lines.pop()
+            if not chunk:
+                lines.append(buffered)
+            for line in lines:
+                if line.strip():
+                    self._instructions.put(line.strip())
+                    print(f"Instruction queued: {line.strip()}", flush=True)
+            if not chunk:
                 break
-            if line.strip():
-                self.instruction = line.strip()
-                print(f"Instruction: {self.instruction}", flush=True)
 
     def _infer(self):
         text, previous_id = None, 0
@@ -147,8 +168,16 @@ class InstructionStream:
                     continue
 
                 start = time.perf_counter()
-                if self.instruction != text:
-                    text = self.instruction
+                requested = self.instruction
+                submitted = requested != text
+                while True:
+                    try:
+                        requested = self._instructions.get_nowait()
+                        submitted = True
+                    except Empty:
+                        break
+                if submitted:
+                    text = self.instruction = requested
                     self.set_instruction(text)
                 overlay, status = self.process(bgr)
 
@@ -203,7 +232,7 @@ class InstructionStream:
         cv2.namedWindow(window, cv2.WINDOW_NORMAL)
         worker.start()
         reader.start()
-        print(f"{self.name} + CLIP {self.args.clip_model} on {self.device}.\n"
+        print(f"{self.name} + {self.prompt_backend} on {self.device}.\n"
               "Type an instruction and press Enter to change the target. Press Q or Esc in the window to exit.",
               flush=True)
         try:
@@ -239,9 +268,9 @@ class InstructionStream:
 
 
 def create_parser(description="Segment webcam shared-memory frames and highlight every mask whose CLIP score "
-                              "for the text instruction exceeds --min-score."):
+                              "for the text instruction exceeds --min-score.", model_choices=None):
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    parser.add_argument("--model", choices=tuple(SEGMENTERS), default="fastsam", help="Segmentation model.")
+    parser.add_argument("--model", choices=model_choices or tuple(SEGMENTERS), default="fastsam", help="Segmentation model.")
     parser.add_argument("--variant",
                         help="Model variant, e.g. sam2.1_tiny|sam2.1_small or FastSAM-s|FastSAM-x. "
                              "Defaults to sam2.1_tiny / FastSAM-s.")

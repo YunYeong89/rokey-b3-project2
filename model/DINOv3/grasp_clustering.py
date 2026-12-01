@@ -179,10 +179,10 @@ class GraspStream(GroupStream):
         return overlay
 
 
-def create_parser():
+def create_parser(model_choices=None):
     parser = add_group_arguments(create_clip_parser(
         "Select instruction items like group.py on RealSense color frames, then label them 0, 1, 2, ... from the "
-        "nearest by aligned depth. Streams to a window, or saves one frame with --output."))
+        "nearest by aligned depth. Streams to a window, or saves one frame with --output.", model_choices=model_choices))
     parser.add_argument("--width", type=int, default=640, help="RealSense color/depth width.")
     parser.add_argument("--height", type=int, default=480, help="RealSense color/depth height.")
     parser.add_argument("--fps", type=int, default=30, help="RealSense color/depth frame rate.")

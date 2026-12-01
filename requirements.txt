@@ -1,0 +1,21 @@
+# ROS Jazzy cv_bridge uses the NumPy 1.x ABI; install using the ROS Python environment.
+numpy>=1.26,<2
+opencv-python<4.12
+torch>=2.7
+torchvision>=0.22
+pillow
+ftfy
+regex
+packaging
+tqdm
+hydra-core
+iopath
+ultralytics
+scipy
+open3d
+timm>=1.0.17
+einops
+pycocotools
+huggingface_hub
+psutil
+pymodbus<3.7

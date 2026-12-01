@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN INDEX=$([ "$TARGETARCH" = arm64 ] && echo cpu || echo "$TORCH_CUDA") \
  && pip install --index-url "https://download.pytorch.org/whl/$INDEX" torch torchvision \
  && pip install "numpy<2" "opencv-python<4.12" pillow ftfy regex packaging tqdm hydra-core iopath \
-      ultralytics scipy "pymodbus<3.7"
+      ultralytics scipy "pymodbus<3.7" open3d "timm>=1.0.17" einops pycocotools huggingface_hub psutil
 
 # setuptools<80: torch가 최신 setuptools를 끌어오는데, 80부터 develop --editable이 빠져 colcon --symlink-install이
 # 실행 파일(lib/vision_project/*)을 설치하지 못합니다 (ros2 run에서 안 보임). 위 torch 층 캐시를 살리려고 따로 둡니다.

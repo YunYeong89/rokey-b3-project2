@@ -1,3 +1,7 @@
+"""ROS aligned RGB-D source with timestamp pairing and explicit depth units."""
+from collections import deque
+from threading import Condition, Thread
+
 import numpy as np
 from rclpy.node import Node
 from rclpy.executors import SingleThreadedExecutor
@@ -6,66 +10,88 @@ from cv_bridge import CvBridge
 
 
 class ImgNode(Node):
-    def __init__(self):
-        super().__init__('img_node')
+    def __init__(self, max_skew=.05):
+        super().__init__('vision_rgbd')
         self.bridge = CvBridge()
-        self.color_frame = None
-        self.color_frame_stamp = None
-        self.depth_frame = None
-        self.intrinsics = None
-        # 큐 1: 추론 중 쌓인 옛 프레임 대신 spin_once 때 최신 프레임을 받습니다.
-        self.color_subscription = self.create_subscription(
-            Image, '/camera/color/image_raw', self.color_callback, 1)
-        self.depth_subscription = self.create_subscription(
-            Image, '/camera/aligned_depth_to_color/image_raw', self.depth_callback, 1)
-        self.camera_info_subscription = self.create_subscription(
-            CameraInfo, '/camera/color/camera_info', self.camera_info_callback, 1)
-        self.get_logger().info("Waiting for client's call...")
-        self._img_exec = SingleThreadedExecutor()
-        self._img_exec.add_node(self)
+        self.condition = Condition()
+        self.colors, self.depths = deque(maxlen=5), deque(maxlen=5)
+        self.latest, self.intrinsics = None, None
+        self.max_skew_ns = int(max_skew*1e9)
+        self.subscriptions_rgbd = [
+            self.create_subscription(Image, '/camera/color/image_raw', self.color_callback, 1),
+            self.create_subscription(Image, '/camera/aligned_depth_to_color/image_raw', self.depth_callback, 1),
+            self.create_subscription(CameraInfo, '/camera/color/camera_info', self.camera_info_callback, 1)]
 
-    def spin_once(self, timeout_sec=0.1):
-        self._img_exec.spin_once(timeout_sec=timeout_sec)
+    @staticmethod
+    def stamp(message):
+        return int(message.header.stamp.sec)*1_000_000_000+int(message.header.stamp.nanosec)
 
-    def camera_info_callback(self, msg):
-        self.intrinsics = {"fx": msg.k[0], "fy": msg.k[4], "ppx": msg.k[2], "ppy": msg.k[5]}
+    def camera_info_callback(self, message):
+        with self.condition:
+            self.intrinsics = dict(fx=message.k[0], fy=message.k[4], ppx=message.k[2], ppy=message.k[5])
+            self.condition.notify_all()
 
-    def color_callback(self, msg):
-        self.color_frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
-        self.color_frame_stamp = str(msg.header.stamp.sec) + str(msg.header.stamp.nanosec)
+    def color_callback(self, message):
+        frame = self.bridge.imgmsg_to_cv2(message, desired_encoding='bgr8').copy()
+        with self.condition:
+            self.colors.append((self.stamp(message), frame))
+            self.pair()
 
-    def depth_callback(self, msg):
-        self.depth_frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
+    def depth_callback(self, message):
+        frame = np.asarray(self.bridge.imgmsg_to_cv2(message, desired_encoding='passthrough'), np.float32)
+        if message.encoding.upper() in ('16UC1', 'MONO16'):
+            frame = frame/1000
+        elif message.encoding.upper() != '32FC1':
+            self.get_logger().error(f'Unsupported aligned depth encoding: {message.encoding}')
+            return
+        frame = np.where(np.isfinite(frame) & (frame > 0), frame, 0)
+        with self.condition:
+            self.depths.append((self.stamp(message), frame))
+            self.pair()
 
-    def get_color_frame(self):
-        return self.color_frame
-
-    def get_color_frame_stamp(self):
-        return self.color_frame_stamp
-
-    def get_depth_frame(self):
-        return self.depth_frame
-
-    def get_camera_intrinsic(self):
-        return self.intrinsics
+    def pair(self):
+        if not self.colors or not self.depths:
+            return
+        stamp, color = self.colors[-1]
+        depth_stamp, depth = min(self.depths, key=lambda item: abs(item[0]-stamp))
+        if stamp and abs(stamp-depth_stamp) <= self.max_skew_ns and color.shape[:2] == depth.shape:
+            self.latest = stamp, color, depth
+            self.condition.notify_all()
 
 
 class RosCamera:
-    """realsense 노드 토픽(컬러 BGR, 정렬 depth mm)을 GraspStream 소스 인터페이스(read/close/frame)로 감쌉니다.
-    카메라는 realsense 노드가 점유하므로 grasp_clustering의 RealSenseCamera(pyrealsense2 직접 연결) 대신 씁니다."""
-
+    """Keep subscriptions alive during inference and synchronous robot moves."""
     def __init__(self):
         self.node = ImgNode()
-        while self.node.color_frame is None or self.node.depth_frame is None or self.node.intrinsics is None:
-            self.node.spin_once()
-        self.frame = self.node.color_frame  # InstructionStream.run 대기 화면 크기
-        self.intrinsics = self.node.intrinsics
+        self.executor = SingleThreadedExecutor()
+        self.executor.add_node(self.node)
+        self.thread = Thread(target=self.executor.spin, name='rgbd-subscriptions', daemon=True)
+        self.closed, self.last, self.stamp_ns = False, 0, 0
+        self.thread.start()
+        try:
+            _, _, (self.frame, _) = self.read(timeout=15.)
+        except Exception:
+            self.close()
+            raise
 
-    def read(self, timeout=0.1):
-        """(frame_id, stamp, (BGR, depth m)). 컬러 프레임이 그대로면 같은 id라 InstructionStream._infer가 건너뜁니다."""
-        self.node.spin_once(timeout)
-        stamp = int(self.node.color_frame_stamp)
-        return stamp, stamp, (self.node.color_frame, self.node.depth_frame.astype(np.float32) / 1000)
+    def read(self, timeout=.1):
+        with self.node.condition:
+            ready = self.node.condition.wait_for(lambda: self.closed or (
+                self.node.latest is not None and self.node.latest[0] > self.last and
+                self.node.intrinsics is not None), timeout=timeout)
+            if self.closed:
+                raise TimeoutError('RGB-D source closed')
+            if not ready:
+                raise TimeoutError('No synchronized RGB-D frame available')
+            stamp, color, depth = self.node.latest
+            self.last = self.stamp_ns = stamp
+            self.intrinsics = self.node.intrinsics.copy()
+            return stamp, stamp, (color.copy(), depth.copy())
 
     def close(self):
+        with self.node.condition:
+            self.closed = True
+            self.node.condition.notify_all()
+        self.executor.shutdown(timeout_sec=1.)
+        self.thread.join(timeout=1.)
         self.node.destroy_node()
