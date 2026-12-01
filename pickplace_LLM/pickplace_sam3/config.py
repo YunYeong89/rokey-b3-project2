@@ -21,6 +21,8 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 POSITIONS_FILE = os.path.join(BASE_DIR, "positions.json")             # teach.py 가 만드는 티칭 좌표
 GRIPPER2CAM_FILE = os.path.join(DATA_DIR, "T_gripper2camera.npy")     # 실습 핸드아이 캘리브레이션 결과 (mm)
 LAST_DETECTION_IMAGE = os.path.join(DATA_DIR, "last_detection.jpg")   # 마지막으로 찾은 결과 그림
+LAST_BAG_IMAGE = os.path.join(DATA_DIR, "last_bag.jpg")               # 마지막 봉투 인식 (파랑 테두리 · 빨강 중앙 점 · 초록 직사각형)
+BAG_RECT_FILE = os.path.join(DATA_DIR, "bag_rect.json")               # 인식한 봉투 직사각형 (vision/bag.py)
 LAST_BASKET_IMAGE = os.path.join(DATA_DIR, "last_basket.png")         # 마지막 봉투 지도 (빈자리·쌓을 자리·옮길 물건)
 
 
@@ -167,12 +169,44 @@ BASKET_VIEW_POSE = [80.6, 19.6, 66.5, 0.0, 93.9, 80.6]   # 카메라가 봉투 �
 # 봉투 바닥 중심 [x, y, z, rx, ry, rz] — 그리퍼 끝을 바닥 중심에 댄 자세 (그리퍼는 아래를 향함)
 #   z = 바닥 높이, 방향(rx, ry, rz) = 봉투 안에서 집고 놓을 때의 그리퍼 방향
 BASKET_CENTER = [53.0, 605.0, 0.0, 0.0, 180.0, 0.0]     # RViz 화면에 다시 표시해 준 빨간 네모 자리 (탁자 위, 로봇에서 약 61cm, 예시값)
-BASKET_SIZE = (200.0, 200.0)       # 봉투 바닥(입구) 안쪽 크기 (가로, 세로) mm — 가로가 BASKET_YAW 방향 (실제 봉투 입구 약 20x20cm)
+BASKET_SIZE = (200.0, 150.0)       # 상자(봉투) 안쪽 크기 (가로, 세로) mm — 가로가 BASKET_YAW 방향 (상자 안쪽 200x150x200, 바깥 220x170x210)
 BASKET_YAW = 0.0                   # 봉투 가로 방향이 base x축과 이루는 각도(deg) — 빨간 네모가 x 방향으로 긴 모양
+# --- 봉투 인식 (vision/bag.py) — 물건을 집기 전에 봉투 촬영 자세에서 RealSense 로 찍어, 불규칙한 봉투를 직사각형으로
+#   SAM 테두리 → 중앙 점 → 테두리의 긴 쪽 방향에 BAG_LONG x BAG_SHORT. 찾으면 위의 BASKET_CENTER(x, y) · BASKET_SIZE · BASKET_YAW 를 덮어씀
+#   못 찾으면 담기를 시작하지 않음 (BagError). 끄기: PICKPLACE_BAG_DETECT=0 (티칭한 자리를 그대로 씀)
+BAG_DETECT = os.environ.get("PICKPLACE_BAG_DETECT", "1") != "0"
+BAG_LONG, BAG_SHORT = 200.0, 150.0   # 직사각형 긴 쪽 · 짧은 쪽 (mm) — 상자 안쪽 200 x 150 (바깥 220 x 170 x 210)
+BAG_PROMPTS = ["white plastic bag"]  # 봉투를 찾을 말 (SAM3 · Grounding DINO)
+SAM2_MODEL = "facebook/sam2.1-hiera-tiny"   # SAM3 를 안 쓸 때 (승인 불필요, 약 150MB)
+BAG_MIN_SCORE = 0.5                  # 상자 · 마스크 점수가 이 이상
+BAG_SHOTS = 3                        # 찍는 장수 (서로 맞는지 확인)
+BAG_MAX_SPREAD, BAG_MAX_TURN = 15.0, 12.0   # 장마다 중심(mm) · 방향(°) 차이가 이보다 크면 안 믿음
+BAG_HANDLE = 50.0                    # 이보다 가는 부분(mm)은 손잡이 · 꼬리로 보고 중심 계산에서 뺌
+BAG_AREA_CM2 = (300.0, 1800.0)       # 위에서 본 봉투 넓이 범위 (작으면 덜 펼쳐짐, 크면 탁자 등을 잘못 봄)
+BAG_MIN_ASPECT = 1.08                # 긴 쪽 / 짧은 쪽이 이보다 작으면 방향을 알 수 없음 → BASKET_YAW
+BAG_MIN_COVER = 0.85                 # 직사각형 중 봉투 안에 있어야 하는 비율
+BAG_MAX_NUDGE = 40.0                 # 봉투 안에 들어가게 중앙 점을 옮겨 볼 최대 거리 (mm)
+BAG_MAX_SHIFT = 200.0                # 티칭한 봉투 자리에서 이보다 멀면(mm) 잘못 본 것으로 봄
+BAG_MAX_CUT = 40.0                   # 봉투 몸통이 사진 가장자리에서 이보다 길게(mm) 잘리면 안 믿음
+BAG_MIN_DEPTH = 0.4                  # 봉투 픽셀 중 깊이를 읽은 비율이 이 이상 (비닐은 잘 안 읽힘)
+BAG_MAX_HEIGHT = 350.0               # 봉투 바닥 위 이보다 높은 깊이는 잘못 잰 것 (mm)
 CONTAINER_DEPTH = 150.0            # 평소 채우는 높이(mm) — 쌓은 물건 윗면을 바닥에서 이 높이까지 (넣기 편하게 정한 기준, 비닐은 여유 있게 펼쳐 둠)
 CONTAINER_MAX = 200.0              # 넘칠 것 같을 때 최대(mm) — 150mm 안에 자리가 없을 때만 여기까지 채움
 BAG_WALL_HEIGHT = 0.0              # 실제 봉투 벽(입구 테두리) 높이(mm) — 수평 그리퍼(정면 집기 상품)가 입구에 안 들어갈 때 이 높이 위에서 놓음
                                    #   0 = 벽을 눌러 펴 둠 (봉투 안 물건이 있으면 그 물건 위로). None = CONTAINER_DEPTH 높이 벽으로 봄
+
+
+# --- 단단한 상자 (logic/box_walls.py) — 팔 · 그리퍼 · 손목 카메라 · 쥔 상품이 벽에 닿지 않게. 0 이면 벽을 보지 않음 (비닐봉투만 펴 둘 때)
+#   켜져 있으면: 위에서 · 눕혀서만 넣음 / 벽 위로 완전히 올라온 높이로 옮겨 수직으로 내려감 / 조금만 벌려 놓음 / 벽에 닿을 이동은 하지 않음
+BOX_WALL_HEIGHT = float(os.environ.get("PICKPLACE_BOX_WALL", "200"))   # 안 바닥에서 벽 윗면까지 (mm)
+BOX_WALL_THICK = 18.0              # 벽 두께 10 + 겉에 접어 내린 비닐 8
+BOX_RIM_EXTRA = 5.0                # 윗면에 접힌 비닐 두께
+BOX_RIM_CLEAR = 15.0               # 옮길 때 손 · 상품을 벽 윗면보다 더 띄우는 높이
+BOX_HAND_MARGIN = 8.0              # 자리를 고를 때 손과 벽 사이 최소 거리
+BOX_ITEM_MARGIN = 2.0              # 쥔 상품과 벽 사이 최소 거리 (상품도 벽에 닿으면 안 됨)
+BOX_GUARD_MARGIN = 4.0             # 움직이기 전 검사에서 이보다 가까워지면 움직이지 않음
+BOX_MAX_RAISE = 30.0               # 낮은 상품은 손목 카메라가 벽 윗면에 닿으므로, 깨지지 않는 상품을 이만큼까지 더 위에서 놓음 (mm)
+BOX_RELEASE_OPEN = 10.0            # 상자 안에서 놓을 때 상품 폭보다 더 벌리는 폭 (다 벌리면 벽에 닿음)
 
 
 # ==================================================================== 5. 집기
@@ -319,7 +353,7 @@ def products_file():
 
 def _load_taught_positions():
     """positions.json 이 있으면 예시 좌표를 덮어쓴다. 티칭된 이름 집합을 돌려준다."""
-    global BASKET_VIEW_POSE, BASKET_CENTER, RETURN_SPOT
+    global BASKET_VIEW_POSE, BASKET_CENTER, BASKET_YAW, RETURN_SPOT
     taught = set()
     if not os.path.exists(POSITIONS_FILE):
         return taught
@@ -335,6 +369,8 @@ def _load_taught_positions():
     if data.get("basket_center"):
         BASKET_CENTER = [float(v) for v in data["basket_center"]]
         taught.add("봉투 바닥 중심")
+    if data.get("basket_yaw") is not None:                 # (선택) 상자 긴 쪽이 base x 축과 이루는 각 — 봉투 인식을 끌 때
+        BASKET_YAW = float(data["basket_yaw"])
     if data.get("return_spot"):
         RETURN_SPOT = [float(v) for v in data["return_spot"]]
         taught.add("내려놓는 곳")

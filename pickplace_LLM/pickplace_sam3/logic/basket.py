@@ -102,6 +102,9 @@ class Plan:
 
 
 class BasketMap:
+    fits = None               # (선택) fits(item, spot) → bool : 손이 상자 벽에 안 닿는 자리만 (logic/box_walls.py)
+    allow_moves = True        # 단단한 상자에서는 안의 물건을 옮겨 자리를 만들지 않음
+
     def __init__(self, points, camera=None, placed=()):
         """points: base 좌표 점들 (N, 3) mm — vision.geometry.depth_to_base_points 결과
         camera : 사진을 찍을 때 카메라 위치 (base 좌표 mm) — 가려진 바닥 판별에 사용 (없으면 판별 안 함)
@@ -367,6 +370,8 @@ class BasketMap:
                 continue
             x, y = self._to_xy((a + cu / 2) * self.cell - self.length / 2, (b + cv / 2) * self.cell - self.width / 2)
             spot = Spot(float(x), float(y), a, b, cu, cv, float(base[a, b]), cu * self.cell, cv * self.cell, rotated)
+            if self.fits is not None and not self.fits(item, spot):
+                continue
             return (float(level[k]), float(near[k]), int(corner[k])), spot
         return None
 
@@ -396,6 +401,8 @@ class BasketMap:
         spot = self.find_spot(item, H)
         if spot:
             return Plan(spot)
+        if not self.allow_moves:
+            return Plan(None)
         mc = int(math.ceil(config.GRIPPER_CLEARANCE / self.cell))
         movable = [o for o in self.objects if o.movable]
         for obj in sorted(movable, key=lambda o: int(o.mask.sum())):          # 작은 물건부터 옮겨 본다

@@ -108,6 +108,7 @@ def main():
     detector = make_detector(args.detector)
     pp = PickPlace(arm, camera, detector, products)
     try:
+        pp.use_box_guard()                   # 첫 동작 전에 상자 벽 검사 (config.BOX_WALL_HEIGHT)
         arm.home()
         while True:
             show_menu(products)

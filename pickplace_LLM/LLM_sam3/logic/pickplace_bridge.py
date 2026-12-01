@@ -56,6 +56,7 @@ def _worker(conn, root, opts):
         from vision.factory import make_detector
         arm = DoosanArm(gripper=opts["gripper"])
         pp = PickPlace(arm, Camera(), make_detector(opts["detector"]), products)
+        pp.use_box_guard()                           # 첫 동작 전에 상자 벽 검사
         arm.home()
     except BaseException as e:                       # SystemExit (모델 없음 등) 도 LLM 쪽에 알려 줌
         conn.send({"ok": False, "error": f"pickplace_sam3 준비 실패: {type(e).__name__}: {e}"})

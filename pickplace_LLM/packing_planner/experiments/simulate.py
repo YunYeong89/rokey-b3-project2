@@ -72,12 +72,16 @@ class FakeArm:
         pass
 
 
+BAG_SIZE = (200.0, 200.0)      # 실험의 기본 봉투 (가로, 세로 mm) — 로봇의 상자 크기(config.BASKET_SIZE)와 따로
+
+
 @contextlib.contextmanager
 def _patched(R, extra_specs, bag=None, fragile_top_max=None):
     """실험용 상품의 무게 · 크기를 로봇 표(PRODUCT_SPECS)에 잠깐 넣고, 봉투 그림 저장은 끔. bag=(가로, 세로) 면 봉투 크기도 잠깐 바꿈"""
     old_bag, old_ft = R.config.BASKET_SIZE, getattr(R.config, "FRAGILE_TOP_MAX_G", 0.0)
-    if bag:
-        R.config.BASKET_SIZE = tuple(float(v) for v in bag)
+    old_box = getattr(R.config, "BOX_WALL_HEIGHT", 0.0)
+    R.config.BOX_WALL_HEIGHT = 0.0                     # 이 실험은 비닐봉투 기준 (단단한 상자 벽 피하기는 실제 로봇에서만)
+    R.config.BASKET_SIZE = tuple(float(v) for v in (bag or BAG_SIZE))
     if fragile_top_max is not None:                    # 깨지는 상품 위에 올려도 되는 무게 (로봇 config 값 대신)
         R.config.FRAGILE_TOP_MAX_G = float(fragile_top_max)
     specs = R.config.PRODUCT_SPECS
@@ -92,6 +96,7 @@ def _patched(R, extra_specs, bag=None, fragile_top_max=None):
             specs.pop(pid, None)
         R.basket.BasketMap.draw = draw
         R.config.BASKET_SIZE = old_bag
+        R.config.BOX_WALL_HEIGHT = old_box
         R.config.FRAGILE_TOP_MAX_G = old_ft
 
 

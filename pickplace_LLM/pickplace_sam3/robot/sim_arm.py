@@ -137,6 +137,10 @@ class SimGripper:
 
     def open_to(self, width_mm):
         self._to(min(float(width_mm), GRIPPER_OPEN))
+        held = self.arm.held
+        if held is not None and float(width_mm) > held.get("grip_width", 0.0) + 4.0:     # 상품보다 넓게 벌림 = 놓음
+            self.arm.released.append(held)
+            self.arm.held = None
 
     def close(self):
         pass
@@ -193,6 +197,10 @@ class SimArm(DoosanArm):
 
     # ---------------------------------------------------------------- 관절 이동
     def movej(self, joints, slow=False):
+        for q in self._route(_wrap_near([float(v) for v in joints], self.q)):
+            self._movej(q, slow)
+
+    def _movej(self, joints, slow=False):
         vel = config.FRAGILE_VELOCITY if slow else config.VELOCITY          # deg/s
         target = _wrap_near([float(v) for v in joints], self.q)
         start = np.array(self.q)
@@ -211,6 +219,8 @@ class SimArm(DoosanArm):
     # ---------------------------------------------------------------- 직선 이동
     def movel(self, pose, slow=False):
         vel = config.FRAGILE_VELOCITY if slow else config.VELOCITY          # mm/s
+        if self.guard is not None:
+            self.guard.check_line(self.current_posx(), pose, self._hand_width())
         A, B = fk(self.q), pose_to_matrix(pose)
         dist = float(np.linalg.norm(B[:3, 3] - A[:3, 3]))
         ang = float(np.linalg.norm(Rotation.from_matrix(B[:3, :3] @ A[:3, :3].T).as_rotvec()))

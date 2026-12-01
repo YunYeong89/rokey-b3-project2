@@ -36,6 +36,7 @@ class FixedShelf(VirtualShelf):
         info = {p["id"]: p for p in products}
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
+        self.planks = data.get("planks") or []             # (선택) RViz 에 그릴 매대 판 [{"z", "corners": [[x, y] x4]}]
         self.slots, self.first, self.count = {}, {}, {}
         self.ledger = {}                                  # pid → 지난번에 본 웹 장부 진열 재고
         for pid, d in (data.get("products") or {}).items():
@@ -55,6 +56,7 @@ class FixedShelf(VirtualShelf):
                 extra["approach"] = (a[0] / n, a[1] / n, 0.0)
             if d.get("open_width"):
                 extra["open_width"] = float(d["open_width"])
+            extra.update({k: float(d[k]) for k in ("dx", "dy") if d.get(k)})   # (선택) 매대에 놓인 방향의 x · y 크기 (sim/motion_plan.py)
             for s in pts:
                 if len(s) not in (2, 3) or (len(s) == 2 and "z" not in d):
                     raise ValueError(f"{path}: {pid} 의 자리 {s} — [x, y] (+ 상품의 z) 또는 [x, y, z] 여야 함")

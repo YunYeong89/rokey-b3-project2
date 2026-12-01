@@ -142,7 +142,11 @@ COLORS = {"shelf_item": (0.55, 0.62, 0.75, 0.9), "held": (0.95, 0.75, 0.15, 0.95
 def world_markers(shelf, placed, lying_ids, held=None, tcp=None, status=""):
     """매대 판 · 매대 상품 · 봉투 테두리 · 넣은 상품 · 쥔 상품 · 상태 글자 → 마커 dict 목록 (단위 m, base_link)"""
     out = []
-    for name, z in SHELF_Z.items():                                   # 매대 판 (상품이 다 팔려도 판은 그대로)
+    for p in getattr(shelf, "planks", []):                            # 고정 매대: 파일에 적힌 판 (네 모서리 x, y 와 윗면 z, mm)
+        c = [(x / 1000, y / 1000, p["z"] / 1000) for x, y in p["corners"]]
+        out.append({"ns": "plank", "id": len(out), "type": "lines", "scale": (0.006, 0, 0), "color": COLORS["plank"][:3] + (1.0,),
+                    "points": [q for i in range(4) for q in (c[i], c[(i + 1) % 4])]})
+    for name, z in (SHELF_Z.items() if hasattr(shelf, "cols") else ()):   # 가상 매대 판 (상품이 다 팔려도 판은 그대로)
         cols = [(pid, c) for pid, c in shelf.cols.items() if c["shelf"] == name]
         ys = [c["y"] for _, c in cols] or [0.0]
         y0, y1 = min(ys) - 80, max(ys) + 80

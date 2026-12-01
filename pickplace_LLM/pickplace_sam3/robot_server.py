@@ -53,6 +53,7 @@ class RealBackend:
         self.products = PP.load_products()
         self.arm = DoosanArm(gripper=gripper)
         self.pp = PP.PickPlace(self.arm, Camera(), make_detector(detector), self.products)
+        self.pp.use_box_guard()                               # 첫 동작 전에 상자 벽 검사
         self.arm.home()
 
     def counts(self, pids):
@@ -126,6 +127,7 @@ class SimBackend:
 
     def pack(self, items, progress):
         from robot.robot_arm import MotionError, PlaceFailed
+        self.pp.ensure_bag()                                  # (카메라가 있을 때만) 집기 전에 봉투 인식
         seq, plan = self.sequence(items)
         self.pp.last_plan = plan
         done, skipped = {}, []
@@ -201,7 +203,7 @@ class FixedShelfBackend(SimBackend):
     name = "robot-fixed"
     view_moves = False
 
-    def __init__(self, gripper, shelf_file):
+    def __init__(self, gripper, shelf_file, bag_camera=False):
         from logic import sim_world as W
         from robot.robot_arm import DoosanArm
         self.W = W
@@ -209,10 +211,15 @@ class FixedShelfBackend(SimBackend):
         self.info = {p["id"]: p for p in self.products}
         self.shelf = self._make_shelf(shelf_file)            # 파일 오류는 팔을 켜기 전에
         self.arm = DoosanArm(gripper=gripper)
-        self.pp = PP.PickPlace(self.arm, None, None, self.products)
+        camera = None
+        if bag_camera:                                       # 매대는 잰 좌표, 봉투만 RealSense 로 인식
+            from vision.camera import Camera
+            camera = Camera()
+        self.pp = PP.PickPlace(self.arm, camera, None, self.products)
         self.pp.scan_basket = self._scan_basket
         self.lying = set()
         self.text = ""
+        self.pp.use_box_guard()                               # 첫 동작 전에 상자 벽 검사
         self.arm.home()
 
     def before_pick(self, slot):
@@ -300,7 +307,7 @@ class RobotServer:
             n.create_timer(0.1, self.publish_markers)
             n.create_timer(0.1, self.republish_joints)
         elif args.fixed_shelf:
-            self.backend = FixedShelfBackend(args.gripper, args.fixed_shelf)
+            self.backend = FixedShelfBackend(args.gripper, args.fixed_shelf, args.bag_camera)
         else:
             self.backend = RealBackend(args.gripper, args.detector)
         self.robot_ids = {p["id"] for p in self.backend.products}
@@ -439,6 +446,8 @@ class RobotServer:
                         plan=state["plan"], plan_source=(plan or {}).get("source"),
                         message="상품을 집어서 봉투에 담고 있어요")
 
+        if items and config.BAG_DETECT and self.backend.pp.camera is not None and self.backend.pp.bag_rect is None:
+            self.status(order_id=oid, state="checking", message="봉투 위치를 확인하고 있어요", done=0, total=total)
         if items:
             done, skipped = self.backend.pack(items, progress)
         else:
@@ -477,8 +486,15 @@ def main(argv=None):
     ap.add_argument("--yes", action="store_true", help="티칭 안 한 위치가 있어도 진행 (가상은 자동)")
     ap.add_argument("--fixed-shelf", nargs="?", const=FIXED_SHELF_FILE, default=None, metavar="파일",
                     help="카메라 없이 직접 잰 매대 좌표로 집기 (기본 파일 data/fixed_shelf.json) — --sim 과 같이 쓰면 가상 팔로 미리 보기")
+    ap.add_argument("--bag-camera", action="store_true",
+                    help="(--fixed-shelf) 매대는 잰 좌표로, 봉투만 RealSense 로 인식 (봉투 촬영 자세 티칭 · bringup camera:=true 필요)")
+    ap.add_argument("--no-bag-detect", action="store_true", help="봉투 인식을 끄고 티칭한 봉투 자리를 그대로 씀")
     args = ap.parse_args(argv)
+    if args.no_bag_detect:
+        config.BAG_DETECT = False
     config.PICK_PRIORITY = args.priority
+    if args.sim and not args.fixed_shelf:             # 가상 매대 시연(로봇 앞 매대 + 비닐봉투)은 예전 그대로 — 상자 벽은 실제 배치(고정 매대 · 카메라)에서
+        config.BOX_WALL_HEIGHT, config.BASKET_SIZE = 0.0, (200.0, 200.0)
     if args.bag:
         if not args.sim:
             sys.exit("--bag 은 가상(--sim)에서만 (실제 봉투 크기는 config.BASKET_SIZE)")
@@ -486,7 +502,8 @@ def main(argv=None):
     if args.fixed_shelf and not os.path.exists(args.fixed_shelf):
         sys.exit(f"고정 매대 파일이 없습니다: {args.fixed_shelf}")
     # 고정 매대는 카메라를 안 쓰므로 촬영 자세는 필요 없음 — 봉투 자리 · 내려놓는 곳만
-    need = [n for n in config.UNTAUGHT_POSITIONS if not args.fixed_shelf or n in ("봉투 바닥 중심", "내려놓는 곳")]
+    need = [n for n in config.UNTAUGHT_POSITIONS if not args.fixed_shelf or n in ("봉투 바닥 중심", "내려놓는 곳")
+            or (args.bag_camera and n == "봉투 촬영 자세")]
     if not args.sim and not args.yes and need:
         sys.exit(f"아직 티칭하지 않은 위치: {', '.join(need)} — teach.py 로 티칭하거나 --yes")
     RobotServer(args).spin()

@@ -16,6 +16,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 import config
+from logic import box_walls
 from vision import geometry
 
 
@@ -119,6 +120,8 @@ def lying_release(spot, lying, bm=None):
     tallest = float(np.nanmax(bm.height_grid())) if bm is not None and bm.points_inside else config.CONTAINER_MAX
     wall = max(config.CONTAINER_DEPTH, tallest)
     above = max(zc + config.BASKET_APPROACH, floor + wall + lying.height / 2 + config.RIM_MARGIN)
+    if box_walls.active():                     # 단단한 상자: 손 · 캔이 벽 위로 완전히 올라온 높이에서 수직으로
+        above = max(zc + 30.0, box_walls.above_z(lying.height / 2))
     return Release(pose, above, True, 0.0)
 
 
@@ -199,6 +202,8 @@ def bag_release(spot, item, bm=None, grasp_h=None, prefer_dir=None):
     floor = config.BASKET_CENTER[2]
     wall = config.CONTAINER_DEPTH if config.BAG_WALL_HEIGHT is None else config.BAG_WALL_HEIGHT
     tallest = float(np.nanmax(bm.height_grid())) if bm is not None and bm.points_inside else config.CONTAINER_MAX
+    if box_walls.active():
+        wall = max(wall, config.BOX_WALL_HEIGHT + config.BOX_RIM_EXTRA)
     rim = floor + max(wall, tallest)                                                 # 그리퍼가 걸릴 수 있는 가장 높은 곳 (벽 · 봉투 안 물건)
     want = floor + spot.base + config.FRONT_RELEASE_CLEARANCE + h     # 상품 중심(=그리퍼 축) 높이
     dirs = reachable_dirs(spot.x, spot.y, prefer_dir)
