@@ -1,0 +1,17 @@
+format = 1
+
+# All measurements are in mm. These are manual references, not camera calibration.
+# Only the product whose measurements were supplied by the user is populated.
+[products.narangd_cider]
+name = "나랑드 사이다"
+family = "can"
+fit_tolerance_mm = 6.0
+[products.narangd_cider.dimensions_mm]
+diameter = 53.0
+height = 134.0
+
+# Add other products with `product-scan products add` or entries in the same form.
+# can: diameter, height
+# box: width, depth, height
+# cup: top_diameter, bottom_diameter, height
+# bag: width, depth, height AND [products.ID.slack_mm] with all three ranges.

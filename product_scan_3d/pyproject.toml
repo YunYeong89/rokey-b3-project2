@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "project2-product-scan"
+version = "0.2.0"
+description = "Multi-view RealSense product scanning and size measurement"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.24", "scipy>=1.10"]
+
+[project.optional-dependencies]
+view = ["open3d>=0.18"]
+mesh = ["open3d>=0.18"]
+orbit = ["matplotlib>=3.7"]
+rgbd = ["opencv-python-headless>=4.6", "open3d>=0.18"]
+test = ["pytest>=7"]
+
+[project.scripts]
+product-scan = "product_scan.cli:main"
+product-scan-view = "product_scan.viewer:main"
+product-scan-correct = "product_scan.calibration:main"
+
+[tool.setuptools.packages.find]
+include = ["product_scan*"]
