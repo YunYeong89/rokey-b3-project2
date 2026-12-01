@@ -117,7 +117,7 @@ class StartupTests(unittest.TestCase):
         robot.move([0, 0, 90, 0, 90, 90])
         kind, request = node.calls[-1]
         self.assertIs(kind, srv.MoveJoint)
-        self.assertEqual((request.vel, request.acc, request.sync_type, request.radius), (5., 5., 0, 0.))
+        self.assertEqual((request.vel, request.acc, request.sync_type, request.radius), (15., 5., 0, 0.))
 
 
 if __name__ == '__main__':

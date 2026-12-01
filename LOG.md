@@ -1,5 +1,12 @@
 # Implementation log
 
+## 2026-12-01 — Advance shelf-front grasp depth 5mm and increase joint speed
+
+- The operator reported shallow physical contact due to calibration error and requested 5mm deeper insertion. Shelf-front candidate fitting now subtracts `GRASP_DEPTH=0.005` m from the outward contact offset, advancing the contact center/TCP along the inward approach axis. The adjustment is made before geometry/contact feasibility, hand/arm collision and IK checks, rather than modifying an already checked execution pose. Other approach modes are unchanged.
+- Both provisional pre-grasp observation and final refined grasp candidates include this depth adjustment. Their pre-grasp positions and lift/extraction paths are generated from the adjusted TCP. Existing 150mm pre-grasp distance/extraction, 10mm base-Z lift and measured width plus 10mm opening remain in effect.
+- Per the operator's follow-up, joint velocity is now 15 deg/s; acceleration remains 5 deg/s^2. All motion stages share those limits. The manual-mode tool/TCP initialization fix remains active.
+- Validation: all 5 geometry tests passed in the existing `ur_vision` Python environment. The added regression compares uncompensated and compensated candidates for two horizontal approach orientations, confirming exactly 5mm along the approach, unchanged orientation/width/opening, and consistent reach/lifted-extraction endpoints. All 8 startup/service tests passed in an existing network-disabled Jazzy container, including actual `MoveJoint` request velocity 15 and acceleration 5. `git diff --check` passed. No Docker image/package build or physical robot execution was performed.
+
 ## 2026-12-01 — Initialize real-controller tool/TCP in manual mode
 
 - Physical `pick` startup failed at `tool/set_current_tool`: the controller reported that the command requires manual robot mode. The previous initializer unconditionally selected the calibrated tool/TCP without checking or changing mode.

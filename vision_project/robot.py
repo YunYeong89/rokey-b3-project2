@@ -9,7 +9,7 @@ ROBOT_ID, ROBOT_MODEL = 'dsr01', 'm0609'
 SCAN_J = [-90.0, -54.91, 85.55, 0.0, 90.0, 90.0]
 HOME_J = [0, 0, 90, 0, 90, 90]
 # Joint velocity (deg/s) and acceleration (deg/s^2) for initial real-robot validation.
-VELOCITY, ACC = 5, 5
+VELOCITY, ACC = 15, 5
 
 
 def pose_matrix(x, y, z, rx, ry, rz):
