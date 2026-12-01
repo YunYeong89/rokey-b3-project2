@@ -1,11 +1,11 @@
-# pickplace_LLM: 음성 주문 + 카메라(SAM3 + DINOv3)로 집어 비닐봉투에 넣는 로봇
+# pickplace_LLM: 음성 주문 + 카메라(SAM2 + DINOv3)로 집어 비닐봉투에 넣는 로봇
 
-**"자비스, 콜라 두 개랑 라면 하나 추가해줘"** 라고 말하면, 로봇이 카메라로 매대를 보고(SAM3 로 물건 나누기 + DINOv3 로 상품 맞히기)
+**"자비스, 콜라 두 개랑 라면 하나 추가해줘"** 라고 말하면, 로봇이 카메라로 매대를 보고(SAM2 로 물건 나누기 + DINOv3 로 상품 맞히기)
 **① 가까운 것 → ② 무거운 것** 순서로 집어 비닐봉투 빈자리에 넣습니다. **"콜라 하나 빼줘"** 하면 봉투에서 꺼내 탁자 위 '내려놓는 곳' 에 둡니다.
 
 - 이 폴더 **안에서만** 돕니다. 폴더 밖에서 쓰는 것은 ROS 2 작업 공간 `~/cobot2_ws`(두산 m0609 · RG2 · RealSense)와 파이썬 패키지, 모델 캐시뿐입니다.
-- `LLM_sam3` 와 `pickplace_sam3` 는 같이 다녀야 합니다. LLM_sam3 가 `../pickplace_sam3` 를 씁니다.
-- ⚠️ 기본 인식기(SAM3 + DINOv3)는 **진짜 모델 가중치로 아직 돌려 보지 않았습니다.** 처음에는 아래 4절 `realsense_check.py` 로 꼭 확인하세요.
+- `LLM_sam2` 와 `pickplace_sam2` 는 같이 다녀야 합니다. LLM_sam2 가 `../pickplace_sam2` 를 씁니다.
+- ⚠️ 기본 인식기(Grounding DINO + SAM2 + DINOv3) 중 Grounding DINO · SAM2 는 매대 사진으로 돌려 봤고, **DINOv3 는 진짜 가중치로 아직 돌려 보지 않았습니다** (사용 승인 필요). 처음에는 아래 4절 `realsense_check.py` 로 꼭 확인하세요.
   대체 인식기로 Grounding DINO(`--detector gdino`, 원래 pickplace 방식 — 가상 로봇 시험으로 확인됨)가 있습니다.
 
 ---
@@ -15,7 +15,7 @@
 ```
 pickplace_LLM/
 ├── README.md
-├── LLM_sam3/                     음성 → 명령 → 판단 → pickplace_sam3 에 '넣어 줘 / 꺼내 줘'
+├── LLM_sam2/                     음성 → 명령 → 판단 → pickplace_sam2 에 '넣어 줘 / 꺼내 줘'
 │   ├── main.py                   ▶ 실행: 음성(또는 --text 키보드) 주문
 │   ├── order_voice_node.py       ▶ 실행: 주문 확인(QR) 음성 안내 ROS2 노드 (7절)
 │   ├── config.py                 ⚙ 품목·호출어·녹음·안내 음성·QR 설정
@@ -25,21 +25,22 @@ pickplace_LLM/
 │   └── logic/
 │       ├── command_parser.py     문장 → [품목, 개수, 행동] (gpt-4o, 실패하면 규칙)
 │       ├── store_robot.py        판단 (판매 품목? 개수? 봉투에 있나?) → 넣기/꺼내기 요청
-│       ├── pickplace_bridge.py   pickplace_sam3 를 따로 띄운 작업 프로세스에서 돌리고 명령을 주고받음
+│       ├── pickplace_bridge.py   pickplace_sam2 를 따로 띄운 작업 프로세스에서 돌리고 명령을 주고받음
 │       └── order_pickup.py       QR 주문 확인 흐름
 ├── packing_planner/              담는 순서를 LLM 이 정함 (--priority llm, 11절) — 로봇 없이도 돎
 │   ├── planner.py                주문 + 상품 속성 → OpenAI → 순서 · 이유 (실패하면 무게 순서)
 │   ├── __main__.py               ▶ 실행: python3 -m packing_planner "cola=2,egg_pack=1"
 │   ├── prompts/system_ko.txt     지시문 (코드 수정 없이 고칠 수 있음)
 │   └── tests/                    pytest (OpenAI 는 가짜)
-└── pickplace_sam3/               카메라 인식 + 로봇 동작
+└── pickplace_sam2/               카메라 인식 + 로봇 동작
     ├── main.py                   ▶ 실행: 키보드 주문 (음성 없이)
     ├── teach.py                  ▶ 실행: 위치 티칭 (2절)
     ├── realsense_check.py        ▶ 실행: 카메라 한 장으로 인식 확인 · 갤러리 사진 모으기 (3·4절)
     ├── config.py                 ⚙ 인식기·위치·봉투·집기 설정 (9절)
     ├── requirements.txt
     ├── vision/
-    │   ├── sam3_dinov3.py        SAM3(마스크) + DINOv3(갤러리와 비교) 인식기 — 기본
+    │   ├── sam2_dinov3.py        Grounding DINO(상자) + SAM2(마스크) + DINOv3(갤러리와 비교) 인식기 — 기본
+    │   ├── sam2.py               SAM2 (매대 · 봉투 인식이 같이 씀, torchvision 불필요)
     │   ├── detector.py           공통 결과 형식(Box) + Grounding DINO 인식기
     │   ├── external.py           팀원이 만든 인식 함수 연결 (8절)
     │   ├── factory.py            인식기 고르기 (--detector)
@@ -58,7 +59,7 @@ pickplace_LLM/
         ├── products.json         상품 목록 (웹 pickup_web 것의 복사본 + 로봇용 packing 속성, 11절)
         └── gallery/<상품 id>/    (3절에서 만듦) DINOv3 참조 사진
 ```
-그 밖: `pickplace_sam3/` 의 `bag_check.py`(봉투 인식 확인, 13절) · `box_check.py`(상자 벽 점검, 14절) · `vision/bag.py` · `tests/`, `sim/`(RViz 시뮬레이션 — [sim/README.md](sim/README.md))
+그 밖: `pickplace_sam2/` 의 `bag_check.py`(봉투 인식 확인, 13절) · `box_check.py`(상자 벽 점검, 14절) · `vision/bag.py` · `tests/`, `sim/`(RViz 시뮬레이션 — [sim/README.md](sim/README.md))
 
 ---
 
@@ -66,13 +67,12 @@ pickplace_LLM/
 
 ```bash
 cd ~/corecode/pickplace_LLM
-pip install -r pickplace_sam3/requirements.txt -r LLM_sam3/requirements.txt
-#   torchvision 은 깔린 torch 와 짝이 맞는 버전으로 (pytorch.org 의 표). SAM3·DINOv3 이미지 처리기가 씀
-cp LLM_sam3/.env.example LLM_sam3/.env       # 열어서 OPENAI_API_KEY=sk-... 넣기 (git 에 안 올라감)
+pip install -r pickplace_sam2/requirements.txt -r LLM_sam2/requirements.txt
+cp LLM_sam2/.env.example LLM_sam2/.env       # 열어서 OPENAI_API_KEY=sk-... 넣기 (git 에 안 올라감)
 huggingface-cli login                        # 또는 hf auth login
 ```
-- SAM3·DINOv3 는 Hugging Face 에서 **사용 승인**이 필요합니다: `facebook/sam3`, `facebook/dinov3-vits16-pretrain-lvd1689m` 페이지에서 승인 요청 → 로그인.
-  처음 실행할 때 내려받아 `~/.cache/huggingface` 에 저장합니다. 다른 체크포인트를 쓰면 `pickplace_sam3/config.py` 의 `SAM3_MODEL` / `DINOV3_MODEL`.
+- SAM2(`facebook/sam2.1-hiera-tiny`)와 Grounding DINO 는 승인 없이 받아집니다. DINOv3 만 Hugging Face **사용 승인**이 필요합니다: `facebook/dinov3-vits16-pretrain-lvd1689m` 페이지에서 승인 요청 → 로그인.
+  처음 실행할 때 내려받아 `~/.cache/huggingface` 에 저장합니다. 다른 체크포인트를 쓰면 `pickplace_sam2/config.py` 의 `SAM2_MODEL` / `DINOV3_MODEL`.
 - GPU 가 있으면 자동으로 씁니다 (`DEVICE = "auto"`). CPU 만 있으면 사진 한 장에 수십 초 걸릴 수 있습니다.
 
 로봇 띄우기 (매번, **한 번만** 띄우기):
@@ -84,10 +84,10 @@ ros2 launch m0609_rg2_bringup bringup.launch.py mode:=real host:=192.168.1.100 c
 
 ---
 
-## 2. 위치 티칭 (`pickplace_sam3/teach.py`, 처음 한 번)
+## 2. 위치 티칭 (`pickplace_sam2/teach.py`, 처음 한 번)
 
 ```bash
-cd ~/corecode/pickplace_LLM/pickplace_sam3
+cd ~/corecode/pickplace_LLM/pickplace_sam2
 python3 teach.py                     # upper → lower → 봉투촬영 → 봉투바닥 → 내려놓는곳
 python3 teach.py 봉투바닥 내려놓는곳    # 일부만 다시
 ```
@@ -103,18 +103,18 @@ python3 teach.py 봉투바닥 내려놓는곳    # 일부만 다시
 - 봉투 크기·깊이는 `config.py` 의 `BASKET_SIZE`(상자 안쪽 20x15cm), `CONTAINER_DEPTH`(150mm, 넘칠 때 `CONTAINER_MAX` 200mm), 기울기 `BASKET_YAW`.
 - 내려놓는 곳 다음 자리는 `RETURN_STEP`(첫째 자리에서 y −130mm 씩) 간격으로 `RETURN_SLOTS`(3)자리.
   ⚠️ 쥔 채 옮기는 높이에서 팔이 다 펴지는 곳(로봇에서 약 650mm 넘게)은 특이점이라 멈춥니다. 로봇 가까이로 티칭하세요.
-- 티칭하지 않은 위치가 있으면 실행할 때 알려 줍니다 — `pickplace_sam3/main.py` 는 계속할지 묻고, `LLM_sam3/main.py` 는 멈춥니다 (예시 좌표로 해 보려면 `--yes`).
+- 티칭하지 않은 위치가 있으면 실행할 때 알려 줍니다 — `pickplace_sam2/main.py` 는 계속할지 묻고, `LLM_sam2/main.py` 는 멈춥니다 (예시 좌표로 해 보려면 `--yes`).
 - 처음 확인할 것: `GRIPPER_CLOSE_AXIS` (RG2 손가락이 닫히는 방향이 도구 좌표 x / y), `PRODUCT_SPECS` (상품 무게·크기 — 예시값),
   컨트롤러에 그리퍼 끝 TCP 가 설정돼 있는지 (핸드아이 캘리브레이션 때와 같은 TCP).
 
 ---
 
-## 3. 갤러리 만들기 (SAM3 + DINOv3 를 쓸 때, 처음 한 번)
+## 3. 갤러리 만들기 (SAM2 + DINOv3 를 쓸 때, 처음 한 번)
 
 DINOv3 는 물건 조각을 **상품별 참조 사진(갤러리)** 과 비교해 어느 상품인지 정합니다. 매대에서 직접 찍은 사진이 가장 잘 맞습니다.
 
 ```bash
-cd ~/corecode/pickplace_LLM/pickplace_sam3
+cd ~/corecode/pickplace_LLM/pickplace_sam2
 python3 realsense_check.py --save-crops cola --loop        # 매대에 콜라(·펩시)만 올려 두고 Enter 마다 한 장 → data/gallery/cola/
 python3 realsense_check.py --save-crops 컵라면 --loop      # 상품 id 또는 이름
 ```
@@ -133,14 +133,14 @@ python3 realsense_check.py --loop --robot      # Enter 마다 한 장 + 로봇 �
 python3 realsense_check.py --detector gdino    # 다른 인식기로 비교
 ```
 결과: 표(상자마다 인식된 상품·점수·잰 폭·깊이·가려짐·좌표) + 그림 `data/realsense_check.jpg`
-(초록 = 주문 상품 후보 / 노랑 = 다른 상품 / 빨강 = 앞 물건에 가려짐 / 회색 = 모르는 물건). SAM3 마스크 테두리도 그려집니다.
+(초록 = 주문 상품 후보 / 노랑 = 다른 상품 / 빨강 = 앞 물건에 가려짐 / 회색 = 모르는 물건). SAM2 마스크 테두리도 그려집니다.
 
-잘 안 되면 (`pickplace_sam3/config.py` 2-1):
+잘 안 되면 (`pickplace_sam2/config.py` 2-1):
 
 | 증상 | 바꿀 값 |
 |---|---|
-| 매대 판·봉투·손을 물건으로 잡음 | `SAM3_THRESHOLD` 올리기 (0.4), `SAM3_MAX_AREA` 내리기 (0.25), `SAM3_PROMPTS` |
-| 물건을 못 나눔 | `SAM3_THRESHOLD` 내리기, `SAM3_PROMPTS` 에 단어 추가 (`"can", "cup", "box", "bottle", "pack"`) |
+| 매대 판·봉투·손을 물건으로 잡음 | `SAM2_THRESHOLD` 올리기 (0.35), `SAM2_MAX_AREA` 내리기 (0.25), `SAM2_PROMPTS` |
+| 물건을 못 나눔 | `SAM2_THRESHOLD` 내리기, `SAM2_PROMPTS` 에 단어 추가 (지금 `"can", "cup", "box", "bottle", "pack", "snack"`) |
 | 아는 상품인데 `?` | 갤러리 사진 추가 / `DINOV3_MIN_SIM` 내리기 (0.35) |
 | 다른 상품으로 부름 | 그 상품들 갤러리 사진 추가. 폭이 다르면 로봇이 크기로 바로잡음 (`SIZE_CHECK`) |
 
@@ -148,9 +148,9 @@ python3 realsense_check.py --detector gdino    # 다른 인식기로 비교
 
 ## 5. 실행
 
-### 음성 주문 (`LLM_sam3/main.py`)
+### 음성 주문 (`LLM_sam2/main.py`)
 ```bash
-cd ~/corecode/pickplace_LLM/LLM_sam3
+cd ~/corecode/pickplace_LLM/LLM_sam2
 python3 main.py --gripper ros                 # 음성 + bringup 그리퍼 서비스
 python3 main.py                               # 음성 + 실제 RG2 직결 (Modbus)
 python3 main.py --gripper ros --text          # 마이크 대신 키보드로 문장 입력
@@ -167,24 +167,24 @@ python3 main.py --gripper ros --detector gdino   # 인식기 바꾸기
 | `--gripper ros` / `modbus` | bringup 의 `/onrobot/sendCommand` / 실제 RG2 에 Modbus 직결 (기본) |
 | `--text` | 마이크 대신 키보드 |
 | `--rule` | OpenAI 없이 규칙으로만 해석 (키가 없으면 `--text` 일 때 자동) |
-| `--detector sam3_dinov3 / gdino / external` | 물체 인식기 (기본 `sam3_dinov3`) |
+| `--detector sam2_dinov3 / gdino / external` | 물체 인식기 (기본 `sam2_dinov3`) |
 | `--yes` | 티칭 안 한 위치가 있어도 예시 좌표로 진행 |
-| `--priority near_heavy / weight / llm` | 담는 순서 (기본 `near_heavy`). `llm` = LLM 이 주문 전체를 보고 정함 (11절). `pickplace_sam3/main.py` 에도 있음 |
+| `--priority near_heavy / weight / llm` | 담는 순서 (기본 `near_heavy`). `llm` = LLM 이 주문 전체를 보고 정함 (11절). `pickplace_sam2/main.py` 에도 있음 |
 
 말할 수 있는 것: 품목 = 콜라(펩시 포함), 사이다, 쫄병, 빼빼로, 스팸, 참치캔, 라면 / 행동 = 추가(넣어·담아·줘 …), 빼기(빼줘·취소 …) / 개수 = 하나·두 개·3개 …, "다·전부"(빼기만).
 
 | 상황 | 로봇 반응 |
 |---|---|
 | 목록에 없는 품목 ("새우깡") / 행동이 없음 ("스팸 하나") | 판매하지 않는 품목 / 추가할지 뺄지 다시 물음 |
-| 한 번에 5개 초과 | 거절 (`LLM_sam3/config.py` `MAX_COUNT_PER_COMMAND`) |
+| 한 번에 5개 초과 | 거절 (`LLM_sam2/config.py` `MAX_COUNT_PER_COMMAND`) |
 | 이어서 말한 추가 ("콜라 둘이랑 라면 하나") | 매대를 한 번 찍고 섞어서 가까운 순서로 |
 | 매대에 없음 / 봉투 자리 없음 | 넣은 만큼만 하고 이유를 말함 |
 | 봉투에 없는 품목 빼기 / 위에 다른 물건이 쌓임 / 내려놓는 곳이 다 참 | 그 이유를 말하고 꺼낸 만큼만 |
 | 로봇 동작 오류 | 그 명령은 멈추고 안내, 대기 자세로 돌아가려고 시도 |
 
-### 키보드 주문만 (`pickplace_sam3/main.py`, 음성·OpenAI 없이)
+### 키보드 주문만 (`pickplace_sam2/main.py`, 음성·OpenAI 없이)
 ```bash
-cd ~/corecode/pickplace_LLM/pickplace_sam3
+cd ~/corecode/pickplace_LLM/pickplace_sam2
 python3 main.py --gripper ros [--detector gdino]
 ```
 ```
@@ -215,10 +215,10 @@ python3 main.py --gripper ros [--detector gdino]
 
 ---
 
-## 7. 주문 확인 (QR) 음성 안내 (`LLM_sam3/order_voice_node.py`)
+## 7. 주문 확인 (QR) 음성 안내 (`LLM_sam2/order_voice_node.py`)
 
 ```bash
-cd ~/corecode/pickplace_LLM/LLM_sam3 && python3 order_voice_node.py
+cd ~/corecode/pickplace_LLM/LLM_sam2 && python3 order_voice_node.py
 ```
 카메라·QR 인식 노드가 토픽을 보내면 안내 음성이 나옵니다.
 
@@ -229,7 +229,7 @@ cd ~/corecode/pickplace_LLM/LLM_sam3 && python3 order_voice_node.py
 | 물품 가져감 | `/order/item_taken` (Int32, 1 또는 2) | QR 전: ⚠️ QR 먼저 / 다른 장바구니: ⚠️ 잘못 가져가셨습니다 / 맞음: 감사합니다 |
 | 초기화 | `/order/reset` (Empty) | — |
 
-발행: `/order/voice` (방금 말한 문구), `/order/state` (대기 / QR 대기 / 수령 대기). QR → 장바구니 번호는 `LLM_sam3/config.py` 의 `ORDERS`.
+발행: `/order/voice` (방금 말한 문구), `/order/state` (대기 / QR 대기 / 수령 대기). QR → 장바구니 번호는 `LLM_sam2/config.py` 의 `ORDERS`.
 
 ---
 
@@ -237,7 +237,7 @@ cd ~/corecode/pickplace_LLM/LLM_sam3 && python3 order_voice_node.py
 
 팀원 함수가 BGR 사진(numpy, cv2.imread 모양) 하나를 받아 아래 목록을 돌려주면 로봇 코드는 고칠 것이 없습니다.
 ```python
-# 예: pickplace_sam3/team_vision/infer.py
+# 예: pickplace_sam2/team_vision/infer.py
 def detect(bgr):
     return [
         {"pid": "cola", "score": 0.91, "box": [x1, y1, x2, y2],   # 픽셀 (왼쪽 위, 오른쪽 아래)
@@ -249,22 +249,22 @@ def detect(bgr):
 ```
 ```bash
 PICKPLACE_EXTERNAL=team_vision.infer:detect python3 realsense_check.py --detector external     # 먼저 확인
-PICKPLACE_EXTERNAL=team_vision.infer:detect python3 main.py --gripper ros --detector external  # LLM_sam3 도 같은 방법
+PICKPLACE_EXTERNAL=team_vision.infer:detect python3 main.py --gripper ros --detector external  # LLM_sam2 도 같은 방법
 ```
 `모듈:클래스` 를 주면 한 번 만들어(모델 한 번 로드) `detect()` 를 부릅니다. 파일 경로(`/경로/infer.py:detect`)도 됩니다.
-SAM3 + DINOv3 인식기의 분류 방식만 바꾸고 싶으면 `vision/sam3_dinov3.py` 의 `classify()` 하나만 고치면 됩니다.
+SAM2 + DINOv3 인식기의 분류 방식만 바꾸고 싶으면 `vision/sam2_dinov3.py` 의 `classify()` 하나만 고치면 됩니다.
 
 ---
 
 ## 9. 설정 바꾸기
 
-**`pickplace_sam3/config.py`**
+**`pickplace_sam2/config.py`**
 
 | 바꾸고 싶은 것 | 설정 |
 |---|---|
-| 기본 인식기 | `DETECTOR` (`sam3_dinov3` / `gdino` / `external`) 또는 `PICKPLACE_DETECTOR=gdino` |
-| SAM3 · DINOv3 모델 / 장치 | `SAM3_MODEL`, `DINOV3_MODEL` / `DEVICE` |
-| 인식 기준 | `SAM3_PROMPTS`, `SAM3_THRESHOLD`, `SAM3_MAX_AREA`, `DINOV3_MIN_SIM`, `DINOV3_TEMPERATURE` |
+| 기본 인식기 | `DETECTOR` (`sam2_dinov3` / `gdino` / `external`) 또는 `PICKPLACE_DETECTOR=gdino` |
+| SAM2 · DINOv3 모델 / 장치 | `SAM2_MODEL`, `DINOV3_MODEL` / `DEVICE` |
+| 인식 기준 | `SAM2_PROMPTS`, `SAM2_THRESHOLD`, `SAM2_MAX_AREA`, `DINOV3_MIN_SIM`, `DINOV3_TEMPERATURE` |
 | Grounding DINO 가 찾을 영어 이름 | `DINO_PROMPTS` (상품 id 목록도 여기 — 새 상품은 `NEW_PRODUCTS` + `PRODUCT_SPECS` 에도) |
 | 상품 무게·크기 (순서·자리 계산) | `PRODUCT_SPECS` (⚠️ 예시값) |
 | 집는 순서 | `PICK_PRIORITY` (`near_heavy` / `weight` / `llm`), `NEAR_TOL` / llm 모드 모델 · 대기 시간 `PLANNER_MODEL`, `PLANNER_TIMEOUT` |
@@ -275,12 +275,12 @@ SAM3 + DINOv3 인식기의 분류 방식만 바꾸고 싶으면 `vision/sam3_din
 | 내려놓는 곳 | `RETURN_SPOT` (teach.py), `RETURN_STEP`, `RETURN_SLOTS` |
 | 손가락 닫히는 방향 / 속도 | `GRIPPER_CLOSE_AXIS` / `VELOCITY, ACC` |
 
-**`LLM_sam3/config.py`**
+**`LLM_sam2/config.py`**
 
 | 바꾸고 싶은 것 | 설정 |
 |---|---|
 | 품목 / STT 가 틀리게 적는 품목명 | `ITEMS`, `ITEM_ALIASES` |
-| 음성 품목 → pickplace_sam3 상품 id | `ITEM_TO_PID` |
+| 음성 품목 → pickplace_sam2 상품 id | `ITEM_TO_PID` |
 | 한 번에 최대 개수 | `MAX_COUNT_PER_COMMAND` (5) |
 | 호출어가 잘 안 잡힘 | 터미널 `[wakeword] 들림: "…"` 글자를 `WAKEWORD_EXTRA_WORDS` 에 |
 | 말했는데 무음 처리 | `SPEECH_RMS_MIN` 낮추기 (예: 500) |
@@ -294,11 +294,11 @@ SAM3 + DINOv3 인식기의 분류 방식만 바꾸고 싶으면 `vision/sam3_din
 
 | 증상 | 해결 |
 |---|---|
-| `SAM3/DINOv3 모델을 내려받지 못했습니다` | Hugging Face 승인 + `huggingface-cli login` (급하면 `--detector gdino`) |
-| `SAM3/DINOv3 를 불러올 수 없습니다` / `requires the Torchvision library` | `pip install -U 'transformers>=5' torchvision` (torch 와 짝 맞게) |
+| `SAM2/DINOv3 모델을 내려받지 못했습니다` | DINOv3 Hugging Face 승인 + `huggingface-cli login` (급하면 `--detector gdino`) |
+| `SAM2/DINOv3 를 불러올 수 없습니다` | `pip install -U 'transformers>=5'` (torchvision 은 필요 없음) |
 | `갤러리가 비어 있습니다` / 전부 `?` | 3절 갤러리 사진 모으기 |
 | `아직 티칭하지 않은 위치: ...` | 2절 `teach.py` (예시 좌표로 해 보려면 `--yes`) |
-| `pickplace_sam3 폴더를 찾지 못했습니다` | `pickplace_LLM` 안에 두 폴더가 함께 있는지 |
+| `pickplace_sam2 폴더를 찾지 못했습니다` | `pickplace_LLM` 안에 두 폴더가 함께 있는지 |
 | `카메라 사진을 받지 못했습니다` | bringup 을 `camera:=true` 로 띄웠는지, `ros2 topic list` 에 `/camera/color/image_raw` |
 | `카메라에 봉투가 보이지 않습니다` / 빈 봉투인데 자리 없음 | 봉투촬영 자세 · 봉투바닥 다시 티칭, `data/last_basket.png` 확인 |
 | 엉뚱한 곳을 집음 | `data/last_detection.jpg` 확인 → 4절 설정 / 핸드아이 캘리브레이션 |
@@ -309,9 +309,9 @@ SAM3 + DINOv3 인식기의 분류 방식만 바꾸고 싶으면 `vision/sam3_din
 | 메모리 부족으로 꺼짐 | 모델이 수 GB 사용 — 다른 프로그램 닫기, GPU PC 에서 |
 
 ### 알아두면 좋은 것
-- LLM_sam3 는 pickplace_sam3 를 **따로 띄운 작업 프로세스**에서 돌립니다 (두 폴더가 `config`·`logic`·`robot` 같은 이름을 써서 한 프로그램에서 섞이면 안 됨). 모델은 처음 한 번만 로드합니다.
+- LLM_sam2 는 pickplace_sam2 를 **따로 띄운 작업 프로세스**에서 돌립니다 (두 폴더가 `config`·`logic`·`robot` 같은 이름을 써서 한 프로그램에서 섞이면 안 됨). 모델은 처음 한 번만 로드합니다.
 - 인터넷 필요: 호출어 확인·받아 적기·문장 해석(OpenAI), 모델 처음 내려받기(Hugging Face), 안내 음성 처음 만들기.
-- git 에 안 올라가는 것 (`.gitignore`): `LLM_sam3/.env`(키), `sounds/cache/`, `data/last_*`, `data/realsense_check.jpg`, `data/gallery/embeddings.npz`, `__pycache__`.
+- git 에 안 올라가는 것 (`.gitignore`): `LLM_sam2/.env`(키), `sounds/cache/`, `data/last_*`, `data/realsense_check.jpg`, `data/gallery/embeddings.npz`, `__pycache__`.
   `positions.json`(티칭 결과)과 `data/gallery/` 사진은 같은 로봇·매대를 쓰면 올려서 같이 쓰면 됩니다.
 - 비닐봉투는 입구를 벌려 세워 두세요 (오므라들면 카메라에 바닥이 안 보임).
 
@@ -328,10 +328,10 @@ python3 -m packing_planner --dry "cola=2,egg_pack=1,snack_bag=1"   # API 없이 
 python3 -m packing_planner "cola=2,egg_pack=1,snack_bag=1"         # 로봇 없이 순서 · 이유 표 (키 필요)
 python3 -m pytest packing_planner/tests -q                         # 시험 (OpenAI 는 가짜)
 
-cd LLM_sam3 && python3 main.py --gripper ros --priority llm        # 음성 주문 + LLM 순서
-cd pickplace_sam3 && python3 main.py --gripper ros --priority llm  # 키보드 주문 + LLM 순서
+cd LLM_sam2 && python3 main.py --gripper ros --priority llm        # 음성 주문 + LLM 순서
+cd pickplace_sam2 && python3 main.py --gripper ros --priority llm  # 키보드 주문 + LLM 순서
 ```
-- 키: `LLM_sam3/.env` 의 `OPENAI_API_KEY` (음성 명령 해석과 같은 파일). 없으면 환경변수 `OPENAI_API_KEY`. 기본값은 `near_heavy` 라 켜지 않으면 동작이 바뀌지 않습니다.
+- 키: `LLM_sam2/.env` 의 `OPENAI_API_KEY` (음성 명령 해석과 같은 파일). 없으면 환경변수 `OPENAI_API_KEY`. 기본값은 `near_heavy` 라 켜지 않으면 동작이 바뀌지 않습니다.
 - 실행하면 먼저 `📋 LLM 담는 순서 (llm, 2.2s): 콜라 → 콜라 → 과자 → 계란 ...` 과 상품마다 이유를 출력합니다.
 - 매대는 near_heavy 처럼 **한 번 찍고**, 순서표에서 **LLM 순서가 가장 앞선 상품**부터 집습니다 (같은 상품이 여러 개 보이면 가까운 것부터).
   옆 물건 치우기 · 가려진 상품 꺼내기 · 다시 찍기 · 봉투 자리 먼저 확보는 그대로입니다.
@@ -345,7 +345,7 @@ cd pickplace_sam3 && python3 main.py --gripper ros --priority llm  # 키보드 �
 호출마다 `packing_planner/data/plan_log.jsonl` 에 한 줄씩 남습니다 (시각, 주문, 입력, 원본 응답, 최종 순서, source, error, 걸린 시간 — git 제외).
 
 ### products.json 의 `packing` 속성
-로봇 상품마다 `"packing": {...}` 이 있습니다 (웹이 쓰는 기존 필드는 그대로). `cider` · `pepero` 는 `pickplace_sam3/config.py` 의 `NEW_PRODUCTS` 에 있습니다.
+로봇 상품마다 `"packing": {...}` 이 있습니다 (웹이 쓰는 기존 필드는 그대로). `cider` · `pepero` 는 `pickplace_sam2/config.py` 의 `NEW_PRODUCTS` 에 있습니다.
 무게 · 크기는 `config.PRODUCT_SPECS`, **깨짐(`fragile`)은 로봇이 쓰는 값**(`EXTRA_ROBOT_PRODUCTS` 반영 후 — 컵라면은 `true`)을 그대로 LLM 에 줍니다.
 
 | 속성 | 뜻 | 예 |
@@ -364,7 +364,7 @@ cd pickplace_sam3 && python3 main.py --gripper ros --priority llm  # 키보드 �
 
 ---
 
-## 12. 웹 · 음성 주문 → 로봇 서버 (`pickplace_sam3/robot_server.py`)
+## 12. 웹 · 음성 주문 → 로봇 서버 (`pickplace_sam2/robot_server.py`)
 
 웹(pickup_web) 주문과 음성 주문이 **같은 로봇 서버 하나**로 들어갑니다. 로봇 서버가 팔 · 카메라를 혼자 가지고 일을 하나씩 처리하며,
 기본으로 **LLM 이 정한 순서**(`--priority llm`)로 담습니다. 음성 주문도 웹을 거쳐서(`--web`) 웹 주문으로 기록됩니다.
@@ -375,9 +375,9 @@ cd pickplace_sam3 && python3 main.py --gripper ros --priority llm  # 키보드 �
 ```
 | 실행 | 명령 |
 |---|---|
-| 로봇 서버 (실제 로봇) | `cd pickplace_sam3 && python3 robot_server.py --gripper ros` (`--priority weight` 등) |
+| 로봇 서버 (실제 로봇) | `cd pickplace_sam2 && python3 robot_server.py --gripper ros` (`--priority weight` 등) |
 | 웹 | `cd pickup_web && python3 web_server.py` (`--mock` 없이 → ROS 로 로봇 서버와 연결) |
-| 음성 | `cd LLM_sam3 && python3 main.py --web http://localhost:8000` (`--text` 키보드, 시작할 때 새 봉투) |
+| 음성 | `cd LLM_sam2 && python3 main.py --web http://localhost:8000` (`--text` 키보드, 시작할 때 새 봉투) |
 
 - 웹 주문은 주문마다 새 봉투, 음성 주문은 "새 봉투"라고 할 때까지 같은 봉투에 이어 담습니다.
 - 음성 주문은 재고가 부족하면 있는 만큼만 담고, '빼줘'로 꺼낸 상품은 웹이 창고 재고로 되돌리고 직원 알림을 남깁니다.
@@ -399,10 +399,10 @@ pickplace_LLM/sim/voice_mac.sh                            # 다른 터미널: �
 ### 카메라 없이 실제 팔로 시험 (`--fixed-shelf`, 인식 준비 전)
 > 실제 팔로 웹 주문 → 봉투까지 성공한 실행 순서 · 설정 · 문제 해결: **[README_web_robot.md](README_web_robot.md)**
 
-매대 상품 위치를 카메라로 찾는 대신 **직접 잰 좌표**(`pickplace_sam3/data/fixed_shelf.json`)에서 집습니다.
+매대 상품 위치를 카메라로 찾는 대신 **직접 잰 좌표**(`pickplace_sam2/data/fixed_shelf.json`)에서 집습니다.
 웹 주문 → LLM 순서 → 집어서 봉투에 넣기까지는 그대로이고, 인식 코드(`vision/`)는 쓰지 않습니다.
 ```bash
-cd pickplace_sam3
+cd pickplace_sam2
 python3 robot_server.py --sim --fixed-shelf          # 먼저 가상 팔 · RViz 로 좌표 확인 (sim/run_mac.sh --fixed-shelf 도 됨)
 python3 robot_server.py --gripper ros --fixed-shelf  # 실제 팔 (다른 파일: --fixed-shelf my_shelf.json)
 ```
@@ -417,10 +417,10 @@ python3 robot_server.py --gripper ros --fixed-shelf  # 실제 팔 (다른 파일
 
 ---
 
-## 13. 봉투 · 상자 인식 (테두리 → 20 x 15cm 직사각형, `pickplace_sam3/vision/bag.py`)
+## 13. 봉투 · 상자 인식 (테두리 → 20 x 15cm 직사각형, `pickplace_sam2/vision/bag.py`)
 
 **물건을 집기 전에 봉투마다 한 번**, 봉투 촬영 자세에서 RealSense 로 찍어 봉투 자리를 정합니다 (카메라를 쓰는 실행 방법 모두).
-1. 봉투 테두리: SAM3 (`sam3_dinov3` 인식기일 때) 또는 Grounding DINO 상자 → SAM2.1 tiny (작은 PC)
+1. 봉투 테두리: Grounding DINO 상자 → SAM2.1 tiny (`sam2_dinov3` 인식기일 때는 매대와 같은 모델을 같이 씀)
 2. 깊이로 로봇 좌표로 옮겨 위에서 본 모양 → 손잡이 · 꼬리(폭 5cm 미만)를 뗌 → **넓이 중심 = 중앙 점**
 3. 테두리의 긴 쪽 방향으로 **20 x 15cm 직사각형** (`BAG_LONG` · `BAG_SHORT` — 상자 안쪽 크기)
 4. `data/bag_rect.json` 에 저장하고 그 자리 · 방향 · 크기로 담기 시작 (바닥 높이는 티칭한 `봉투바닥` 값)
@@ -435,7 +435,7 @@ python3 robot_server.py --gripper ros --fixed-shelf  # 실제 팔 (다른 파일
 | 3장이 서로 다르게 보임 | `BAG_MAX_SPREAD`, `BAG_MAX_TURN` |
 
 ```bash
-cd pickplace_sam3
+cd pickplace_sam2
 python3 bag_check.py --image 사진.jpg          # 사진으로 테두리만
 python3 bag_check.py --robot                   # 지금 자세에서 인식만 (로봇은 안 움직임)
 python3 robot_server.py --gripper ros          # 카메라 모드: 자동으로 인식한 뒤 담기
@@ -448,7 +448,7 @@ python3 -m pytest tests -q                     # 가상 봉투 시험
 
 ---
 
-## 14. 단단한 상자 벽 피하기 (`pickplace_sam3/logic/box_walls.py`)
+## 14. 단단한 상자 벽 피하기 (`pickplace_sam2/logic/box_walls.py`)
 
 상자(바깥 220x170x210, 안쪽 200x150x200mm)에 담을 때 **팔 · RG2 · 손목 카메라 · 쥔 상품이 벽에 닿지 않게** 합니다. `BOX_WALL_HEIGHT` 가 0 이면 꺼집니다.
 - **자리 고르기**: 손(벌린 폭별 크기 표 `data/hand_profile.json`)이 벽과 8mm 이상 떨어지는 자리 · 방향만. 없으면 **집기 전에** 건너뜀

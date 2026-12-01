@@ -1,11 +1,11 @@
-"""pickplace_sam3 — 키보드로 주문하면 카메라(RealSense) + 물체 인식기로 상품을 찾아 집고 비닐봉투에 넣는다.
-인식기: config.DETECTOR / --detector — sam3_dinov3 (SAM3 + DINOv3, 기본) / gdino (Grounding DINO) / external (팀원 함수)
+"""pickplace_sam2 — 키보드로 주문하면 카메라(RealSense) + 물체 인식기로 상품을 찾아 집고 비닐봉투에 넣는다.
+인식기: config.DETECTOR / --detector — sam2_dinov3 (SAM2 + DINOv3, 기본) / gdino (Grounding DINO) / external (팀원 함수)
 
   source ~/cobot2_ws/install/setup.bash
   python3 main.py --gripper ros --yes      # m0609_rg2_bringup (가상: 예시 좌표 확인 생략)
   python3 main.py --gripper ros            # 실제 로봇 (먼저 teach.py 로 위치 티칭)
   python3 main.py --gripper ros --detector gdino
-  python3 main.py --gripper ros --priority llm   # 담는 순서를 LLM 이 정함 (../packing_planner, 키: ../LLM_sam3/.env)
+  python3 main.py --gripper ros --priority llm   # 담는 순서를 LLM 이 정함 (../packing_planner, 키: ../LLM_sam2/.env)
 
 입력:  2                     → 2번 상품 1개
        콜라 2, 컵라면 2       → 여러 개 주문 (쉼표로 구분) — 매대를 찍어 보고 ① 가까운 → ② 무거운 순서로 집어 넣음

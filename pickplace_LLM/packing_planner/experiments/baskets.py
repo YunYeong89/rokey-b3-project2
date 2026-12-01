@@ -138,8 +138,8 @@ def render_review(meta, baskets, names, filename="test_baskets.jsonl"):
 
 
 def product_names():
-    """로봇 상품(products.json + config.NEW_PRODUCTS) + 실험용 상품 이름 — pickplace_sam3/config 만 읽음 (가벼움)"""
-    root = os.path.abspath(os.path.join(HERE, "..", "..", "pickplace_sam3"))
+    """로봇 상품(products.json + config.NEW_PRODUCTS) + 실험용 상품 이름 — pickplace_sam2/config 만 읽음 (가벼움)"""
+    root = os.path.abspath(os.path.join(HERE, "..", "..", "pickplace_sam2"))
     if root not in sys.path:
         sys.path.insert(0, root)
     import config

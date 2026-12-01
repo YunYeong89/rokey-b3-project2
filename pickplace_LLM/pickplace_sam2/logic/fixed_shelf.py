@@ -1,6 +1,6 @@
 """고정 매대 — 카메라 없이, 직접 잰 좌표(data/fixed_shelf.json)에 상품이 있다고 보고 집는다 (robot_server.py --fixed-shelf)
 
-인식(카메라 · SAM3/DINOv3)이 준비되기 전에 실제 팔로 웹 주문 → 담기 흐름을 시험하려고 쓴다.
+인식(카메라 · SAM2/DINOv3)이 준비되기 전에 실제 팔로 웹 주문 → 담기 흐름을 시험하려고 쓴다.
 VirtualShelf(가상 매대)와 같은 함수라 robot_server 의 담기 흐름 · RViz 표시를 그대로 쓴다.
 
 파일 모양 (좌표는 로봇 base 기준 mm):

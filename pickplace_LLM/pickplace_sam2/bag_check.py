@@ -23,7 +23,7 @@ def main():
     ap.add_argument("--robot", action="store_true", help="로봇 자세를 읽어 로봇 좌표로 (bringup 필요)")
     ap.add_argument("--image", help="사진 파일로 테두리만 확인 (깊이 · 좌표 없음)")
     ap.add_argument("--detector", choices=CHOICES, default=None,
-                    help="sam3_dinov3: SAM3 로 / 없으면: Grounding DINO + SAM2 tiny (작은 PC)")
+                    help="sam2_dinov3: 매대 인식기의 모델을 같이 씀 / 없으면: Grounding DINO + SAM2 만 (작은 PC)")
     args = ap.parse_args()
     masker = bag.BagMasker(make_detector(args.detector) if args.detector else None)
 

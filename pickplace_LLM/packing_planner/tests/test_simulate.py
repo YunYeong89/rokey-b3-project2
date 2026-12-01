@@ -132,12 +132,12 @@ def test_rviz_round_items_are_cylinders(env):
     import math
     from packing_planner.experiments import sim_rviz as V
     R, info = env
-    sim = S.simulate(R, ["tuna_can", "cola", "egg_pack"], info)
+    sim = S.simulate(R, ["cola", "cola", "tuna_can"], info)
     items = {m["id"]: m for m in V.item_markers(R, sim, S.score(R, sim, info)) if m["ns"] == "items"}
-    tuna, cola = items[1], items[2]
-    assert tuna["type"] == "cylinder" and tuna["scale"][0] == pytest.approx(0.085) and tuna["scale"][2] == pytest.approx(0.045)
+    tuna, cola = items[3], items[1]
+    assert tuna["type"] == "cylinder" and tuna["scale"][0] == pytest.approx(0.086) and tuna["scale"][2] == pytest.approx(0.045)
     assert tuna["quat"] == (0.0, 0.0, 0.0, 1.0)
-    assert sim["steps"][1]["mode"] == "lying" and cola["type"] == "cylinder"
+    assert sim["steps"][0]["mode"] == "lying" and cola["type"] == "cylinder"
     assert cola["scale"][0] == pytest.approx(0.066, abs=0.002) and cola["scale"][2] > 0.11    # 지름 66, 길이 ≈ 캔 높이
     x, y, z, w = cola["quat"]
     assert abs(x * x + y * y + z * z + w * w - 1) < 1e-9 and abs(w) < 0.99                     # 눕힘 (단위 쿼터니언)

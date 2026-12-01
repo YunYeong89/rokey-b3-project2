@@ -1,7 +1,7 @@
-"""LLM_sam3 ↔ pickplace_sam3 연결 — 로봇 동작은 pickplace_sam3 가 한다 (카메라 + SAM3/DINOv3 로 매대를 보고 집어 봉투에).
+"""LLM_sam2 ↔ pickplace_sam2 연결 — 로봇 동작은 pickplace_sam2 가 한다 (카메라 + SAM2/DINOv3 로 매대를 보고 집어 봉투에).
 
 왜 따로 프로세스인가: 두 폴더 모두 config.py / logic/ / robot/ 이라는 같은 이름을 써서, 한 프로세스에서 같이 import 하면
-서로 덮어쓴다. 그래서 pickplace_sam3 는 '작업 프로세스' 하나에서 계속 돌리고 (모델은 처음 한 번만 로드),
+서로 덮어쓴다. 그래서 pickplace_sam2 는 '작업 프로세스' 하나에서 계속 돌리고 (모델은 처음 한 번만 로드),
 LLM 쪽은 Pipe 로 명령만 보낸다.
 
   bridge = PickplaceBridge(gripper="ros", detector=None, priority=None)   # priority: near_heavy / weight / llm (None = config)
@@ -20,7 +20,7 @@ import config
 
 
 def _use_pickplace(root):
-    """(작업 프로세스) spawn 은 LLM_sam3 의 main·config·logic 을 먼저 불러 둔다 → 지우고 pickplace_sam3 를 앞에"""
+    """(작업 프로세스) spawn 은 LLM_sam2 의 main·config·logic 을 먼저 불러 둔다 → 지우고 pickplace_sam2 를 앞에"""
     llm_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for name, mod in list(sys.modules.items()):
         f = getattr(mod, "__file__", None) or ""
@@ -31,7 +31,7 @@ def _use_pickplace(root):
 
 
 def _worker(conn, root, opts):
-    """(작업 프로세스) pickplace_sam3 를 불러 명령을 처리한다"""
+    """(작업 프로세스) pickplace_sam2 를 불러 명령을 처리한다"""
     for stream in (sys.stdout, sys.stderr):           # 로봇 로그가 LLM 로그와 섞여도 순서대로 바로 보이게
         try:
             stream.reconfigure(line_buffering=True)
@@ -39,9 +39,9 @@ def _worker(conn, root, opts):
             pass
     _use_pickplace(root)
     try:
-        import config as pp_config                    # 이제 pickplace_sam3 의 config
+        import config as pp_config                    # 이제 pickplace_sam2 의 config
         if not os.path.abspath(pp_config.__file__).startswith(root):
-            raise RuntimeError(f"pickplace_sam3 의 config 가 아님: {pp_config.__file__}")
+            raise RuntimeError(f"pickplace_sam2 의 config 가 아님: {pp_config.__file__}")
         if opts.get("priority"):                     # --priority (llm 모드: 담는 순서를 ../packing_planner 가 정함)
             if opts["priority"] not in getattr(pp_config, "PRIORITIES", ()):
                 raise RuntimeError(f"모르는 담는 순서: {opts['priority']}")
@@ -59,7 +59,7 @@ def _worker(conn, root, opts):
         pp.use_box_guard()                           # 첫 동작 전에 상자 벽 검사
         arm.home()
     except BaseException as e:                       # SystemExit (모델 없음 등) 도 LLM 쪽에 알려 줌
-        conn.send({"ok": False, "error": f"pickplace_sam3 준비 실패: {type(e).__name__}: {e}"})
+        conn.send({"ok": False, "error": f"pickplace_sam2 준비 실패: {type(e).__name__}: {e}"})
         return
     known = {p["id"] for p in products}
 
@@ -110,8 +110,8 @@ class PickplaceBridge:
     def __init__(self, gripper="ros", detector=None, yes=False, root=None, priority=None):
         self.root = os.path.abspath(root or config.PICKPLACE_DIR)
         if not os.path.exists(os.path.join(self.root, "logic", "pick_place.py")):
-            raise SystemExit(f"pickplace_sam3 폴더를 찾지 못했습니다: {self.root} "
-                             "(pickplace_LLM 폴더 안에 LLM_sam3 와 pickplace_sam3 가 함께 있어야 함)")
+            raise SystemExit(f"pickplace_sam2 폴더를 찾지 못했습니다: {self.root} "
+                             "(pickplace_LLM 폴더 안에 LLM_sam2 와 pickplace_sam2 가 함께 있어야 함)")
         self.opts = {"gripper": gripper, "detector": detector, "yes": yes, "priority": priority}
         self.proc = self.conn = None
         self.products = []
@@ -125,18 +125,18 @@ class PickplaceBridge:
         if not reply.get("ok"):
             raise SystemExit(reply.get("error"))
         self.products = reply.get("products", [])
-        print(f"[bridge] pickplace_sam3 준비 완료 ({self.root})")
+        print(f"[bridge] pickplace_sam2 준비 완료 ({self.root})")
         return self
 
     def _wait(self):
         while not self.conn.poll(0.5):
             if not self.proc.is_alive():
-                return {"ok": False, "error": f"pickplace_sam3 작업 프로세스가 멈췄습니다 (exit {self.proc.exitcode})"}
+                return {"ok": False, "error": f"pickplace_sam2 작업 프로세스가 멈췄습니다 (exit {self.proc.exitcode})"}
         return self.conn.recv()
 
     def _call(self, **msg):
         if self.proc is None or not self.proc.is_alive():
-            return {"ok": False, "error": "pickplace_sam3 작업 프로세스가 없습니다"}
+            return {"ok": False, "error": "pickplace_sam2 작업 프로세스가 없습니다"}
         self.conn.send(msg)
         return self._wait()
 

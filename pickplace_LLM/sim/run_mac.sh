@@ -50,7 +50,7 @@ trap cleanup EXIT INT TERM
 PIDS+=($!)
 rviz2 -d "$HERE/robot_sim.rviz" >"$RUNTIME/rviz.log" 2>&1 &
 PIDS+=($!)
-(cd "$LLM/pickplace_sam3" && exec "$PY" -u robot_server.py --sim "$@") 2>&1 | sed -u 's/^/[robot] /' &
+(cd "$LLM/pickplace_sam2" && exec "$PY" -u robot_server.py --sim "$@") 2>&1 | sed -u 's/^/[robot] /' &
 PIDS+=($!)
 (cd "$REPO/pickup_web" && PICKUP_RUNTIME_DIR="$RUNTIME" exec "$PY" -u web_server.py --port "$PORT") 2>&1 | sed -u 's/^/[web] /' &
 PIDS+=($!)

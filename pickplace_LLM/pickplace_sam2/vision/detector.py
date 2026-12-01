@@ -4,8 +4,8 @@
   find_all(bgr, targets) → ({DINO 이름: [Box, ...]}, 전체 Box 목록)
     Box.label  = 그 상품의 이름 (config.prompts_of(상품 id)[0]) — 모르는 물건이면 "?"
     Box.scores = {이름: 0~1 점수} — 모든 상품 이름에 대한 점수 (크기로 상품을 바로잡을 때 씀)
-    Box.mask   = 물건 마스크 (사진 크기 bool 배열) — 있으면 가운데·폭을 마스크로 잼 (SAM3), 없으면 None
-다른 인식기: vision/sam3_dinov3.py (SAM3 + DINOv3), vision/external.py (팀원 코드 연결), vision/factory.py (고르기)
+    Box.mask   = 물건 마스크 (사진 크기 bool 배열) — 있으면 가운데·폭을 마스크로 잼 (SAM2), 없으면 None
+다른 인식기: vision/sam2_dinov3.py (Grounding DINO + SAM2 + DINOv3), vision/external.py (팀원 코드 연결), vision/factory.py (고르기)
 
 Grounding DINO: 영어 설명("spam can")으로 사진에서 물건을 찾는다. 학습 불필요.
 CPU 에서 한 번 찾는 데 약 7초, 메모리 약 2.4GB (실측). 모델은 처음 한 번 내려받고 이후 캐시를 쓴다.
@@ -27,7 +27,7 @@ class Box:
     x2: float
     y2: float
     scores: dict = field(default_factory=dict)   # find_all: 이름별 점수 {이름: 점수} — 1등 이름이 틀렸을 때 다시 고르는 데 씀
-    mask: Any = field(default=None, repr=False)   # 물건 마스크 (사진 크기 bool 배열) — SAM3 처럼 마스크를 주는 인식기만
+    mask: Any = field(default=None, repr=False)   # 물건 마스크 (사진 크기 bool 배열) — SAM2 처럼 마스크를 주는 인식기만
 
     @property
     def center(self):
@@ -47,8 +47,9 @@ class Detector:
         self.processor = AutoProcessor.from_pretrained(config.DINO_MODEL)
         self.model = AutoModelForZeroShotObjectDetection.from_pretrained(config.DINO_MODEL).eval()
 
-    def detect(self, bgr, prompt):
-        """사진(BGR)에서 prompt 를 찾아 점수 높은 순서의 Box 목록을 돌려준다."""
+    def detect(self, bgr, prompt, threshold=None):
+        """사진(BGR)에서 prompt 를 찾아 점수 높은 순서의 Box 목록을 돌려준다. threshold: 기본 config.BOX_THRESHOLD"""
+        box_t = config.BOX_THRESHOLD if threshold is None else threshold
         from PIL import Image
 
         image = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
@@ -57,7 +58,7 @@ class Detector:
         with self.torch.no_grad():
             outputs = self.model(**inputs)
         result = self.processor.post_process_grounded_object_detection(
-            outputs, inputs.input_ids, threshold=config.BOX_THRESHOLD, text_threshold=config.TEXT_THRESHOLD,
+            outputs, inputs.input_ids, threshold=box_t, text_threshold=min(config.TEXT_THRESHOLD, box_t),
             target_sizes=[image.size[::-1]])[0]
         labels = result.get("text_labels", result.get("labels"))
         boxes = [Box(str(label), float(score), *[float(v) for v in box])
@@ -154,7 +155,7 @@ def draw(bgr, boxes, chosen=None, targets=(), path=config.LAST_DETECTION_IMAGE):
     for box in boxes:
         color = (0, 200, 0) if box is chosen else (0, 200, 255) if box in targets else (160, 160, 160)
         p1, p2 = (int(box.x1), int(box.y1)), (int(box.x2), int(box.y2))
-        if box.mask is not None:                     # SAM3 마스크 테두리
+        if box.mask is not None:                     # SAM2 마스크 테두리
             contours, _ = cv2.findContours(box.mask.astype("uint8"), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             cv2.drawContours(img, contours, -1, color, 1)
         cv2.rectangle(img, p1, p2, color, 2)

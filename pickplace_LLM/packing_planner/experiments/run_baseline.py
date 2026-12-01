@@ -50,7 +50,7 @@ OUT_TOKENS_BASE = 60           # notes · JSON 틀
 # ------------------------------------------------------------------ 상품 · 입력
 def load_world():
     """로봇 상품(packing 속성이 있는 것) + 실험용 새 상품 → (products, specs, bag)
-    무게 · 크기 · fragile 은 로봇이 쓰는 item_spec 값 (pick_place.planner_inputs), 봉투는 pickplace_sam3/config"""
+    무게 · 크기 · fragile 은 로봇이 쓰는 item_spec 값 (pick_place.planner_inputs), 봉투는 pickplace_sam2/config"""
     from ..__main__ import robot_side
     _config, pick_place = robot_side()
     info = {p["id"]: p for p in pick_place.load_products() if "packing" in p}

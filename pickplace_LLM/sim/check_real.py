@@ -4,7 +4,7 @@
 import contextlib, io, json, os, sys, warnings
 warnings.filterwarnings("ignore")
 HERE = os.path.dirname(os.path.abspath(__file__))
-PP_DIR = os.path.join(HERE, "..", "pickplace_sam3")
+PP_DIR = os.path.join(HERE, "..", "pickplace_sam2")
 sys.path[:0] = [HERE, PP_DIR]
 import numpy as np                                                  # noqa: E402
 import config                                                       # noqa: E402

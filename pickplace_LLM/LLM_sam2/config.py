@@ -4,16 +4,16 @@
   2. 호출어 ("자비스")
   3. 녹음 · STT · 문장 해석
   4. 안내 음성 (TTS)
-  5. 로봇 동작 — pickplace_sam3 (카메라 + SAM3/DINOv3 로 매대를 보고 집어 봉투에)  ← 위치 티칭·인식 설정은 그쪽 폴더
+  5. 로봇 동작 — pickplace_sam2 (카메라 + SAM2/DINOv3 로 매대를 보고 집어 봉투에)  ← 위치 티칭·인식 설정은 그쪽 폴더
   6. 주문 확인 (QR → 1/2번 장바구니)
   (맨 아래) 내부에서 쓰는 함수 — 고칠 필요 없음
 
 자주 바꾸는 값
-  - 품목 추가/변경          : ITEMS, ITEM_ALIASES, ITEM_TO_PID (+ pickplace_sam3 상품 목록·갤러리)
+  - 품목 추가/변경          : ITEMS, ITEM_ALIASES, ITEM_TO_PID (+ pickplace_sam2 상품 목록·갤러리)
   - 호출어가 잘 안 잡힘     : WAKEWORD_EXTRA_WORDS 에 터미널 "[wakeword] 들림" 글자 추가
   - 말했는데 무음 처리됨    : SPEECH_RMS_MIN 낮추기 (예: 500)
   - 안내 문구 / 목소리      : VOICE_MESSAGES / TTS_VOICE
-  - 로봇 속도·위치·인식기   : pickplace_sam3/config.py (이 폴더에는 로봇 코드가 없음)
+  - 로봇 속도·위치·인식기   : pickplace_sam2/config.py (이 폴더에는 로봇 코드가 없음)
   - QR → 장바구니 번호      : ORDERS
 """
 import os
@@ -91,12 +91,12 @@ VOICE_MESSAGES = {
 WARNING_MESSAGES = ("warn_no_qr", "warn_wrong")   # 경고음(삐삐) 후 재생
 
 
-# ==================================================================== 5. 로봇 동작 — pickplace_sam3
-# 로봇은 pickplace_sam3 가 움직인다: 매대를 찍어 SAM3(물건 나누기) + DINOv3(상품 맞히기) 로 찾고, 가까운 것부터 집어 봉투에.
-# 이 폴더(LLM_sam3)는 음성 → 명령 → pickplace_sam3 에 '넣어 줘 / 꺼내 줘' 만 보낸다 (logic/pickplace_bridge.py).
-PICKPLACE_DIR = os.path.join(BASE_DIR, "..", "pickplace_sam3")   # 같은 pickplace_LLM 폴더 안의 pickplace_sam3
+# ==================================================================== 5. 로봇 동작 — pickplace_sam2
+# 로봇은 pickplace_sam2 가 움직인다: 매대를 찍어 SAM2(물건 나누기) + DINOv3(상품 맞히기) 로 찾고, 가까운 것부터 집어 봉투에.
+# 이 폴더(LLM_sam2)는 음성 → 명령 → pickplace_sam2 에 '넣어 줘 / 꺼내 줘' 만 보낸다 (logic/pickplace_bridge.py).
+PICKPLACE_DIR = os.path.join(BASE_DIR, "..", "pickplace_sam2")   # 같은 pickplace_LLM 폴더 안의 pickplace_sam2
 
-# 음성 품목 → pickplace_sam3 상품 id (pickplace_sam3/config.py 의 DINO_PROMPTS 키, 갤러리 폴더 이름)
+# 음성 품목 → pickplace_sam2 상품 id (pickplace_sam2/config.py 의 DINO_PROMPTS 키, 갤러리 폴더 이름)
 ITEM_TO_PID = {
     "콜라": "cola",          # 콜라 범주 = 코카콜라 + 펩시
     "사이다": "cider",
@@ -120,7 +120,7 @@ PICKUP_BASKETS = (1, 2)
 
 # ==================================================================== 내부에서 쓰는 함수 (고칠 필요 없음)
 def load_openai_key():
-    """LLM_sam3/.env 에서 OpenAI 키를 읽는다. 실행 위치(cwd)와 상관없이 항상 이 파일과 같은 폴더의 .env."""
+    """LLM_sam2/.env 에서 OpenAI 키를 읽는다. 실행 위치(cwd)와 상관없이 항상 이 파일과 같은 폴더의 .env."""
     from dotenv import dotenv_values
 
     if not os.path.exists(ENV_PATH):

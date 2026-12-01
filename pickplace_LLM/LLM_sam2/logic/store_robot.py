@@ -1,8 +1,8 @@
-"""편의점 로봇의 판단 + 실행 (SAM3 + DINOv3 판).
+"""편의점 로봇의 판단 + 실행 (SAM2 + DINOv3 판).
 
-명령(품목/개수/행동)을 받아 먼저 판단하고, 실제 동작은 pickplace_sam3 에 맡긴다 (logic/pickplace_bridge.py):
+명령(품목/개수/행동)을 받아 먼저 판단하고, 실제 동작은 pickplace_sam2 에 맡긴다 (logic/pickplace_bridge.py):
   - 판매하는 품목인가? 행동(추가/빼기)을 알아들었나? 개수는 적당한가?
-  - 추가: 매대를 카메라로 보고(SAM3 + DINOv3) 가까운 것부터 집어 봉투에 넣는다
+  - 추가: 매대를 카메라로 보고(SAM2 + DINOv3) 가까운 것부터 집어 봉투에 넣는다
           → 매대에 없거나 봉투 자리가 없으면 넣은 만큼만 하고 이유를 알려 줌 (재고를 미리 세지 않음 — 카메라가 봄)
   - 빼기: 봉투에 넣은 그 품목을 꺼내 탁자 위 '내려놓는 곳' 에 둔다 (매대 재진열은 직원)
 연달아 나온 '추가' 명령은 한 번에 보낸다 → "콜라 두 개랑 라면 하나" 를 한 번 찍고 가까운 순서로 섞어서 집음.
@@ -27,7 +27,7 @@ def item_name(pid):
 class StoreRobot:
     def __init__(self, bridge):
         self.bridge = bridge
-        self.in_bag = Counter()          # 봉투에 든 품목 (pickplace_sam3 가 넣은 기록) {품목: 개수}
+        self.in_bag = Counter()          # 봉투에 든 품목 (pickplace_sam2 가 넣은 기록) {품목: 개수}
 
     # ---------------------------------------------------------------- 상태
     def basket_summary(self):
@@ -77,7 +77,7 @@ class StoreRobot:
 
     # ---------------------------------------------------------------- 실행
     def _add(self, items):
-        """items: {품목: 개수} → pickplace_sam3 에 한 번에"""
+        """items: {품목: 개수} → pickplace_sam2 에 한 번에"""
         reply = self.bridge.add({config.ITEM_TO_PID[i]: n for i, n in items.items()})
         self._update(reply)
         if not reply.get("ok"):

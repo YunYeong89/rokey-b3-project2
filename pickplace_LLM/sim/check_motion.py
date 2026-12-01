@@ -27,7 +27,7 @@ class Rec(PlannedBackend):
         a = self.arm
         T = a.held.get("T_tcp_item") if a.held else None
         self.log.append((list(q), width, a.held if T is not None else None, None if T is None else a.tcp_matrix() @ T,
-                         [s for p in self.shelf.slots for s in self._left(p)], [x["box"] for x in self.bag_items]))
+                         [s for p in self.shelf.slots for s in self._left(p)], [x["box"] for x in self.bag_items + self.side_items]))
 
 
 def check(order, ck):
@@ -40,7 +40,7 @@ def check(order, ck):
             done, skipped = b.pack(items, lambda *a, **k: None)
         except Exception as e:
             done, skipped, err = {}, [], f" 오류 {type(e).__name__}: {e}"
-    worst, prev, best = {}, None, 1e9
+    worst, prev = {}, None
     for q, w, held, Tw, left, bag in b.log:
         k = (id(held), round(w / 4))
         if prev is not None and prev[0] == k and np.abs(np.array(q) - prev[1]).max() < 1.0:
@@ -60,11 +60,42 @@ def check(order, ck):
     wl = min((v for (a, o), v in worst.items() if o == "봉투벽" and a != "쥔상품"), default=0)
     wi = min((v for (a, o), v in worst.items() if o == "봉투벽" and a == "쥔상품"), default=0)
     it = min((v for (a, o), v in worst.items() if o.startswith("상품")), default=0)
-    print(f"{'❌' if hit or err else ('⏭' if skipped else '✅')} {order}: {sum(done.values())}/{n} 담음{' ' + str(skipped) if skipped else ''}{err}"
-          f"  | 최소 거리 선반 {sh:.0f} · 탁자 {ta:.0f} · 이웃 {it:.0f} · 봉투옆면 팔·그리퍼 {wl:.0f} (상품 {wi:.0f})mm  접촉 {len(hit)}", flush=True)
+    aside = [p for p, why in skipped if "왼쪽에 둠" in why]
+    lost = [v for v in skipped if v[0] not in aside]
+    over, wall, top = layout(b.bag_items)
+    print(f"{'❌' if hit or err or over > 1.0 or top > 200.5 else ('⏭' if lost else '✅')} {order}: {sum(done.values())}/{n} 담음{' + 왼쪽에 ' + ', '.join(aside) if aside else ''}{' ' + str(lost) if lost else ''}{err}"
+          f"  | 최소 거리 선반 {sh:.0f} · 탁자 {ta:.0f} · 이웃 {it:.0f} · 봉투옆면 팔·그리퍼 {wl:.0f} (상품 {wi:.0f})mm  접촉 {len(hit)}"
+          f"  | 상자 안: 겹침 {max(over, 0):.1f} · 벽 간격 {wall:.1f} · 최고 {top:.0f}mm", flush=True)
     for v, k in hit[:5]:
         print(f"     {v:6.1f}mm {k[0]} ↔ {k[1]}")
     return buf.getvalue()
+
+
+def layout(bag):
+    """다 담은 뒤 상자 안: 상품끼리 겹침 · 벽과 간격(콜라 줄 제외) · 가장 높은 곳"""
+    def pts(x):
+        d = np.array(x["d"], float) / 2
+        if x["pid"] in MP.W.ROUND:
+            a, z = np.meshgrid(np.linspace(0, 2 * np.pi, 48, endpoint=False), np.linspace(-d[2], d[2], 25))
+            P = np.stack([d[0] * np.cos(a), d[0] * np.sin(a), z], -1).reshape(-1, 3)
+            P = np.concatenate([P] + [P[np.abs(np.abs(P[:, 2]) - d[2]) < 1e-6] * [k, k, 1] for k in (0.0, 0.3, 0.6, 0.85)])
+        else:
+            P = COL.box_points(-d, d, 4.0)
+        return P @ np.array(x["R"]).T + x["c"]
+
+    def inside(x, P):
+        L, d = (P - x["c"]) @ np.array(x["R"]), np.array(x["d"], float) / 2
+        if x["pid"] in MP.W.ROUND:
+            return float(np.minimum(d[0] - np.hypot(L[:, 0], L[:, 1]), d[2] - np.abs(L[:, 2])).max())
+        return float((d - np.abs(L)).min(1).max())
+    import config
+    Q = [pts(x) for x in bag]
+    B = MP.Rotation.from_euler("z", np.radians(config.BASKET_YAW)).as_matrix()
+    hi = np.array(config.BASKET_SIZE, float) / 2
+    over = max((inside(y, Q[i]) for i in range(len(bag)) for j, y in enumerate(bag) if i != j), default=0.0)
+    wall = min((float((hi - np.abs((P - [*config.BASKET_CENTER[:2], 0]) @ B)[:, :2]).min()) for x, P in zip(bag, Q) if not x.get("row")), default=0.0)
+    top = max((float(P[:, 2].max()) for P in Q), default=0.0) - config.BASKET_CENTER[2]
+    return over, wall, top
 
 
 if __name__ == "__main__":

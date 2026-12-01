@@ -1,4 +1,4 @@
-# LLM_sam3 — pip install -r requirements.txt  (로봇·인식 쪽은 ../pickplace_sam3/requirements.txt 도 같이)
+# LLM_sam2 — pip install -r requirements.txt  (로봇·인식 쪽은 ../pickplace_sam2/requirements.txt 도 같이)
 openai                   # Whisper STT
 langchain-openai         # gpt-4o 로 명령 해석 (LLMParser)
 langchain-core

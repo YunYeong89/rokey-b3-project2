@@ -8,7 +8,7 @@
 """
 import config
 
-CHOICES = ("sam3_dinov3", "gdino", "external")
+CHOICES = ("sam2_dinov3", "gdino", "external")
 
 
 def add_detector_arg(ap):
@@ -26,16 +26,16 @@ def make_detector(name=None):
     if name == "external":
         from vision.external import ExternalDetector
         return ExternalDetector()
-    if name == "sam3_dinov3":
+    if name == "sam2_dinov3":
         try:
-            from vision.sam3_dinov3 import Sam3Dinov3Detector
-            return Sam3Dinov3Detector()
+            from vision.sam2_dinov3 import Sam2Dinov3Detector
+            return Sam2Dinov3Detector()
         except ImportError as e:
-            raise SystemExit(f"SAM3/DINOv3 를 불러올 수 없습니다 ({e})\n"
-                             "  → pip install -U 'transformers>=5' torchvision (Sam3Model 이 있는 버전 + 이미지 처리기)"
+            raise SystemExit(f"SAM2/DINOv3 를 불러올 수 없습니다 ({e})\n"
+                             "  → pip install -U 'transformers>=5' (Sam2Model 이 있는 버전)"
                              "  또는  --detector gdino")
         except OSError as e:
-            raise SystemExit(f"SAM3/DINOv3 모델을 내려받지 못했습니다 ({e})\n"
-                             f"  → Hugging Face 에서 {config.SAM3_MODEL}, {config.DINOV3_MODEL} 사용 승인 후 "
+            raise SystemExit(f"SAM2/DINOv3 모델을 내려받지 못했습니다 ({e})\n"
+                             f"  → Hugging Face 에서 {config.DINOV3_MODEL} 사용 승인 후 "
                              "`huggingface-cli login`  또는  --detector gdino")
     raise SystemExit(f"모르는 인식기: {name} (고를 수 있는 것: {', '.join(CHOICES)})")

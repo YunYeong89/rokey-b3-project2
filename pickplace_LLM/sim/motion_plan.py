@@ -15,6 +15,7 @@ from scipy.spatial.transform import Rotation
 
 import config
 import collision as COL
+import depth_fit as DF
 from robot import sim_arm as SA
 from logic import sim_world as W
 from scipy.spatial import cKDTree
@@ -149,6 +150,9 @@ _STAGGER = np.array([f for f, _ in _ST])
 _STAGGER_LIFT = np.array([[0, l, 0, 0, 0, 0] for _, l in _ST])
 
 
+WRIST = 140.0           # J5 최대 (더 꺾으면 손이 팔뚝 쪽으로 접히고 180° 에서 특이점)
+
+
 class NoPlan(Exception):
     pass
 
@@ -214,7 +218,7 @@ class Planner:
 
     def free(self, q, width, held=None, obs=(), margin=TRANSIT, only_static=False):
         """관절 q 에서 팔 전체의 최소 거리 - margin ≥ 0 ?  held: (점, T_tcp_item)"""
-        return self.gap(q, width, held, obs) >= margin
+        return abs(q[4]) <= WRIST + 5 and self.gap(q, width, held, obs) >= margin
 
     CAP = 40.0              # 이보다 먼 거리는 정확히 재지 않음 (빠르게)
 
@@ -288,7 +292,7 @@ class Planner:
             if q is None:
                 continue
             q = self._norm(q)
-            if abs(q[2]) < 12 or abs(q[4]) < 6 or not (0 < q[2] < 150) or abs(q[1]) > 100:    # 특이점 · 팔꿈치 아래
+            if abs(q[2]) < 12 or abs(q[4]) < 8 or abs(q[4]) > WRIST or not (0 < q[2] < 150) or abs(q[1]) > 100:    # 특이점 · 팔꿈치 아래
                 continue
             if all(np.abs(self._norm(q - o)).max() > 2 for o in out):
                 out.append(q)
@@ -347,7 +351,7 @@ class Planner:
                 M[:3, :3] = M0[:3, :3] @ Rotation.from_rotvec(turn * k / n).as_matrix()
             M[:3, 3] = M0[:3, 3] + (M1[:3, 3] - M0[:3, 3]) * k / n
             nq = fast_ik(M, q, iters=25)
-            if nq is None or np.abs(nq - q).max() > 15 or abs(nq[4]) < 4:
+            if nq is None or np.abs(nq - q).max() > 15 or not 5 < abs(nq[4]) < WRIST + 5:
                 return None
             q = np.array(nq)
             out.append(q)
@@ -381,7 +385,8 @@ class Planner:
                     if v not in thin:
                         thin[v] = self._thin(self.hand_cloud(v), 11.0)
                 hand_o, hand_c, palm = thin[width], thin[w], self.palm_cloud(width)
-                for fh, flip in ((f, k) for f in (0.5, 0.65, 0.8) for k in (0, 1)):      # flip: 손목 카메라가 아래로 (손을 180° 돌려 쥠)
+                lean = s["pid"] in self.LEAN_LAY                                 # 그대로 기울여 넣을 상품은 위쪽을 쥠 (손이 상자 벽 위에 남게)
+                for fh, flip in ((f, k) for f in ((0.88, 0.8, 0.7) if lean else (0.5, 0.65, 0.8)) for k in (0, 1)):      # flip: 손목 카메라가 아래로 (손을 180° 돌려 쥠)
                     R = R0 @ np.diag([-1.0, -1.0, 1.0]) if flip else R0
                     g = c + [0, 0, (fh - 0.5) * d[2]]
                     for mv in ("수평", "손방향"):
@@ -406,7 +411,7 @@ class Planner:
                             L += 20.0
                         if worst < TIGHT or L > 500:
                             continue
-                        cost = -6 * min(worst, WANT) + abs(yaw) + 0.8 * pitch + 40 * (fh - 0.5) + L * 0.05 + 0.5 * flip
+                        cost = -6 * min(worst, WANT) + abs(yaw) + 0.8 * pitch + 40 * ((0.88 - fh) if lean else (fh - 0.5)) + L * 0.05 + 0.5 * flip
                         cand.append((cost, yaw, pitch, fh, mv, w, width, R, g, dr, L, worst))
         cand.sort(key=lambda t: t[0])
         why, found, t0 = "손이 들어갈 수 있는 대각선 자세가 없음", [], time.time()
@@ -450,7 +455,22 @@ class Planner:
             if s.get("shelf") == "upper":
                 outs += [(40.0, 50.0), (80.0, 50.0)]
             outs.sort(key=lambda o: o[0] + o[1])
-            best = None
+            best, flips = None, {}
+
+            def turned(vp, Ml, Me):
+                """손목을 뒤집은 해는 팔(link_4 · 5)이 다른 자리를 지나감 → 들어가기 · 나오기를 다시 검사"""
+                if abs((vp[3] - qp[3] + 180.0) % 360.0 - 180.0) < 90.0:         # 안 뒤집음 (한 바퀴 차이만)
+                    return True
+                k = (tuple(Ml[:3, 3]), None if Me is None else tuple(Me[:3, 3]))
+                if k not in flips:
+                    flips[k] = False
+                    if self.free(vp, width, None, obs + [own], 8.0):
+                        a = self.line(vp, Mg, 4.0)
+                        b = a and self.line(a[-1], Ml, 4.0)
+                        c_ = b and (self.line(b[-1], Me, 4.0) if Me is not None else b)
+                        flips[k] = bool(c_) and min(self.gap(q, width, None, obs) for q in a[::4] + a[-1:]) >= TIGHT \
+                            and min(self.gap(q, w, held, obs) for q in b[len(b) // 3::4] + b[-1:] + c_[::4] + c_[-1:]) >= TIGHT
+                return flips[k]
             for back_l, h in outs:
                 Ml = mat(R, g + [0, 0, h])
                 Me = mat(R, g - dr * back_l + [0, 0, h])
@@ -464,12 +484,13 @@ class Planner:
                     continue
                 qe = out[-1]
                 ge = self.gap(qe, w, held, obs)
-                m = max(min(TRANSIT, ge - 0.5), 6.0)
                 lin = (back_l + h) / config.VELOCITY
                 # 집는 자세의 손목 해(뒤집기 · 한 바퀴)와 상자 위 자세를 함께 — 대기 → 집기 → 상자까지 가장 덜 도는 것
                 combos = sorted(((0.6 * self.travel(self.q_home, vp) + self.travel(ve, qh), vp, ve, qh)
                                  for vp, ve in self.same_pair(qp, qe) for qh in hovers), key=lambda c: c[0])
                 for c0, vp, ve, qh in combos[:4]:
+                    if not turned(vp, Ml, Me if back_l else None):
+                        continue
                     if ge >= 6.5 and self.direct(ve, qh, w, held, obs):
                         c2 = lin + c0
                         if best is None or c2 < best[0]:
@@ -487,7 +508,7 @@ class Planner:
                 if gp < TIGHT:
                     continue
                 c0, vp, ve = min(((0.6 * self.travel(self.q_home, vp) + self.travel(ve, qh), vp, ve)
-                                  for vp, ve in self.same_pair(qp, out[-1]) for qh in hovers), key=lambda c: c[0])
+                                  for vp, ve in self.same_pair(qp, out[-1]) if turned(vp, Ml, Me) for qh in hovers), key=lambda c: c[0])
                 best = (6.0 + c0 + L / config.VELOCITY, Ml, Me, ve, gp, L, LIFT, vp)
             qp = best[7]
             failed[kind] -= 1
@@ -534,7 +555,7 @@ class Planner:
             dn = self.line(qa, T, 15.0)
             if dn is None:
                 continue
-            if min(self.gap(q, g["w"], g["held"], bag_obs) for q in dn[:-1:2]) < 2.0:
+            if min((self.gap(q, g["w"], g["held"], bag_obs) for q in dn[:-1:2]), default=1e9) < 2.0:
                 continue
             if min(self.gap(q, g["width"], None, bag_obs) for q in dn[::2] + dn[-1:]) < 4.0:     # 놓고 벌린 채 올라올 때
                 continue
@@ -552,8 +573,9 @@ class Planner:
         return np.linalg.norm(w - [0, 0, 134.5]) < self.REACH
 
     # ---------------------------------------------------------------- 놓기 (봉투 옆면에 안 닿게)
-    HAND_WALL = 8.0         # 손 ↔ 옆면 최소 mm
+    HAND_WALL = 6.0         # 손 ↔ 옆면 최소 mm
     ITEM_WALL = 4.0         # 쥔 상품 ↔ 옆면 최소 mm (상품도 벽에 닿으면 안 됨)
+    COM_IN = 15.0           # 좁은 받침 위: 무게 중심이 받침 끝에서 최소 이만큼 안쪽 mm
     MAX_TILT = 35.0         # 손이 수직에서 기울어도 되는 각
     LEAN = (0.0, 10.0, 18.0, 26.0, 34.0)   # 벽 위에서 시작할 때 손을 바깥으로 기울이는 각 — 내려가면서 세움 (먼 상자에서 팔이 닿게)
 
@@ -572,25 +594,158 @@ class Planner:
                 out.append(np.column_stack([x0, np.cross(ax, x0), ax]))
         return out
 
-    def support(self, x, y, hx, hy, bag, rule):
-        """(x, y) 에 반 크기 (hx, hy) 로 놓을 때 받침 높이 (봉투 바닥 기준 mm), 못 놓으면 None"""
+    @staticmethod
+    def _lying(b):
+        """누워 있는 둥근 상품인가"""
+        return b["pid"] in W.ROUND and abs(b["R"][2, 2]) < 0.5
+
+    def confined(self, b, bag):
+        """바닥에 누운 둥근 것이 굴러갈 틈이 거의 없나 (같은 줄의 상품 · 벽 사이 남는 폭 20mm 이하)"""
+        k = 1 if abs((Rotation.from_euler("z", math.radians(config.BASKET_YAW)).as_matrix().T @ np.array(b["R"])[:, 2])[0]) > 0.9 else 0    # 구르는 쪽
+        row = [x for x in bag if x["top"] - 2 * x["h"][2] < 5.0 and abs(x["uv"][1 - k] - b["uv"][1 - k]) < x["h"][1 - k] + b["h"][1 - k] - 5.0]
+        return config.BASKET_SIZE[k] - sum(2 * x["h"][k] for x in row) <= 20.0
+
+    @staticmethod
+    def _groove(x, hx, row):
+        """한 줄 캔 둘 사이 가운데 x 에 폭 2hx 상자를 놓으면 얹히는 높이 — 홈 가운데 · 모서리가 꼭대기 근처(16mm 안)일 때만"""
+        us = sorted((b["uv"][0], b["d"][0] / 2) for b in row)
+        for (a, ra), (b, rb) in zip(us, us[1:]):
+            k = (b - a) / 2 - hx
+            if abs(x - (a + b) / 2) < 1.0 and 0.0 < k <= 16.0:
+                return ra + math.sqrt(ra * ra - k * k)
+        return None
+
+    weight = 0.0            # 지금 놓는 상품 무게 g
+    loose = False           # 쌓기 제한을 푼 시도인가 (planned_backend)
+    only = None             # 깊이 탐색으로 찾은 빈자리 [(u, v)] 만 볼 때
+
+    def _far(self, u, v):
+        return self.only is not None and not any(math.hypot(u - a, v - b) < 16.0 for a, b in self.only)
+
+    def _near(self, gx, gy):
+        """채우는 구석에서 먼 정도 (작을수록 먼저). 구석 (0, 0) = 가운데부터"""
+        if self.corner == (0, 0):
+            return abs(gx) + abs(gy)
+        if self.corner == (9, 0):                                   # 한쪽 끝(+u)에 좁게 — 옆에 둥근 것을 눕힐 자리를 남김
+            return -0.3 * abs(gx) - gy
+        return -self.corner[0] * gx + (-self.corner[1] * gy if self.corner[1] else -0.4 * abs(gy))
+
+    @staticmethod
+    def _apart(x, y, hx, hy, rnd, b):
+        """세운 둥근 것은 원으로 봐서 안 겹치는지 (네모 ↔ 원, 원 ↔ 원)"""
+        bx, by = b["uv"]
+        brnd = b["pid"] in W.ROUND and abs(b["R"][2, 2]) > 0.9
+        if rnd and brnd:
+            return math.hypot(x - bx, y - by) > hx + b["h"][0] + 1.0
+        if rnd:
+            return math.hypot(max(abs(x - bx) - b["h"][0], 0.0), max(abs(y - by) - b["h"][1], 0.0)) > hx + 1.0
+        if brnd:
+            return math.hypot(max(abs(x - bx) - hx, 0.0), max(abs(y - by) - hy, 0.0)) > b["h"][0] + 1.0
+        return False
+
+    def support(self, x, y, hx, hy, bag, rule, rnd=False, full=False):
+        """(x, y) 에 반 크기 (hx, hy) 로 놓을 때 받침 높이 (봉투 바닥 기준 mm), 못 놓으면 None.
+        rnd: 세운 둥근 상품 · full: (높이, 받치는 범위 (u0, u1), 받치는 것들) 로 돌려줌"""
         over = []
         for b in bag:
-            ox = min(x + hx, b["uv"][0] + b["h"][0]) - max(x - hx, b["uv"][0] - b["h"][0])
-            oy = min(y + hy, b["uv"][1] + b["h"][1]) - max(y - hy, b["uv"][1] - b["h"][1])
-            if ox > 1 and oy > 1:
-                over.append((b["top"], ox * oy, b))
+            u0, u1 = max(x - hx, b["uv"][0] - b["h"][0]), min(x + hx, b["uv"][0] + b["h"][0])
+            v0, v1 = max(y - hy, b["uv"][1] - b["h"][1]), min(y + hy, b["uv"][1] + b["h"][1])
+            if u1 - u0 > 1 and v1 - v0 > 1 and not self._apart(x, y, hx, hy, rnd, b):
+                over.append((b["top"], (u1 - u0) * (v1 - v0), b, (u0, u1, v0, v1)))
         if not over:
-            return 0.0
-        top = max(t for t, _, _ in over)
-        under = [(ar, b) for t, ar, b in over if t > top - config.SUPPORT_TOL]
+            return (0.0, (x - hx, x + hx), []) if full else 0.0
+        top = max(o[0] for o in over)
+        on = [o for o in over if o[0] > top - config.SUPPORT_TOL]
+        under = [(o[1], o[2]) for o in on]
+        u0, u1 = min(o[3][0] for o in on), max(o[3][1] for o in on)
+        v0, v1 = min(o[3][2] for o in on), max(o[3][3] for o in on)
         if sum(ar for ar, _ in under) < config.MIN_SUPPORT_RATIO * 4 * hx * hy:
+            # 받침이 좁아도 무게 중심이 받침 안쪽 깊이 있으면 됨 (높이가 남으면 더 쌓기 — 스팸 위 참치 · 참치 위 빼빼로)
+            if min(x - u0, u1 - x) < max(self.COM_IN, 0.2 * hx) or min(y - v0, v1 - y) < max(self.COM_IN, 0.2 * hy):
+                return None
+            if max(o[0] for o in on) - min(o[0] for o in on) > 3.0:              # 좁은 받침인데 높이가 다르면 기우뚱
+                return None
+        crest = sorted(b["uv"][0] for _, b in under if b.get("row"))             # 눕힌 캔 위: 윗면 두 줄 이상에 걸치고 무게 중심이 그 사이여야 안 흔들림
+        if crest:
+            g = self._groove(x, hx + 2.0, [b for b in bag if b.get("row")]) if not rnd and all(b.get("row") for _, b in under) else None
+            crest = [u for u in crest if x - hx <= u <= x + hx]
+            if g is not None:                                       # 캔 사이 홈에 좁은 상자를 세움 (양쪽 모서리가 두 캔 어깨에 걸림)
+                top = g
+            elif len(crest) < 2 or not crest[0] <= x <= crest[-1]:
+                return None
+        if any(self._lying(b) and not b.get("row") for _, b in under):          # 눕힌 컵라면 · 사이다 위: 꼭대기 선(들) · 상자 윗면으로 양쪽이 받쳐져야
+            pt = []
+            for t0, _, b, (a0, a1, _, _) in on:
+                pt += ([b["uv"][0]] if x - hx <= b["uv"][0] <= x + hx else []) if self._lying(b) else [a0, a1]
+            if len(pt) < 2 or x - min(pt) < 8.0 or max(pt) - x < 8.0 or max(o[0] for o in on) - min(o[0] for o in on) > 4.0:
+                return None
+            u0, u1 = min(pt), max(pt)
+        if any(b.get("narrow") for _, b in under):                               # 좁은 받침 위에 놓인 것 위에는 더 쌓지 않음 (위태로움)
             return None
-        return top if all(rule(b) for _, b in under) else None
+        if not all(rule(b) for _, b in under):
+            return None
+        return (top, (u0, u1), [b for _, b in under]) if full else top
 
-    def place(self, g, s, modes, bag, rule, iters=25, budget=20.0, row=False):
+    @staticmethod
+    def narrow(uv, half, base, bag):
+        """받침이 좁게(바닥 넓이의 70% 미만) 놓였나"""
+        ar = 0.0
+        for b in bag:
+            w = [min(uv[k] + half[k], b["uv"][k] + b["h"][k]) - max(uv[k] - half[k], b["uv"][k] - b["h"][k]) for k in (0, 1)]
+            if min(w) > 0 and b["top"] > base - config.SUPPORT_TOL:
+                ar += w[0] * w[1]
+        return base > 1.0 and ar < config.MIN_SUPPORT_RATIO * 4 * half[0] * half[1]
+
+    TALL_DROP = 90.0        # 키 큰 것을 세운 채 떨어뜨려도 되는 높이 mm (더 높으면 넘어짐)
+
+    def _stands(self, x, y, half, base, bag, hi, dz):
+        """놓거나 떨어뜨렸을 때 서 있을 수 있나: 키 큰 것은 높이서 떨어뜨리지 않고, 아주 얇게 세운 것(빼빼로)은 양옆 25mm 안에 기댈 것이 있어야"""
+        h, w = 2 * half[2], 2 * min(half[0], half[1])
+        if h > 1.2 * w and dz > self.TALL_DROP:
+            return False
+        if h <= 3.0 * w:
+            return True
+        k = int(np.argmin(half[:2]))                                             # 얇은 쪽 축
+        p = (x, y)
+        for sg in (-1.0, 1.0):
+            gap = hi[k] - sg * p[k] - half[k]                                    # 벽까지
+            for b in bag:
+                if b["top"] >= base + half[2] and abs(b["uv"][1 - k] - p[1 - k]) < b["h"][1 - k] + half[1 - k] - 10.0 and sg * (b["uv"][k] - p[k]) > 0:
+                    gap = min(gap, sg * (b["uv"][k] - p[k]) - b["h"][k] - half[k])
+            if gap > 25.0:
+                return False
+        return True
+
+    def _cand(self, s, c, off, Rt, HB, half, base, wall, lo, hi, x, y):
+        """이 자리(c)에 놓을 때 손목이 닿는 높이인지 · 옆면 높이 아래의 손이 봉투 안에만 있는지"""
+        tp = c + off
+        up = max(wall + 10.0 - (c[2] - half[2]), 30.0)                           # 옆면 위로 올라갔을 때 (대충: 손끝이 옆면 위)
+        if min(np.linalg.norm(tp + [0, 0, up] - self._lean(Rt, tp, a)[:, 2] * (config.GRIPPER_LENGTH + 121.0) - [0, 0, 134.5])
+               for a in (0.0, 34.0)) > self.REACH:
+            return False
+        for P in HB:
+            Q = P[P[:, 2] + c[2] < wall + 8.0]
+            if len(Q) and ((Q[:, :2].min(0) + [x, y] < lo + self.HAND_WALL).any()
+                           or (Q[:, :2].max(0) + [x, y] > hi - self.HAND_WALL).any()):
+                return False
+        return True
+
+    @staticmethod
+    def _spots(lo, hi, half, axis, bag, step):
+        """놓아 볼 자리 (한 축): 격자 + 이웃에 바짝 붙인 자리 · 이웃 가운데 · 눕힌 캔 꼭대기에 딱 걸치는 자리"""
+        xs = list(np.arange(lo + half, hi - half + 1e-6, step))
+        for b in bag:
+            p, h = b["uv"][axis], b["h"][axis]
+            xs += [p, p - h - half - 2.5, p + h + half + 2.5]
+            if axis == 0 and b.get("row"):
+                xs += [p + half - 2.5, p - half + 2.5]
+                xs += [(p + o["uv"][0]) / 2 for o in bag if o.get("row") and 0 < o["uv"][0] - p < 80]
+        return sorted({round(float(v), 1) for v in xs if lo + half - 1e-6 <= v <= hi - half + 1e-6})
+
+    def place(self, g, s, modes, bag, rule, iters=25, budget=20.0, row=False, rim=False):
         """쥔 상품을 봉투에 놓는 방법 → dict 또는 NoPlan.
-        g: 쥔 방법 (held · w · width), modes: 허용되는 놓는 모양, bag: 이미 넣은 것 [{c, h, top, box …}], rule(b): 그 위에 올려도 되나"""
+        g: 쥔 방법 (held · w · width), modes: 허용되는 놓는 모양, bag: 이미 넣은 것 [{c, h, top, box …}], rule(b): 그 위에 올려도 되나
+        rim: 손은 벽 위에 두고 상품만 떨어뜨림 (손이 기울어도 됨)"""
         cx, cy, fz = config.BASKET_CENTER[:3]
         yb = math.radians(config.BASKET_YAW)
         hi = np.array(config.BASKET_SIZE, float) / 2                            # 봉투 좌표 (가운데 원점, u = 긴 쪽, v = 짧은 쪽 — 비스듬해도 됨)
@@ -603,48 +758,52 @@ class Planner:
         hands = [self.hand_cloud(v) for v in (g["w"], rel)]
         bag_obs = [b["box"] for b in bag]
         d = dims(s)
-        cand = []
+        cand, found = [], {}
         if row:                                                                 # 캔 한 줄 (15cm 변과 나란히 눕혀 3개)
             cand = self._row_candidates(s, Tti, pts, hands, bag, B, lo, hi, wall, fz, (cx, cy))
-        for mode in ([] if row else modes):
+        for mode in ([] if row else [m for m in modes if m != "edge"]):
             for Ri in self._item_rots(s, mode == "lying"):
                 Rt = Ri @ Tti[:3, :3].T
                 tilt = math.degrees(math.acos(min(1.0, max(-1.0, -Rt[2, 2]))))
-                if tilt > self.MAX_TILT:
+                if tilt > (95.0 if rim else self.MAX_TILT):
                     continue
                 half = np.abs(B.T @ Ri) @ (d / 2)                               # 봉투 좌표에서 반 크기
+                if s["pid"] in W.ROUND:                                         # 둥근 것은 (축 둘레로) 돌려 놓아도 크기가 같음
+                    half = d / 2 if mode != "lying" else np.where(np.abs(B.T @ Ri[:, 2]) > 0.9, d[2] / 2, d[0] / 2)
                 off = -Rt @ Tti[:3, 3]                                          # 상품 중심 → TCP
                 H = [h @ Rt.T + off for h in hands]
                 HB = [P @ B for P in H]                                         # 봉투 좌표에서 본 손
                 I = pts @ Ri.T
-                for x in np.arange(lo[0] + half[0] + self.ITEM_WALL, hi[0] - half[0] - self.ITEM_WALL + 1e-6, 8.0):
-                    for y in np.arange(lo[1] + half[1] + self.ITEM_WALL, hi[1] - half[1] - self.ITEM_WALL + 1e-6, 8.0):
-                        base = self.support(x, y, half[0] - 2, half[1] - 2, bag, rule)
+                rnd = mode != "lying" and s["pid"] in W.ROUND
+                for x in self._spots(lo[0] + self.ITEM_WALL, hi[0] - self.ITEM_WALL, half[0], 0, bag, 8.0):
+                    for y in self._spots(lo[1] + self.ITEM_WALL, hi[1] - self.ITEM_WALL, half[1], 1, bag, 8.0):
+                        k = (x, y, round(half[0], 1), round(half[1], 1), rnd)
+                        if k not in found:
+                            found[k] = self.support(x, y, half[0] - 2, half[1] - 2, bag, rule, rnd)
+                        base = found[k]
+                        if self._far(x, y):
+                            continue
                         if base and mode == "lying" and s["pid"] in W.ROUND:     # 둥근 것을 눕혀 쌓으면 굴러떨어짐
                             continue
                         if base is None or base + 2 * half[2] > config.CONTAINER_MAX:
                             continue
                         gx, gy = B[:2, :2] @ [x, y]                              # base 방향으로 본 자리 (봉투 가운데에서)
-                        c = np.array([cx + gx, cy + gy, fz + base + half[2] + 5.0])
-                        # 옆면 위로 올라갔을 때 손목이 닿는 높이인지 (대충: 손끝이 옆면 위)
-                        tp = c + off
-                        up = max(wall + 10.0 - (c[2] - half[2]), 30.0)
-                        if min(np.linalg.norm(tp + [0, 0, up] - self._lean(Rt, tp, a)[:, 2] * (config.GRIPPER_LENGTH + 121.0) - [0, 0, 134.5])
-                               for a in (0.0, 34.0)) > self.REACH:
-                            continue
-                        ok = True
-                        for P in HB:                                           # 옆면 높이 아래의 손은 봉투 안에만
-                            Q = P[P[:, 2] + c[2] < wall + 8.0]
-                            if len(Q) and ((Q[:, :2].min(0) + [x, y] < lo + self.HAND_WALL).any()
-                                           or (Q[:, :2].max(0) + [x, y] > hi - self.HAND_WALL).any()):
-                                ok = False
-                                break
-                        if not ok:
-                            continue
-                        high = base + 2 * half[2] > config.CONTAINER_DEPTH     # 평소 높이를 넘으면 나중에
-                        near = -self.corner[0] * gx + (-self.corner[1] * gy if self.corner[1] else -0.4 * abs(gy))
-                        cand.append((1000 * high + base * 3 + 0.3 * tilt + 0.25 * near + (0 if mode == modes[0] else 25),
-                                     mode, Ri, Rt, half, c, base, H, I, tilt, None))
+                        low = min(float(P[:, 2].min()) for P in H) if rim else 0.0
+                        for dz in ((max(wall + 9.0 - low - (fz + base + half[2] + 5.0), 0.0),) if rim else self.DROP.get(s["pid"], (0.0,))):
+                            if not self._stands(x, y, half, base, bag, hi, dz):
+                                continue
+                            c = np.array([cx + gx, cy + gy, fz + base + half[2] + 5.0 + dz])
+                            got = self._cand(s, c, off, Rt, HB, half, base, wall, lo, hi, x, y)
+                            if got and rim and (self._min(I + c - [0, 0, 4.5 + dz], bag_obs) < 0.2
+                                                or min(self._min(I + c - [0, 0, dz * k], bag_obs) for k in (0.8, 0.5, 0.2)) < 2.0):
+                                got = False                                      # 떨어진 자리 · 떨어지는 길에 다른 상품
+                            if got:
+                                high = base + 2 * half[2] > config.CONTAINER_DEPTH                 # 평소 높이를 넘으면 나중에
+                                cand.append((1000 * high + base * 3 + 0.3 * tilt + 0.25 * self._near(gx, gy) + (0.1 if rim else 0.4) * dz + (0 if mode == modes[0] else 25)
+                                             - (60 if self.corner == (9, 0) and base > 0 and all(abs(base - b["top"]) > 0.05 for b in bag) else 0),
+                                             mode, Ri, Rt, half, c, base, H, I, tilt, None))
+        if not row and ("lying" in modes or "edge" in modes):
+            cand += self._nest_candidates(s, Tti, pts, hands, bag, B, lo, hi, wall, fz, (cx, cy), rule, rim)
         cand.sort(key=lambda t: t[0])
         why, tried, seen, t0 = "봉투 옆면에 안 닿고 들어갈 자리가 없음", 0, [], time.time()
         good = []                                                               # 넣을 수 있는 것 몇 개 중 덜 움직이는 것
@@ -665,8 +824,8 @@ class Planner:
             why = "팔이 봉투 옆면 · 탁자에 닿거나 안 닿는 자리"
             T = mat(Ri, c) @ np.linalg.inv(Tti)
             me = Cyl("", c, d[0] / 2, d[2] / 2, Ri) if s["pid"] in W.ROUND else None
-            if me is not None and (self._min(self.palm_cloud(g["width"], True) @ Rt.T + T[:3, 3], [me]) < 5.5):
-                continue                                            # (놓으면 상품이 5mm 내려앉음 → 여유 포함)
+            if me is not None and (self._min(self.palm_cloud(g["width"], True) @ Rt.T + T[:3, 3], [me]) < 1.0):
+                continue                                            # (놓으면 상품이 5mm 내려앉아 손에서 더 멀어짐)
             for lean in self.LEAN:
                 Ra = self._lean(T[:3, :3], T[:3, 3], lean)
                 turn = Ra @ T[:3, :3].T
@@ -698,6 +857,7 @@ class Planner:
                             break
                     out["carry"] = pick
                     good.append((out["carry"] + 0.1 * (cost - (good[0][1] if good else cost)) + 0.05 * lean, cost, dict(out, extra=extra, rel=rel, q_above=got, M_place=T, M_above=Ma, R_item=Ri, c=c, uv=(B.T @ (c - [cx, cy, c[2]]))[:2], half=half, base=base,
+                                drop=(extra[3] if extra and extra[0] in ("nest", "arch") else 5.0 if extra else float(c[2] - fz - base - half[2])),
                                 mode=mode, tilt=tilt, lean=lean)))
                     break
                 if time.time() - t0 > budget:
@@ -705,6 +865,162 @@ class Planner:
         if good:
             return min(good, key=lambda v: v[0])[2]
         raise NoPlan(f"{s['pid']}: {why} (후보 {len(cand)})")
+
+    # ---------------------------------------------------------------- 기울여 넣고 놓아서 눕히기 (빼빼로처럼 길고 얇은 상자)
+    LEAN_LAY = {"pepero"}           # 매대에서 집은 상태 그대로 (다시 잡지 않고) 기울여 넣음
+    LEAN_LAST = {"snack_bag"}       # 세워 넣을 자리가 없을 때만 같은 방법으로 눕힘 (가벼운 봉지)
+    LEAN_FLAT = (80.0, 72.0, 64.0, 56.0)               # 좁은 받침 위에 눕힐 때 기울기 (수직에서, 거의 눕힌 채로 놓음)
+    LEAN_DROP = (0.0, 10.0, 20.0, 32.0, 45.0, 60.0)    # 손이 벽 위에 있어야 하면 이만큼까지 위에서 놓음 (mm)
+    DROP = {"tuna_can": (0.0, 25.0, 45.0)}             # 단단해서 떨어뜨려도 되는 상품: 놓는 높이를 이만큼 더 (5mm + 최대 45 = 5cm)
+    EDGE = {"tuna_can"}             # 옆으로 세워(원판을 세워) 깔린 캔 사이 홈에 끼워도 되는 상품 — 앞에서 집은 그대로 손만 아래로
+    LIE_ONLY = {"cup_ramen"}        # 위에서 쥘 수 없고 (뚜껑이 약하고 넓음) 눕힌 상태로만 넣는 상품
+
+    def place_lean(self, g, s, bag, rule, budget=20.0):
+        """길고 얇은 상품을 쥔 채로 기울여 넣음 → 놓으면 아래 끝을 축으로 넘어가 눕는다. 누운 자리가 벽 · 다른 상품에 안 닿는 곳만"""
+        d = dims(s)                                                              # dx(넓은 쪽) · dy(얇은 쪽) · 높이(긴 쪽)
+        cx, cy, fz = config.BASKET_CENTER[:3]
+        B = Rotation.from_euler("z", math.radians(config.BASKET_YAW)).as_matrix()
+        hi = np.array(config.BASKET_SIZE, float) / 2
+        wall = fz + getattr(config, "SIM_BAG_WALL", config.CONTAINER_MAX)
+        Tti, pts = g["held"][1], g["held"][0]
+        rel = min(g["w"] + 8.0, g["width"])
+        g = dict(g, width=rel)
+        hands = [self.hand_cloud(v) for v in (g["w"], rel)]
+        bag_obs = [b["box"] for b in bag]
+        cand, t0, good = [], time.time(), []
+        ru, rv = hi[0] - d[2] / 2 - self.ITEM_WALL, hi[1] - d[0] / 2 - self.ITEM_WALL
+        if ru < 0 or rv < 0:
+            return None
+        for uL in self._spots(-hi[0] + self.ITEM_WALL, hi[0] - self.ITEM_WALL, d[2] / 2, 0, [], 8.0) + [ru]:
+            for vL in self._spots(-hi[1] + self.ITEM_WALL, hi[1] - self.ITEM_WALL, d[0] / 2, 1, [], 9.0) + [0.0, rv]:
+                got = self.support(uL, vL, d[2] / 2 - 3, d[0] / 2 - 3, bag, rule, full=True)
+                if got is None or got[0] + d[1] > config.CONTAINER_MAX or self._far(uL, vL):
+                    continue
+                base, (u0, u1), below = got
+                part = min(uL - u0, u1 - uL) < d[2] / 2 - 20.0                   # 받침이 상품보다 짧음 → 받침 끝을 축으로 넘어감
+                for sg in (1.0, -1.0):                                           # 넘어가는 쪽 (+u / -u)
+                    for flip in (0.0, 180.0):
+                        # 상품 x(넓은 쪽) = 봉투 v, y(얇은 쪽) = 봉투 u, z = 위
+                        up = B @ Rotation.from_euler("z", 90.0 + flip, degrees=True).as_matrix()
+                        for th, dz in ((a, z) for a in ((self.LEAN_FLAT) if part else (20.0, 14.0, 28.0, 38.0, 46.0) + self.LEAN_FLAT)
+                                       for z in (self.LEAN_DROP[:3] if part else self.LEAN_DROP)):
+                            Ri = Rotation.from_rotvec(B[:, 1] * math.radians(sg * th)).as_matrix() @ up
+                            if (Ri @ Tti[:3, :3].T)[2, 2] > 0.1:                 # 손끝이 위를 보는 자세 제외
+                                continue
+                            ph, edge = math.radians(90.0 - th), (max(uL - d[2] / 2, u0) if sg > 0 else min(uL + d[2] / 2, u1))
+                            reach = abs(uL - edge)                               # 받침 끝(축)에서 누운 상품 중심까지
+                            ctr = np.array([edge + sg * (reach * math.cos(ph) - d[1] / 2 * math.sin(ph)), vL,
+                                            base + reach * math.sin(ph) + d[1] / 2 * math.cos(ph) + 5.0 + dz])
+                            c = np.array([cx, cy, fz]) + B @ ctr
+                            Rf = Rotation.from_rotvec(B[:, 1] * math.radians(sg * 90.0)).as_matrix() @ up
+                            cf = np.array([cx, cy, fz]) + B @ np.array([uL, vL, base + d[1] / 2])
+                            cand.append((base * 3 + abs(uL) * 0.2 + abs(vL) * (-0.5 if self.corner == (9, 0) else 0.2) + (abs(th - 72) if part else abs(th - 20)) * 0.1 + dz * 0.6,
+                                         Ri, c, Rf, cf, uL, vL, base, th, dz, sg, edge, below))
+        if not cand:                                                             # 평평한 자리가 없으면 다른 상품에 기대어 비스듬히
+            for uL in self._spots(-hi[0] + self.ITEM_WALL, hi[0] - self.ITEM_WALL, d[2] / 2 - 8.0, 0, [], 6.0) + [0.0]:
+                for vL in self._spots(-hi[1] + self.ITEM_WALL, hi[1] - self.ITEM_WALL, d[0] / 2, 1, [], 9.0) + [0.0]:
+                    t = None if self._far(uL, vL) else self._tilted(d, uL, vL, bag, hi, rule)
+                    if t is None:
+                        continue
+                    su, ph, cu, cz, hu, hz, peak = t
+                    for sg, th in ((su, 90.0 - ph), (-su, 90.0 + ph)):           # 쥔 끝이 높은 쪽 / 낮은 쪽
+                        for flip in (0.0, 180.0):
+                            up = B @ Rotation.from_euler("z", 90.0 + flip, degrees=True).as_matrix()
+                            Ri = Rotation.from_rotvec(B[:, 1] * math.radians(sg * th)).as_matrix() @ up
+                            if (Ri @ Tti[:3, :3].T)[2, 2] > 0.1:
+                                continue
+                            cf = np.array([cx, cy, fz]) + B @ np.array([cu, vL, cz])
+                            for dz in self.LEAN_DROP[:4]:
+                                cand.append((abs(uL) * 0.1 + abs(vL) * 0.2 + ph + dz * 0.6, Ri, cf + [0, 0, 5.0 + dz], Ri, cf, uL, vL, cz - hz, th, dz, sg, None, (hu, hz, peak, ph)))
+        cand.sort(key=lambda v: v[0])
+        seen = set()
+        for cost, Ri, c, Rf, cf, uL, vL, base, th, dz, sg, edge, below in cand:
+            if time.time() - t0 > budget or len(good) >= 3:
+                break
+            key = (round(uL / 16), round(vL / 18), th, dz, tuple(np.round(Ri[:, 1], 1)))
+            if key in seen:
+                continue
+            T = mat(Ri, c) @ np.linalg.inv(Tti)
+            if min(self._min(P @ T[:3, :3].T + T[:3, 3], self.static + bag_obs) for P in hands) < self.ROW_WALL:
+                continue
+            I = pts @ Ri.T + c
+            if self._min(I, self.static + bag_obs) < 2.0:
+                continue
+            # 놓은 뒤 넘어가 눕는 동안 (축 = 받침 끝): 벽 · 받침이 아닌 다른 상품에 안 닿아야 (기대어 눕힐 때는 그 자세 그대로 내려앉음)
+            o = None if edge is None else np.array([cx, cy, fz]) + B @ np.array([edge, vL, base])
+            rest = self.static + [b["box"] for b in bag if edge is None or not any(b is x for x in below)]
+            if edge is not None and min(self._min((pts @ Rf.T + (cf - o)) @ Rotation.from_rotvec(B[:, 1] * math.radians(-sg * (90.0 - th) * f)).as_matrix().T + o, rest)
+                   for f in (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)) < (2.0 if base > 1.0 else -1e9):
+                continue
+            seen.add(key)
+            low = min(float((hands[0] @ T[:3, :3].T)[:, 2].min()) + T[2, 3], float(I[:, 2].min()))
+            for more in (0.0, 12.0, 25.0):
+                Ma = T.copy()
+                Ma[2, 3] += max(wall + TRANSIT + 4.0 - low, 30.0) + more
+                if not self.in_reach(Ma):
+                    break
+                got = self._place_from(Ma, T, g, bag_obs, True)
+                if got is None:
+                    continue
+                way = self.quick(g["q_exit"], got, g["w"], g["held"], bag_obs + list(g.get("obs", ())))
+                carry = way[0] if way else self.travel(g["q_exit"], got) + 6.0
+                half, more_info = np.array([d[2] / 2, d[0] / 2, d[1] / 2]), {}
+                if edge is None:
+                    half, more_info = np.array([below[0], d[0] / 2, below[1]]), dict(peak=below[2], slope=below[3])
+                good.append((carry + cost * 0.05, dict(more_info, extra=("lay",), rel=rel, q_above=got, M_place=T, M_above=Ma, R_item=Ri, c=c,
+                                                       uv=np.array([uL if edge is not None else (B.T @ (cf - [cx, cy, fz]))[0], vL]), half=half, base=base, mode="lean", tilt=th, lean=0.0, carry=carry,
+                                                       lay=dict(c=cf, R=Rf), drop=dz + 5.0)))
+                break
+        if good:
+            return min(good, key=lambda v: v[0])[1]
+        raise NoPlan(f"{s['pid']}: 기울여 넣고 눕힐 자리가 없음 (후보 {len(cand)})")
+
+    SLOPE = 25.0            # 기대어 눕힐 때 최대 기울기 (더 가파르면 미끄러짐)
+
+    def _tilted(self, d, uL, vL, bag, hi, rule):
+        """길쭉한 판(긴 쪽이 u)을 uL 에 놓으면 다른 상품 둘에 걸쳐 기우는 자세 → (높은 쪽 부호, 기울기°, 중심 u, 중심 높이, 반 크기 u · z, 받침 최고) 또는 None"""
+        L, t = d[2], d[1]
+        on = [b for b in bag if abs(vL - b["uv"][1]) < d[0] / 2 + b["h"][1] - 3.0]
+        B = Rotation.from_euler("z", math.radians(config.BASKET_YAW)).as_matrix()
+        xs = np.arange(-hi[0], hi[0] + 0.1, 1.0)
+        P = np.zeros((len(on), len(xs)))
+        for k, b in enumerate(on):
+            dx = np.abs(xs - b["uv"][0])
+            if b["pid"] in W.ROUND and abs((B.T @ np.array(b["R"])[:, 2])[1]) > 0.99:
+                br = b["d"][0] / 2
+                P[k] = np.where(dx < br, b["top"] - br + np.sqrt(np.maximum(br * br - dx * dx, 0)), 0)
+            else:
+                P[k] = np.where(dx <= b["h"][0], b["top"], 0)
+        if not on:
+            return None
+        p = P.max(0)
+        ph = 0.0
+        for _ in range(3):
+            w = np.abs(xs - uL) <= L / 2 * math.cos(ph)
+            hull = []
+            for q in zip(xs[w], p[w]):                                           # 위쪽 볼록 껍질 = 딱딱한 판이 걸치는 곳
+                while len(hull) >= 2 and (hull[-1][0] - hull[-2][0]) * (q[1] - hull[-2][1]) >= (hull[-1][1] - hull[-2][1]) * (q[0] - hull[-2][0]):
+                    hull.pop()
+                hull.append(q)
+            i = next((k for k in range(len(hull) - 1) if hull[k][0] <= uL <= hull[k + 1][0]), None)
+            if i is None:
+                return None
+            (xa, za), (xb, zb) = hull[i], hull[i + 1]
+            ph = math.atan2(zb - za, xb - xa)
+        com = uL - t / 2 * math.sin(ph)
+        if not 3.0 < abs(math.degrees(ph)) <= 48.0 or min(com - xa, xb - com) < 8.0:
+            return None
+        for x, z in ((xa, za), (xb, zb)):                                        # 걸친 상품이 견뎌야
+            k = int(np.abs(xs - x).argmin())
+            if z < 1.0 or not all(rule(b, True) for b, row in zip(on, P) if row[k] > z - 1.0):
+                return None
+        cz = za + (uL - xa) * math.tan(ph) + t / 2 * math.cos(ph)
+        hu, hz = L / 2 * math.cos(ph) + t / 2 * abs(math.sin(ph)), L / 2 * abs(math.sin(ph)) + t / 2 * math.cos(ph)
+        if abs(math.degrees(ph)) > self.SLOPE and (com - hu if ph > 0 else -com - hu) > -hi[0] + 12.0:
+            return None                                                         # 가파르면 낮은 끝이 벽 가까이(미끄러져도 벽에서 멈춤)
+        if abs(com) + hu > hi[0] - 2.0 or cz + hz > config.CONTAINER_MAX or cz - hz < 1.0:
+            return None
+        return (1.0 if ph > 0 else -1.0), abs(math.degrees(ph)), com, cz, hu, hz, max(za, zb)
 
     # ---------------------------------------------------------------- 캔 한 줄: 짧은 변과 나란히 눕혀 3개 (2개 먼저, 하나는 그 사이)
     ROW_WALL = 5.0          # 줄을 만들 때 손 ↔ 벽 최소 mm
@@ -739,7 +1055,6 @@ class Planner:
             if len(cans) == 2:                                                  # 셋째: 두 캔 사이 홈에 (놓으면 벌어지며 내려앉음)
                 a, b = cans
                 ra, rb = a["d"][0] / 2, b["d"][0] / 2
-                gap = b["uv"][0] - a["uv"][0]
                 # 두 원통에 얹힌 원통의 중심 (바닥 = 0)
                 R1, R2 = ra + r, rb + r
                 p, q = np.array([a["uv"][0], ra]), np.array([b["uv"][0], rb])
@@ -772,6 +1087,135 @@ class Planner:
                             break
                     if ok:
                         out.append((tilt * 0.3 + abs(v) * 0.5 - abs(u) * 0.2, "lying", Ri, Rt, half, c, 0.0, H, I, tilt, extra))
+        return out
+
+    SETTLE_WALL = 1.0       # 굴러 멈춘 상품 ↔ 옆면 최소 mm (손이 쥐고 있지 않음)
+    ROLL = 40.0             # 놓은 자리에서 골까지 굴러 내려가도 되는 높이 mm
+
+    def _surface(self, xs, r, w, hw, bag, ax=1):
+        """반지름 r 원통(축이 봉투 좌표 ax 와 나란함: 1 = 짧은 변, 0 = 긴 변)을 옆 좌표 xs 에 놓을 때 중심 높이 — 상품마다 (행 = bag, 마지막 = 바닥)"""
+        F, k1 = np.full((len(bag) + 1, len(xs)), -1.0), 1 - ax
+        F[-1] = r
+        B = Rotation.from_euler("z", math.radians(config.BASKET_YAW)).as_matrix()
+        for k, b in enumerate(bag):
+            if abs(w - b["uv"][ax]) >= hw + b["h"][ax] + 1.0:
+                continue
+            dx = np.abs(xs - b["uv"][k1])
+            if b["pid"] in W.ROUND and abs((B.T @ np.array(b["R"])[:, 2])[ax]) > 0.99:      # 나란히 누운 원통
+                br = b["d"][0] / 2
+                m = dx < br + r
+                F[k, m] = b["top"] - br + np.sqrt((br + r) ** 2 - dx[m] ** 2)
+            else:
+                dx = np.maximum(dx - b["h"][k1], 0)
+                m = dx < r
+                F[k, m] = b["top"] + np.sqrt(r * r - dx[m] ** 2)
+        return F
+
+    def _valleys(self, r, w, hw, bag, L, bear, ax=1):
+        """굴러서 멈추는 골 [(옆 좌표, 중심 높이, xs, F)] — 양쪽으로 3mm 넘게 올라가야 하는 낮은 자리 (콜라 사이 홈 · 콜라와 사이다 사이 …)"""
+        xs = np.arange(-L - 30.0 + r, L + 30.0 - r + 0.1, 0.5)
+        S = self._surface(xs, r, w, hw, bag, ax)
+        F = S.max(0)
+        out = []
+        for u, zc in DF.valleys(xs, F, 3.0):
+            if abs(u) + r > L - self.SETTLE_WALL or zc + r > config.CONTAINER_MAX:
+                continue
+            near = np.abs(xs - u) <= 1.5
+            ok = True
+            for k, b in enumerate(bag):
+                if (S[k, near] > F[near] - 0.8).any():                           # 닿는 상품: 옆면에 기대는 것은 괜찮고, 위에 얹히면 견뎌야 함
+                    side = b["pid"] not in W.ROUND and zc < b["top"] + 0.35 * r
+                    ok = ok and (side or bear(b))
+            if ok and S[-1, near].max() < zc - 1.0:
+                out.append((u, zc, xs, F))
+        return out
+
+    def _nest_candidates(self, s, Tti, pts, hands, bag, B, lo, hi, wall, fz, ctr, rule, rim=False):
+        """깔린 캔 · 다른 상품 위: 둥근 상품을 짧은 변 · 긴 변과 나란히 눕혀 골(캔 사이 · 캔과 다른 상품 사이)에 놓음 — 골보다 조금 높은 데서 놓으면 굴러 들어감"""
+        d, r = dims(s), dims(s)[0] / 2
+        if not bag or s["pid"] not in W.ROUND:
+            return []
+        out, rots = [], {0: [], 1: []}
+        for Ri in self._item_rots(s, True):
+            Rt = Ri @ Tti[:3, :3].T
+            tilt = math.degrees(math.acos(min(1.0, max(-1.0, -Rt[2, 2]))))
+            if tilt > (95.0 if rim else self.MAX_TILT):
+                continue
+            H, I = [h @ Rt.T - Rt @ Tti[:3, 3] for h in hands], pts @ Ri.T
+            for ax in (0, 1):
+                if abs((B.T @ Ri[:, 2])[ax]) >= 0.99:
+                    rots[ax].append((Ri, Rt, tilt, H, I, [X @ B for X in H]))
+        for ax in (1, 0):
+            k1, far = 1 - ax, hi[ax] - 3.0 - d[2] / 2
+            if far < 0 or not rots[ax]:
+                continue
+            ws = sorted({v for v in (0.0, 6.0, -6.0, 12.0, -12.0, far, -far) if abs(v) <= far}, key=abs) if d[2] > 80 \
+                else [v for v in (0.0, 12.0, -12.0, 24.0, -24.0, 36.0, -36.0, far, -far) if abs(v) <= far]
+            for w in ws:
+                for q, zc, xs, F in self._valleys(r, w, d[2] / 2, bag, hi[k1], lambda b: rule(b, True), ax):
+                    if self._far(*((q, w) if ax else (w, q))):
+                        continue
+                    i0 = int(np.abs(xs - q).argmin())
+                    spots = {q} if rim else {q} | {q * k for k in (0.9, 0.8, 0.7, 0.5, 0.32, 0.2)} | {q + k for k in (3.0, -3.0, 6.0, -6.0, 10.0, -10.0)}
+                    for qr in sorted(spots, key=lambda x: abs(x - q)):
+                        i = int(np.abs(xs - qr).argmin())
+                        seg = F[min(i, i0):max(i, i0) + 1]
+                        if (np.diff(seg if i < i0 else seg[::-1]) > 0.3).any() or F[i] - zc > self.ROLL:      # 골까지 내리막이어야
+                            continue
+                        if abs(qr) + r > hi[k1] - (self.SETTLE_WALL if rim else self.ITEM_WALL):
+                            continue
+                        p = np.array([qr, w] if ax else [w, qr])
+                        for Ri, Rt, tilt, H, I, HB in rots[ax]:
+                            gx, gy = B[:2, :2] @ p
+                            low = min(float(X[:, 2].min()) for X in H) if rim else 0.0
+                            for dz in ((max(wall + 9.0 - low - (fz + F[i] + 6.0), 0.0),) if rim else self.DROP.get(s["pid"], (0.0,))):
+                                c = np.array([ctr[0] + gx, ctr[1] + gy, fz + F[i] + 6.0 + dz])
+                                if any(len(X2) and ((X2[:, :2].min(0) + p < lo + self.ROW_WALL).any() or (X2[:, :2].max(0) + p > hi - self.ROW_WALL).any())
+                                       for X2 in (X[X[:, 2] + c[2] < wall + 6.0] for X in HB)):
+                                    continue
+                                side = abs(w) if d[2] > 80 else 0.25 * self._near(gx if ax else 0.0, 0.0 if ax else gy)    # 짧은 것은 채우는 쪽 벽 가까이
+                                if self.corner[1] == 1 or self.corner == (9, 0):              # 왼쪽 골부터 / 오른쪽 골부터 (나머지 자리 남기기)
+                                    side -= 0.05 * q
+                                if self.corner == (9, 0):                                     # 변 끝으로 붙여 나머지 자리를 남김
+                                    side = -0.5 * abs(w) - 0.05 * q
+                                half = np.array([r, d[2] / 2, r] if ax else [d[2] / 2, r, r])
+                                out.append(((zc - r) * 3 + 0.3 * tilt + side + 0.35 * abs(qr - q) + (0.1 if rim else 0.4) * dz, "lying", Ri, Rt, half, c,
+                                            zc - r, H, I, tilt, ("nest", float(q if ax else w), zc, 6.0 + dz, float(w if ax else q))))
+        if rim and not out and self.loose:
+            out = self._arch(s, d, r, rots[1], bag, B, hi, wall, fz, ctr)
+        return out
+
+    def _arch(self, s, d, r, rots, bag, B, hi, wall, fz, ctr):
+        """먼저 눕힌 둥근 것(컵라면) 옆으로 떨어뜨리면 그것을 밀어내고 나란히 앉음 — 둘의 지름 합이 상자 길이보다 작을 때만"""
+        big = [k for k, b in enumerate(bag) if not b.get("row") and b["pid"] in W.ROUND and abs((B.T @ np.array(b["R"])[:, 2])[1]) > 0.99]
+        rest = [b for k, b in enumerate(bag) if not b.get("row") and k not in big]
+        if len(big) != 1 or rest:
+            return []
+        k0 = big[0]
+        b, r1 = bag[k0], bag[k0]["d"][0] / 2
+        if hi[0] - r1 - r < 1.0 or b["weight"] > self.weight:
+            return []
+        row = [x for x in bag if x.get("row")]
+        sg = -1.0 if b["uv"][0] < 0 else 1.0
+        v = float(b["uv"][1])
+        x1 = sg * (hi[0] - r1 - 0.3)                                             # 밀린 것은 벽 쪽 끝까지 (둘이 서로 기댐)
+        z1 = float(self._surface(np.array([x1]), r1, v, b["d"][2] / 2, row).max())
+        xs = np.arange(0.0, hi[0] - r - 0.3, 0.25)
+        zs = self._surface(-sg * xs, r, v, d[2] / 2, row).max(0)
+        ok = np.hypot(-sg * xs - x1, zs - z1) >= r1 + r + 0.1
+        if not ok.any():
+            return []
+        x2, z2 = float(-sg * xs[ok.argmax()]), float(zs[ok.argmax()])
+        z0 = float(self._surface(np.array([x2]), r, v, d[2] / 2, bag).max())     # 밀어내기 전에 닿는 높이
+        if max(z1 + r1, z2 + r) > config.CONTAINER_MAX or abs(v) + d[2] / 2 > hi[1] - 3.0:
+            return []
+        out = []
+        for Ri, Rt, tilt, H, I, HB in rots:
+            gx, gy = B[:2, :2] @ [x2, v]
+            low = min(float(X[:, 2].min()) for X in H)
+            dz = max(wall + 9.0 - low - (fz + z0 + 6.0), 0.0)
+            c = np.array([ctr[0] + gx, ctr[1] + gy, fz + z0 + 6.0 + dz])
+            out.append(((z2 - r) * 3 + 0.3 * tilt + 0.1 * dz, "lying", Ri, Rt, np.array([r, d[2] / 2, r]), c, z2 - r, H, I, tilt, ("arch", x2, z2, 6.0 + dz, x1, z1, k0)))
         return out
 
     def _push(self, Ma, qa, c, u0, u1, r, bag, fz, B, ctr):
@@ -818,48 +1262,81 @@ class Planner:
         return [(a, ua, ra), (m, um, rm), (b, ub, rb)]
 
     # ---------------------------------------------------------------- 탁자에 놓고 위에서 다시 잡기
-    STAGE = [(330.0, 200.0), (430.0, 220.0), (230.0, 240.0), (560.0, 220.0), (150.0, 250.0)]   # 탁자 빈자리 (봉투 · 받침에서 떨어진 곳)
+    STAGE = [(500.0, -200.0), (590.0, -200.0), (410.0, -200.0), (320.0, -200.0),               # 탁자 빈자리 — 선반 쪽(-y)이 몸통을 덜 돌림
+             (330.0, 200.0), (430.0, 220.0), (230.0, 240.0), (560.0, 220.0), (150.0, 250.0)]
+
+    def _set_down(self, g, s, sx, sy, obs, best=False):
+        """쥔 채 탁자 (sx, sy) 에 바로 세워 놓고 손을 수평으로 빼는 방법 → dict 또는 None (best: 여러 방향 중 덜 움직이는 것)"""
+        d = dims(s)
+        Tti = g["held"][1]
+        c = np.array([sx, sy, d[2] / 2 + 4.0])
+        puts = []
+        for y in range(0, 360, 15):
+            Ri = Rotation.from_euler("z", math.radians(y)).as_matrix()
+            T = mat(Ri, c) @ np.linalg.inv(Tti)
+            if min(self._min(h @ T[:3, :3].T + T[:3, 3], self.static + obs) for h in (self.hand_cloud(g["w"]), self.hand_cloud(g["width"]))) < 5.0:
+                continue
+            Ma = T.copy()
+            Ma[2, 3] += 120.0
+            bk = T.copy()
+            dr = T[:3, 2].copy()
+            dr[2] = 0
+            bk[:3, 3] -= dr / np.linalg.norm(dr) * 130.0                     # 놓은 뒤 손을 수평으로 빼는 자리
+            for qa in self.iks(Ma, near=g["q_exit"], limit=3):
+                if self.gap(qa, g["w"], g["held"], obs) < TRANSIT:
+                    continue
+                dn = self.line(qa, T)
+                if dn is None or min(self.gap(q, g["w"], None, obs) for q in dn[::2] + dn[-1:]) < TIGHT:
+                    continue
+                out = self.line(dn[-1], bk)
+                if out is None or min(self.gap(q, g["width"], None, obs) for q in out[::2] + out[-1:]) < TIGHT:
+                    continue
+                f = self.line(qa, T, 4.0)
+                if f is None or self.line(f[-1], bk, 4.0) is None:
+                    continue
+                puts.append(dict(q_above=qa, M_place=T, M_back=bk, q_back=out[-1], R_item=Ri, c=c))
+                break
+            if puts and not best:
+                break
+        return min(puts, key=lambda p: self.travel(g["q_exit"], p["q_above"])) if puts else None
+
+    def set_aside(self, g, s, obs, near):
+        """상자에 안 들어가는 상품을 장바구니 왼쪽(선반 쪽, -y) 탁자에 세워 둠 (로봇과 상자 사이가 아님). near: 먼저 둔 상품 [(x, y, 반지름)]"""
+        cx, cy = config.BASKET_CENTER[:2]
+        yb = math.radians(config.BASKET_YAW)
+        hx, hy = np.array(config.BASKET_SIZE, float) / 2 + 10.0
+        out_y = cy - abs(math.sin(yb)) * hx - abs(math.cos(yb)) * hy                 # 상자의 선반 쪽 바깥면
+        d = dims(s)
+        r = float(np.hypot(d[0], d[1]) / 2) if s["pid"] not in W.ROUND else d[0] / 2
+        edge = next((b.c[1] - b.h[1] for b in self.static if b.name == "탁자"), -318.0) + r + 12.0      # 탁자 끝에서 안쪽
+        good = []
+        for y in (out_y - r - 45.0, out_y - r - 70.0, out_y - r - 95.0, out_y - r - 25.0):
+            for x in (cx, cx + 110.0, cx - 70.0, cx + 60.0, cx + 160.0, cx - 35.0, cx + 220.0, cx - 140.0):
+                if y < edge or any(math.hypot(x - a, y - b) < r + q + 35.0 for a, b, q in near):
+                    continue
+                put = self._set_down(g, s, x, y, obs, best=True)
+                if put is not None:
+                    good.append((self.travel(g["q_exit"], put["q_above"]), dict(put, r=r)))
+                if len(good) >= 3 or (good and good[-1][0] < 3.0):               # 몇 자리 중 덜 움직이는 것
+                    return min(good, key=lambda v: v[0])[1]
+        if good:
+            return min(good, key=lambda v: v[0])[1]
+        raise NoPlan(f"{s['pid']}: 장바구니 왼쪽에 놓을 자리가 없음")
 
     def stage(self, g, s, obs):
         """쥔 채 탁자에 바로 세워 놓기 + 위에서(수직) 다시 쥐기 → (놓기 dict, 새로 쥔 g)"""
         d, rnd = dims(s), s["pid"] in W.ROUND
-        Tti = g["held"][1]
         pts = item_points(s)
-        for sx, sy in self.STAGE:
-            c = np.array([sx, sy, d[2] / 2 + 4.0])
-            put = None
-            for y in range(0, 360, 15):
-                Ri = Rotation.from_euler("z", math.radians(y)).as_matrix()
-                T = mat(Ri, c) @ np.linalg.inv(Tti)
-                if min(self._min(h @ T[:3, :3].T + T[:3, 3], self.static + obs) for h in (self.hand_cloud(g["w"]), self.hand_cloud(g["width"]))) < 5.0:
-                    continue
-                Ma = T.copy()
-                Ma[2, 3] += 120.0
-                bk = T.copy()
-                dr = T[:3, 2].copy()
-                dr[2] = 0
-                bk[:3, 3] -= dr / np.linalg.norm(dr) * 130.0                     # 놓은 뒤 손을 수평으로 빼는 자리
-                for qa in self.iks(Ma, near=g["q_exit"], limit=3):
-                    if self.gap(qa, g["w"], g["held"], obs) < TRANSIT:
-                        continue
-                    dn = self.line(qa, T)
-                    if dn is None or min(self.gap(q, g["w"], None, obs) for q in dn[::2] + dn[-1:]) < TIGHT:
-                        continue
-                    out = self.line(dn[-1], bk)
-                    if out is None or min(self.gap(q, g["width"], None, obs) for q in out[::2] + out[-1:]) < TIGHT:
-                        continue
-                    f = self.line(qa, T, 4.0)
-                    if f is None or self.line(f[-1], bk, 4.0) is None:
-                        continue
-                    put = dict(q_above=qa, M_place=T, M_back=bk, q_back=out[-1], R_item=Ri, c=c)
-                    break
-                if put:
-                    break
-            if not put:
-                continue
-            Ri, c0 = put["R_item"], c - [0, 0, 4.0]
+        puts = []
+        for sx, sy in self.STAGE:                                               # 몇 자리 중 덜 움직이는 것부터
+            put = self._set_down(g, s, sx, sy, obs, best=True)
+            if put:
+                puts.append((self.travel(g["q_exit"], put["q_above"]), len(puts), put))
+        for _, _, put in sorted(puts, key=lambda v: v[:2]):
+            c0, Ri = put["c"] - [0, 0, 4.0], put["R_item"]
             obs2 = list(obs)
             it = dict(s, x=c0[0], y=c0[1], z=0.0)
+            opts = []                                                           # 다시 잡는 방향 — 손목을 덜 돌리는 것부터
             for y in range(0, 360, 15 if rnd else 180):
                 Rg = np.column_stack([[math.cos(math.radians(y)), math.sin(math.radians(y)), 0],
                                       [math.sin(math.radians(y)), -math.cos(math.radians(y)), 0], [0, 0, -1.0]])
@@ -877,18 +1354,23 @@ class Planner:
                         continue
                     Mu = Mg.copy()
                     Mu[2, 3] += 130.0
-                    held = (pts, np.linalg.inv(Mg) @ mat(Ri, c0))
                     for qu in self.iks(Mu, near=put["q_back"], limit=3, down=True):
                         if self.gap(qu, width, None, obs2) < TRANSIT:
                             continue
-                        dn = self.line(qu, Mg)
-                        if dn is None or min(self.gap(q, width, None, obs2) for q in dn[::2] + dn[-1:]) < 4.0:
-                            continue
-                        f = self.line(qu, Mg, 4.0)
-                        if f is None or self.line(f[-1], Mu, 4.0) is None:
-                            continue
-                        yield put, dict(g, w=w, width=width, held=held, q_pre=qu, M_grasp=Mg, M_exit=Mu, q_exit=qu, R=Rg, item=it, R_item=Ri)
+                        opts.append((self.travel(put["q_back"], qu), len(opts), qu, Mg, Mu, Rg, w, width))
                         break
+            n = 0
+            for _, _, qu, Mg, Mu, Rg, w, width in sorted(opts, key=lambda v: v[:2]):
+                if n >= 3:
+                    break
+                dn = self.line(qu, Mg)
+                if dn is None or min(self.gap(q, width, None, obs2) for q in dn[::2] + dn[-1:]) < 4.0:
+                    continue
+                f = self.line(qu, Mg, 4.0)
+                if f is None or self.line(f[-1], Mu, 4.0) is None:
+                    continue
+                held, n = (pts, np.linalg.inv(Mg) @ mat(Ri, c0)), n + 1
+                yield put, dict(g, w=w, width=width, held=held, q_pre=qu, M_grasp=Mg, M_exit=Mu, q_exit=qu, R=Rg, item=it, R_item=Ri)
 
     # ---------------------------------------------------------------- 관절 이동 (RRT-Connect)
     def edge(self, a, b, width, held, obs, margin, step=4.0):
@@ -899,6 +1381,8 @@ class Planner:
 
     def path(self, a, b, width, held=None, obs=(), margin=TRANSIT, iters=1500):
         a, b = np.array(a, float), np.array(b, float)
+        if self.gap(b, width, held, obs) < 0:                                    # 도착 자세가 닿으면 어떤 길로도 안 됨
+            raise NoPlan("도착 자세가 무언가에 닿음")
         m = min(margin, self.gap(a, width, held, obs) - 0.5, self.gap(b, width, held, obs) - 0.5)
         m = max(m, 3.0)
         if self.edge(a, b, width, held, obs, m):

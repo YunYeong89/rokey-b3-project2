@@ -1,4 +1,4 @@
-"""배치 시뮬레이터 — 로봇 없이, 실제 로봇 코드(pickplace_sam3 의 prepare_basket · place_in_basket · basket.py)로
+"""배치 시뮬레이터 — 로봇 없이, 실제 로봇 코드(pickplace_sam2 의 prepare_basket · place_in_basket · basket.py)로
 담는 순서대로 가상 봉투에 넣어 보고 최종 배치를 채점한다 (API 호출 없음)
 
   python3 -m packing_planner.experiments.simulate packing_planner/experiments/results/baseline_<날짜>   # LLM 응답이 있는 실험
@@ -396,9 +396,9 @@ def main(argv=None):
     ap.add_argument("--out", default=None, help="결과 폴더 (기본: 첫 실험 폴더/sim)")
     ap.add_argument("--light-max", type=float, default=LIGHT_ONLY_MAX_G)
     ap.add_argument("--bag", type=float, nargs=2, default=None, metavar=("가로", "세로"),
-                    help="봉투 바닥 크기(mm)를 바꿔서 (기본: pickplace_sam3 config.BASKET_SIZE)")
+                    help="봉투 바닥 크기(mm)를 바꿔서 (기본: pickplace_sam2 config.BASKET_SIZE)")
     ap.add_argument("--fragile-top-max", type=float, default=None,
-                    help="깨지는 상품 위에 올려도 되는 무게 g (기본: pickplace_sam3 config.FRAGILE_TOP_MAX_G, 0 = 예전 규칙)")
+                    help="깨지는 상품 위에 올려도 되는 무게 g (기본: pickplace_sam2 config.FRAGILE_TOP_MAX_G, 0 = 예전 규칙)")
     args = ap.parse_args(argv)
     out = args.out or os.path.join(args.run_dirs[0], "sim")
     rows = run(args.run_dirs, out, args.light_max, args.bag, args.fragile_top_max)

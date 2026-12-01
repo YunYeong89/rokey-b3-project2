@@ -1,5 +1,5 @@
 """단단한 상자 벽 피하기 (logic/box_walls.py) — 실제 놓기 코드를 가상 팔로 (메시 검사는 sim/check_real.py)
-  cd pickplace_sam3 && python3 -m pytest tests -q"""
+  cd pickplace_sam2 && python3 -m pytest tests -q"""
 import os
 import sys
 import warnings

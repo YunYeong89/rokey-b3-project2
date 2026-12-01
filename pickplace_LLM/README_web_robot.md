@@ -1,6 +1,6 @@
 # 웹 주문 → 실제 두산 로봇(m0609 + RG2) 연동 실행 방법
 
-웹(`pickup_web`)에서 주문하면 로봇 서버(`pickplace_sam3/robot_server.py`)가 LLM(gpt-4o)으로 담는 순서를 정하고,
+웹(`pickup_web`)에서 주문하면 로봇 서버(`pickplace_sam2/robot_server.py`)가 LLM(gpt-4o)으로 담는 순서를 정하고,
 실제 팔이 매대에서 상품을 집어 비닐봉투에 넣습니다. 카메라 인식이 준비되기 전이라 **`--fixed-shelf` 모드**
 (매대 상품 위치 = 직접 잰 좌표)로 돌립니다.
 
@@ -10,7 +10,7 @@
 > ⚠️ 아직 실제 팔로 확인 안 한 것: 위에서 집는 상품(아래 [알려진 문제](#알려진-문제)), 여러 개 주문 · 쌓기, 음성 "빼줘"(내려놓는 곳), 카메라 인식
 
 ```
-pickup_web/web_server.py  ──/order, /order_choice, /bag_command──▶  pickplace_sam3/robot_server.py  ──DSR_ROBOT2──▶  m0609
+pickup_web/web_server.py  ──/order, /order_choice, /bag_command──▶  pickplace_sam2/robot_server.py  ──DSR_ROBOT2──▶  m0609
       (FastAPI, :8000)    ◀──/order_status, /bag_status─────────        (--fixed-shelf)             ──/onrobot/sendCommand──▶ RG2
                                     ROS_DOMAIN_ID=77, rmw_cyclonedds_cpp
 ```
@@ -62,8 +62,8 @@ python3 -c "import rclpy, fastapi, openai, scipy, uvicorn, qrcode; print('OK')"
 ### 1-3. git 에 없는 파일
 | 파일 | 내용 | 만드는 법 |
 |---|---|---|
-| `pickplace_LLM/LLM_sam3/.env` | `OPENAI_API_KEY=...` (LLM 담는 순서) | 직접 복사 (키는 커밋 금지) |
-| `pickplace_LLM/pickplace_sam3/positions.json` | 봉투 바닥 중심 · 내려놓는 곳 (로봇마다 다름) | 아래 2-1 |
+| `pickplace_LLM/LLM_sam2/.env` | `OPENAI_API_KEY=...` (LLM 담는 순서) | 직접 복사 (키는 커밋 금지) |
+| `pickplace_LLM/pickplace_sam2/positions.json` | 봉투 바닥 중심 · 내려놓는 곳 (로봇마다 다름) | 아래 2-1 |
 
 ---
 
@@ -77,7 +77,7 @@ python3 -c "import rclpy, fastapi, openai, scipy, uvicorn, qrcode; print('OK')"
 
 **방법 A: teach.py** (bringup 이 떠 있는 상태에서. 팔은 직접교시로 옮기고 Enter 때의 좌표만 읽음)
 ```bash
-cd ~/rokey-web-robot/pickplace_LLM/pickplace_sam3
+cd ~/rokey-web-robot/pickplace_LLM/pickplace_sam2
 python3 teach.py 봉투바닥 내려놓는곳     # ⚠️ 이름 없이 실행하면 촬영 자세(upper)부터 물어봄 — 잘못 찍었으면 Ctrl+C (q 는 저장됨)
 ```
 - 봉투바닥: 빈 그리퍼, 손가락 닫고, 아래로 향하게 → 손가락 끝을 봉투 바닥 **가운데**에 살짝 대고 Enter
@@ -95,7 +95,7 @@ python3 teach.py 봉투바닥 내려놓는곳     # ⚠️ 이름 없이 실행�
 - z 는 손가락 끝이 바닥에 **닿을락 말락** 한 높이 (실제보다 낮으면 놓을 때 바닥을 누름)
 - `return_spot` 이 없으면 robot_server 를 `--yes` 로 실행 (웹 주문에는 안 쓰임)
 
-### 2-2. 매대 상품 위치 (`pickplace_sam3/data/fixed_shelf.json`)
+### 2-2. 매대 상품 위치 (`pickplace_sam2/data/fixed_shelf.json`)
 파일에 있는 상품만 매대에 있다고 봅니다. 지금은 **모형 파인애플 1개**:
 ```json
 {
@@ -117,7 +117,7 @@ python3 teach.py 봉투바닥 내려놓는곳     # ⚠️ 이름 없이 실행�
 파인애플 값 잰 방법: 펜던트로 파인애플 아래 원통을 옆에서 쥘 수 있는 자세 `[97.35, -800, 273.89, 90, -90, -90]` 을 잡고
 → x, y, z 를 `slots` · `grasp_z` 에, 다가가는 방향(그리퍼가 향한 방향, 여기선 -y)을 `approach` 에, 선반 면 z 를 `z` 에.
 
-새 상품을 넣으려면 웹 · 로봇 상품 목록(`pickup_web/data/products.json`, `pickplace_sam3/data/products.json`)에 있어야 하고,
+새 상품을 넣으려면 웹 · 로봇 상품 목록(`pickup_web/data/products.json`, `pickplace_sam2/data/products.json`)에 있어야 하고,
 크기 · 무게는 `config.py` 의 `PRODUCT_SPECS`, 정면(수평)으로 집는 상품은 `FRONT_GRASP` 에 넣습니다.
 
 ### 2-3. `config.py` 에서 실제 세팅에 맞춘 값
@@ -136,7 +136,7 @@ python3 teach.py 봉투바닥 내려놓는곳     # ⚠️ 이름 없이 실행�
 ```bash
 export ROS_DOMAIN_ID=199
 source ~/cobot2_ws/install/setup.bash && source ~/rokey-web-robot/.venv/bin/activate
-cd ~/rokey-web-robot/pickplace_LLM/pickplace_sam3
+cd ~/rokey-web-robot/pickplace_LLM/pickplace_sam2
 python3 robot_server.py --sim --fixed-shelf
 ```
 
@@ -158,7 +158,7 @@ ros2 launch m0609_rg2_bringup bringup.launch.py mode:=real host:=192.168.1.100
 ```bash
 source ~/cobot2_ws/install/setup.bash
 source ~/rokey-web-robot/.venv/bin/activate
-cd ~/rokey-web-robot/pickplace_LLM/pickplace_sam3
+cd ~/rokey-web-robot/pickplace_LLM/pickplace_sam2
 python3 robot_server.py --gripper ros --fixed-shelf --yes
 ```
 - ⚠️ 시작하자마자 **대기 자세로 움직입니다**. 주변을 비우고 비상정지에 손을 두세요.

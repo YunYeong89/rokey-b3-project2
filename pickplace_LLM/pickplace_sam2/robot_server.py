@@ -1,5 +1,5 @@
 """로봇 서버 — 웹(pickup_web) 주문을 받아 LLM 이 정한 순서로 담는다. 팔 · 카메라를 혼자 가지며 일을 하나씩 처리.
-음성 주문도 웹을 거쳐 여기로 온다 (LLM_sam3/main.py --web).
+음성 주문도 웹을 거쳐 여기로 온다 (LLM_sam2/main.py --web).
 
   source ~/cobot2_ws/install/setup.bash
   python3 robot_server.py --gripper ros                 # 실제 로봇 (먼저 teach.py 로 위치 티칭)
@@ -479,7 +479,7 @@ def main(argv=None):
     ap.add_argument("--sim", action="store_true", help="로봇 없이 가상 팔 · 매대 · 봉투 (RViz 로 보기)")
     ap.add_argument("--speed", type=float, default=3.0, help="가상 팔 빠르기 배율 (1 = 실제 속도)")
     ap.add_argument("--gripper", choices=["modbus", "ros"], default="ros")
-    ap.add_argument("--detector", choices=["sam3_dinov3", "gdino", "external"], default=None)
+    ap.add_argument("--detector", choices=["sam2_dinov3", "gdino", "external"], default=None)
     ap.add_argument("--priority", choices=config.PRIORITIES, default="llm", help="담는 순서 (기본 llm)")
     ap.add_argument("--frame", default="base_link", help="RViz 마커 좌표계")
     ap.add_argument("--bag", type=float, nargs=2, metavar=("가로", "세로"), help="(가상) 봉투 바닥 크기 mm — 기본 config.BASKET_SIZE")

@@ -1,17 +1,17 @@
-"""SAM3 + DINOv3 인식기 (config.DETECTOR = "sam3_dinov3").
+"""Grounding DINO + SAM2 + DINOv3 인식기 (config.DETECTOR = "sam2_dinov3").
 
-  1. SAM3 — 물건 나누기: 매대 사진 + 일반 단어 프롬프트(config.SAM3_PROMPTS: "can", "cup", "box" …)
-     → 물건마다 마스크 · 상자 · 점수. 여러 프롬프트가 같은 물건을 잡으면 마스크가 많이 겹치는 것끼리 하나로 합친다.
+  1. 물건 나누기: 매대 사진 + 일반 단어(config.SAM2_PROMPTS: "can", "cup", "box" …) → Grounding DINO 가 상자를 찾고
+     → SAM2 가 상자마다 테두리(마스크)를 그림 (SAM2 는 글자를 못 알아듣는다). 같은 물건을 잡은 것은 마스크가 많이 겹치면 하나로.
   2. DINOv3 — 어느 상품인지: 물건마다 마스크 밖을 회색으로 칠한 조각 → 특징 벡터
      → 상품별 참조 사진(갤러리) 특징과 코사인 유사도 → 가장 닮은 상품.
      상품 점수 = softmax(유사도 / DINOV3_TEMPERATURE) — 0~1 로 맞춰 로봇 코드의 '크기로 바로잡기' 기준을 그대로 쓴다.
      가장 닮은 유사도가 DINOV3_MIN_SIM 보다 낮으면 모르는 물건 "?" (갤러리에 없는 물건).
-  3. 공통 형식 Box 로 돌려줌 (vision/detector.py) — label = 상품 이름, scores = 상품별 점수, mask = SAM3 마스크
+  3. 공통 형식 Box 로 돌려줌 (vision/detector.py) — label = 상품 이름, scores = 상품별 점수, mask = SAM2 마스크
 
 갤러리: data/gallery/<상품 id>/*.jpg|png (상품마다 여러 장, 실제 매대에서 찍은 것이 가장 좋음)
   → 인식기가 시작할 때 특징을 계산해 data/gallery/embeddings.npz 에 저장 (사진이 그 파일보다 새것이면 다시)
   사진 모으기: python3 realsense_check.py --save-crops <상품> --loop
-모델 이름은 config.SAM3_MODEL / DINOV3_MODEL (Hugging Face 에서 사용 승인 필요 — 팀원이 쓰는 모델로 바꾸기)
+모델 이름은 config.DINO_MODEL / SAM2_MODEL (승인 불필요), DINOV3_MODEL (Hugging Face 사용 승인 필요 — 팀원이 쓰는 모델로 바꾸기)
 """
 import os
 
@@ -19,19 +19,11 @@ import cv2
 import numpy as np
 
 import config
-from vision.detector import Box
+from vision.detector import Box, Detector
+from vision.sam2 import MEAN, STD, Sam2, device
 
+CROP = 224                                # DINOv3 입력 크기 (16 의 배수)
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".bmp")
-
-
-def _device():
-    if config.DEVICE != "auto":
-        return config.DEVICE
-    try:
-        import torch
-        return "cuda" if torch.cuda.is_available() else "cpu"
-    except ImportError:
-        return "cpu"
 
 
 def mask_iou(a, b, step=4):
@@ -51,10 +43,10 @@ def merge_instances(instances, iou_limit):
 
 
 def keep_objects(instances, shape):
-    """SAM3 결과 정리: 너무 큰 마스크(매대 판·벽)·빈 마스크를 빼고, 여러 단어가 같은 물건을 잡은 것은 하나로"""
+    """SAM2 결과 정리: 너무 큰 마스크(매대 판·벽)·빈 마스크를 빼고, 여러 단어가 같은 물건을 잡은 것은 하나로"""
     area = float(shape[0] * shape[1])
-    ok = [t for t in instances if 0 < t[2].sum() <= config.SAM3_MAX_AREA * area]
-    return merge_instances(ok, config.SAM3_MERGE_IOU)
+    ok = [t for t in instances if 0 < t[2].sum() <= config.SAM2_MAX_AREA * area]
+    return merge_instances(ok, config.SAM2_MERGE_IOU)
 
 
 def masked_crop(bgr, box, mask, pad=None):
@@ -69,9 +61,11 @@ def masked_crop(bgr, box, mask, pad=None):
     return cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
 
 
-class Sam3Dinov3Detector:
+class Sam2Dinov3Detector:
     def __init__(self, load_models=True):
-        self.device = _device()
+        self.device = device()
+        self.sam2 = Sam2()                # 봉투 인식(vision/bag.py)도 같이 씀
+        self.gdino = None
         self.gallery = {}                 # {상품 id: (n, d) 정규화된 특징}
         self.warned = set()
         if load_models:
@@ -81,44 +75,29 @@ class Sam3Dinov3Detector:
     # ---------------------------------------------------------------- 모델
     def _load_models(self):
         import torch
-        from transformers import AutoImageProcessor, AutoModel, Sam3Model, Sam3Processor
+        from transformers import AutoModel
 
         torch.set_num_threads(config.DINO_THREADS)
         self.torch = torch
-        print(f"[detector] SAM3 불러오는 중 ({config.SAM3_MODEL}, {self.device}) ...")
-        self.sam_proc = Sam3Processor.from_pretrained(config.SAM3_MODEL)
-        self.sam = Sam3Model.from_pretrained(config.SAM3_MODEL).to(self.device).eval()
+        self.gdino = Detector()
+        self.sam2.load()
         print(f"[detector] DINOv3 불러오는 중 ({config.DINOV3_MODEL}) ...")
-        self.dino_proc = AutoImageProcessor.from_pretrained(config.DINOV3_MODEL)
         self.dino = AutoModel.from_pretrained(config.DINOV3_MODEL).to(self.device).eval()
 
-    # ---------------------------------------------------------------- 1. SAM3
+    # ---------------------------------------------------------------- 1. Grounding DINO 상자 → SAM2 마스크
+    def detect(self, bgr, prompt):
+        """글자로 상자 찾기 (Grounding DINO) — 봉투 인식(vision/bag.py)이 씀"""
+        return self.gdino.detect(bgr, prompt)
+
     def segment(self, bgr):
-        """사진 → [(점수, [x1, y1, x2, y2], 마스크)] (프롬프트마다 찾은 뒤 겹치는 것 합침)"""
-        return keep_objects(self._sam3(bgr, config.SAM3_PROMPTS, config.SAM3_THRESHOLD), bgr.shape)
+        """사진 → [(점수, [x1, y1, x2, y2], 마스크)] (겹치는 것은 하나로)"""
+        found = [(b.score, [b.x1, b.y1, b.x2, b.y2]) for b in self.detect_words(bgr, config.SAM2_PROMPTS, config.SAM2_THRESHOLD)]
+        masks = self.sam2.boxes(bgr, [b for _, b in found])
+        return keep_objects([(s, b, m) for (s, b), (q, m) in zip(found, masks) if q >= config.SAM2_MIN_IOU], bgr.shape)
 
-    def segment_words(self, bgr, words, threshold):
-        """봉투처럼 큰 것도 (SAM3_MAX_AREA 로 거르지 않음) → [(점수, 마스크)] 점수 높은 순 (vision/bag.py)"""
-        return sorted(((s, m) for s, _, m in self._sam3(bgr, words, threshold)), key=lambda t: -t[0])
-
-    def _sam3(self, bgr, prompts, threshold):
-        from PIL import Image
-        image = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-        found = []
-        with self.torch.no_grad():
-            img = self.sam_proc(images=image, return_tensors="pt").to(self.device)
-            sizes = img["original_sizes"]
-            sizes = sizes.tolist() if hasattr(sizes, "tolist") else [list(v) for v in sizes]
-            vision = self.sam.get_vision_features(pixel_values=img["pixel_values"])   # 사진 특징은 한 번만 → 단어마다 재사용
-            for prompt in prompts:
-                text = self.sam_proc(text=prompt, return_tensors="pt").to(self.device)
-                outputs = self.sam(vision_embeds=vision, input_ids=text["input_ids"],
-                                   attention_mask=text["attention_mask"])
-                res = self.sam_proc.post_process_instance_segmentation(
-                    outputs, threshold=threshold, mask_threshold=0.5, target_sizes=sizes)[0]
-                for score, box, mask in zip(res["scores"], res["boxes"], res["masks"]):
-                    found.append((float(score), [float(v) for v in box], mask.cpu().numpy().astype(bool)))
-        return found
+    def detect_words(self, bgr, words, threshold):
+        """Grounding DINO 로 일반 단어 여러 개를 한 번에 → 점수가 threshold 이상인 Box"""
+        return self.gdino.detect(bgr, ". ".join(words), threshold)
 
     # ---------------------------------------------------------------- 2. DINOv3
     def embed(self, crops_rgb, batch=16):
@@ -128,9 +107,9 @@ class Sam3Dinov3Detector:
             return np.zeros((0, 1), np.float32)
         parts = []
         for k in range(0, len(crops_rgb), batch):
-            inputs = self.dino_proc(images=crops_rgb[k:k + batch], return_tensors="pt").to(self.device)
-            with self.torch.no_grad():
-                out = self.dino(**inputs)
+            x = np.stack([(cv2.resize(c, (CROP, CROP), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0 - MEAN) / STD for c in crops_rgb[k:k + batch]])
+            with self.torch.no_grad():                       # 전처리를 직접 (transformers 처리기는 torchvision 이 있어야 해서)
+                out = self.dino(pixel_values=self.torch.from_numpy(x.transpose(0, 3, 1, 2).copy()).to(self.device))
             feats = getattr(out, "pooler_output", None)
             if feats is None:
                 feats = out.last_hidden_state[:, 0]          # CLS 토큰

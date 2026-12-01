@@ -133,7 +133,7 @@ def rank_candidates(candidates, sequence=None):
 
 # ------------------------------------------------------------ llm 모드: 담는 순서를 LLM 이 정함 (../packing_planner)
 def _packing_planner():
-    """옆 폴더 packing_planner 를 불러온다 (LLM_sam3 가 ../pickplace_sam3 를 쓰는 것처럼 pickplace_LLM 을 sys.path 뒤에)"""
+    """옆 폴더 packing_planner 를 불러온다 (LLM_sam2 가 ../pickplace_sam2 를 쓰는 것처럼 pickplace_LLM 을 sys.path 뒤에)"""
     root = os.path.dirname(config.BASE_DIR)
     if root not in sys.path:
         sys.path.append(root)
@@ -596,7 +596,7 @@ class PickPlace:
         if a is None:
             return []
         obstacles, hidden = neighbors.estimate(boxes, depth, intrinsics, posx, a)
-        covering = neighbors.occluders(box, boxes)                      # 앞을 가린 상자 (상자 겹침 / SAM3 마스크)
+        covering = neighbors.occluders(box, boxes)                      # 앞을 가린 상자 (상자 겹침 / SAM2 마스크)
         front = [o for o in obstacles if any(o.box is b for b in covering)]
         if not front:
             return []
@@ -1016,7 +1016,7 @@ class PickPlace:
                     print(f"    [vision] {self.info[hp]['name']} 상자 ({u}, {v}) 는 앞 물건에 가려져 있음")
                     self.last_hidden.append((hp, shelf, box, shot))
                 continue
-            # 마스크(SAM3)나 깊이로 잰 좌우 끝 → 가운데·폭 바로잡음 (깊이 끝은 정면으로 볼 때만)
+            # 마스크(SAM2)나 깊이로 잰 좌우 끝 → 가운데·폭 바로잡음 (깊이 끝은 정면으로 볼 때만)
             u, wpx, z = neighbors.measure_span(box, depth, u, v, z, use_depth=front_grasp.forward_dir(posx) is not None)
             width = wpx * z / intrinsics["fx"]                               # 잰 실제 폭 (mm)
             if own and own not in here and lo * self.item(own).width <= width <= hi * self.item(own).width:

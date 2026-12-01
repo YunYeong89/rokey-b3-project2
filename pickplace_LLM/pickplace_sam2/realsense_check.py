@@ -3,12 +3,12 @@
   # 터미널 1 — 카메라 (가상 로봇 + 실제 RealSense 도 됨)
   ros2 launch m0609_rg2_bringup bringup.launch.py camera:=true
   # 터미널 2
-  cd ~/corecode/pickplace_LLM/pickplace_sam3 && python3 realsense_check.py                 # 모든 상품 기준
+  cd ~/corecode/pickplace_LLM/pickplace_sam2 && python3 realsense_check.py                 # 모든 상품 기준
   python3 realsense_check.py 콜라 2 컵라면 1                            # 주문 기준 (집을 후보로 볼 상자)
   python3 realsense_check.py --loop                                     # Enter 마다 한 장씩 계속
   python3 realsense_check.py --robot                                    # 로봇 자세를 읽어 로봇 좌표도 표시
   python3 realsense_check.py --detector gdino                           # 인식기 바꿔 보기 (기본 config.DETECTOR)
-  python3 realsense_check.py --save-crops cola --loop                   # 갤러리 사진 모으기 (SAM3 + DINOv3 용)
+  python3 realsense_check.py --save-crops cola --loop                   # 갤러리 사진 모으기 (SAM2 + DINOv3 용)
       → 매대에 그 상품만 올려 두고 찍으면, 찾은 물건 조각을 data/gallery/cola/ 에 저장
         (돌려 놓고·옮겨 놓고 여러 장, 상품마다 10~30장) → 다음 실행 때 인식기가 갤러리 특징을 알아서 다시 만듦
 
@@ -55,7 +55,7 @@ def classify(box, z, intrinsics, ordered):
 
 def save_crops(color, boxes, pid):
     """찾은 물건 조각(마스크가 있으면 마스크 밖은 회색)을 갤러리 폴더 data/gallery/<pid>/ 에 저장"""
-    from vision.sam3_dinov3 import masked_crop
+    from vision.sam2_dinov3 import masked_crop
     folder = os.path.join(config.GALLERY_DIR, pid)
     os.makedirs(folder, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -89,7 +89,7 @@ def check(camera, detector, rclpy, ordered, posx=None, crops_pid=None):
         base = geometry.pixel_to_base(u, v, z, intrinsics, posx) if (posx and z) else None
         target = pid is not None and (not ordered or pid in ordered)
         color_box = (0, 0, 255) if hidden else (0, 200, 0) if target else (0, 200, 255) if pid else (160, 160, 160)
-        if b.mask is not None:                                          # SAM3 마스크 테두리
+        if b.mask is not None:                                          # SAM2 마스크 테두리
             contours, _ = cv2.findContours(b.mask.astype("uint8"), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             cv2.drawContours(img, contours, -1, color_box, 1)
         cv2.rectangle(img, (int(b.x1), int(b.y1)), (int(b.x2), int(b.y2)), color_box, 2)

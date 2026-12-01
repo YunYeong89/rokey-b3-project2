@@ -1,4 +1,4 @@
-"""LLM_sam3 ↔ 웹(pickup_web) — 음성 주문을 웹 주문으로 보내고, 실제 동작은 웹이 로봇 서버(robot_server.py)에 맡긴다.
+"""LLM_sam2 ↔ 웹(pickup_web) — 음성 주문을 웹 주문으로 보내고, 실제 동작은 웹이 로봇 서버(robot_server.py)에 맡긴다.
 PickplaceBridge 와 같은 함수 (add · remove · status · new_bag · clear_returned) 라 StoreRobot 은 그대로 쓴다.
 
   bridge = WebBridge("http://localhost:8000")
