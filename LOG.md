@@ -1,5 +1,10 @@
 # Implementation log
 
+## 2026-12-01 — Add another 5mm of grasp insertion
+
+- Increased `GRASP_DEPTH` from 0.005m to 0.010m at the operator's request: shelf-front grasps now enter 5mm farther than the previous revision, for a total 10mm relative to the original uncompensated geometry. The adjustment remains part of candidate fitting before feasibility, collision and IK checks; pre-grasp and lift/extraction paths derive from the adjusted TCP.
+- Updated the existing depth regression to require exactly 10mm along each of two horizontal approach orientations. All 5 geometry tests passed, including opening and lift/extraction endpoint checks; `git diff --check` passed. Joint velocity remains 15 deg/s and acceleration 5 deg/s^2. No Docker image/package build or physical robot execution was performed.
+
 ## 2026-12-01 — Avoid repeated home motion on interactive instructions
 
 - Previously every submitted instruction set the scan state to `start`, repeating `home -> scan 1` even when the robot had already completed its initial scan and was waiting for input.

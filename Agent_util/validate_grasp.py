@@ -94,7 +94,7 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(args.merge_step, 0.)
         self.assertEqual(args.grasp_backend, 'dino')
 
-    def test_depth_compensation_is_five_mm_along_the_approach(self):
+    def test_depth_compensation_is_ten_mm_along_the_approach(self):
         planner = GraspPlanner(ModelKinematics(CameraGeometry(calibration.load())), 3)
         a, z = np.meshgrid(np.linspace(-np.pi/2, np.pi/2, 80), np.linspace(-.06, .06, 31))
         normal = np.column_stack([np.sin(a.ravel()), np.cos(a.ravel()), np.zeros(a.size)])
@@ -113,9 +113,9 @@ class GeometryTests(unittest.TestCase):
                 self.assertTrue(baseline)
                 self.assertEqual(len(deeper), len(baseline))
                 for old, new in zip(baseline, deeper):
-                    np.testing.assert_allclose(new[0][:3, 3]-old[0][:3, 3], .005*direction, atol=1e-12)
+                    np.testing.assert_allclose(new[0][:3, 3]-old[0][:3, 3], .010*direction, atol=1e-12)
                     np.testing.assert_allclose(new[0][:3, :3], old[0][:3, :3], atol=1e-12)
-                    np.testing.assert_allclose(new[4]-old[4], .005*direction, atol=1e-12)
+                    np.testing.assert_allclose(new[4]-old[4], .010*direction, atol=1e-12)
                     self.assertEqual(new[1:4], old[1:4])
                     reach, leave = planner.moves(new[0])
                     np.testing.assert_allclose(reach[-1], new[0])
