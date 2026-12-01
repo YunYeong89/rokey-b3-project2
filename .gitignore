@@ -2,3 +2,9 @@
 *.pt
 *.pth
 __pycache__/
+.pytest_cache/
+*.egg-info/
+/build/
+/dist/
+/Agent_util/artifacts/
+/MUJOCO_LOG.TXT

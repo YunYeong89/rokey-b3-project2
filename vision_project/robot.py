@@ -1,6 +1,8 @@
 """Package-local poses, calibrated RGB-D geometry and Doosan observation motion."""
 import time
 
+from vision_project.model_loader import package_resource
+
 import numpy as np
 
 ROBOT_ID, ROBOT_MODEL = 'dsr01', 'm0609'
@@ -70,7 +72,7 @@ def approach_view(points, base_camera, intrinsics, fill=.7, near=.35):
 
 
 class ObservationRobot:
-    """Controller services only: named observation poses and IK-based category framing, never gripping."""
+    """Synchronous M0609 services: observation poses, FK checks and planned joint paths."""
     def __init__(self, node, group, namespace='/dsr01/dsr_controller2/', motion_timeout=120.):
         from dsr_msgs2 import srv
         from vision_project import calibration
@@ -80,6 +82,7 @@ class ObservationRobot:
         self.clients = {}
         for name, kind in (('aux_control/get_current_posx', srv.GetCurrentPosx),
                            ('aux_control/get_current_posj', srv.GetCurrentPosj),
+                           ('motion/fkin', srv.Fkin),
                            ('motion/ikin', srv.Ikin), ('motion/move_joint', srv.MoveJoint),
                            ('tool/set_current_tool', srv.SetCurrentTool), ('tcp/set_current_tcp', srv.SetCurrentTcp)):
             self.clients[name] = node.create_client(kind, self.namespace+name, callback_group=group)
@@ -113,7 +116,34 @@ class ObservationRobot:
                                              mode=0, sync_type=0, radius=0.)
         self.call('motion/move_joint', request, timeout=self.motion_timeout)
 
-    def approach(self, points, intrinsics, geometry):
+    def move_path(self, radians):
+        """Execute the checked joint waypoints, converting radians to controller degrees once."""
+        for joints in np.asarray(radians).reshape(-1, 6):
+            self.move(np.degrees(joints))
+
+    def forward(self, radians):
+        response = self.call('motion/fkin', self.srv.Fkin.Request(pos=np.degrees(radians).tolist(), ref=0))
+        result = pose_matrix(*response.conv_posx)
+        result[:3, 3] /= 1000
+        return result
+
+    def validate_model(self, kinematics, joints, pose=None):
+        """Reject a TCP/kinematic convention mismatch before executing a planned motion."""
+        expected = kinematics.base_tcp(joints) @ kinematics.pinch_controller
+        actual = self.forward(joints) if pose is None else pose_matrix(*pose)
+        if pose is not None:
+            actual[:3, 3] /= 1000
+        distance = np.linalg.norm(expected[:3, 3]-actual[:3, 3])
+        cosine = (np.trace(expected[:3, :3].T @ actual[:3, :3])-1)/2
+        if distance > .003 or np.arccos(np.clip(cosine, -1, 1)) > np.radians(1):
+            raise RuntimeError('M0609 model and controller TCP disagree; verify GripperDA_v1 (237.5 mm) and joint frames')
+
+    def validate_plan(self, kinematics, plan):
+        path = np.vstack([plan.pre, plan.reach, plan.leave])
+        for joints in path:
+            self.validate_model(kinematics, joints)
+
+    def approach(self, points, intrinsics, geometry, validator=None):
         current, joints = geometry.base_camera(self.pose()), self.joints()
         desired, center = approach_view(points, current, intrinsics)
         direction = desired[:3, 2]
@@ -129,9 +159,127 @@ class ObservationRobot:
                 except RuntimeError:
                     continue
                 q = np.array(response.conv_posj)
-                if np.isfinite(q).all():
+                if np.isfinite(q).all() and (validator is None or validator(np.radians(q))):
                     solutions.append(q)
             if solutions:
                 self.move(min(solutions, key=lambda q: abs(q-joints).max()))
                 return float(distance)
         raise RuntimeError('No controller IK solution frames all category instances')
+
+
+# Planning TCP has +x toward the camera, +y along the jaws, +z toward the object.
+# GripperDA_v1 is the controller flange frame translated 237.5 mm along flange +z.
+BASE, FLANGE, TCP = 'base_link', 'link_6', 'rg2_pinch'
+GRIPPER, GRIPPER_BASE = 'rg2_fingers_actuator', 'rg2_mount'
+PADS = (('rg2_left_pad',), ('rg2_right_pad',))
+JOINTS = tuple(f'joint_{i}' for i in range(1, 7))
+ROBOT = package_resource('robot/doosan_m0609/m0609.mjcf')
+
+
+def eased(start, end, fraction):
+    return np.asarray(start)+(3*fraction**2-2*fraction**3)*(np.asarray(end)-start)
+
+
+def matrix(rotation, position):
+    result = np.eye(4)
+    result[:3, :3], result[:3, 3] = np.asarray(rotation).reshape(3, 3), position
+    return result
+
+
+def task_pose(transform):
+    from scipy.spatial.transform import Rotation
+    return np.r_[transform[:3, 3]*1000,
+                 Rotation.from_matrix(transform[:3, :3]).as_euler('ZYZ', degrees=True)].tolist()
+
+
+def configure_camera(model, tcp_camera, prefixes=('',)):
+    """Place camera collision geometry using the installed hand-eye calibration."""
+    if tcp_camera is None:
+        return
+    import mujoco
+    data = mujoco.MjData(model)
+    for prefix in prefixes:
+        mujoco.mj_kinematics(model, data)
+        link = model.body(prefix+'wrist_camera_link').id
+        optical = model.body(prefix+'wrist_camera_color_optical_frame').id
+        site = model.site(prefix+TCP).id
+        world_link = matrix(data.xmat[link], data.xpos[link])
+        world_optical = matrix(data.xmat[optical], data.xpos[optical])
+        world_tcp = matrix(data.site_xmat[site], data.site_xpos[site])
+        parent = model.body_parentid[link]
+        world_parent = matrix(data.xmat[parent], data.xpos[parent])
+        desired = np.linalg.inv(world_parent) @ world_tcp @ tcp_camera @ np.linalg.inv(np.linalg.inv(world_link) @ world_optical)
+        model.body_pos[link] = desired[:3, 3]
+        mujoco.mju_mat2Quat(model.body_quat[link], desired[:3, :3].ravel())
+
+
+def solve_ik(model, data, site, q, pos, R, iters=50):
+    """Damped least-squares IK of the ARM joints from q toward the pose (pos, R) of `site` (both in the model's world
+    frame); data is scratch MjData. Returns (joints, converged within 0.1 mm / 1 mrad)."""
+    import mujoco
+    joints = [model.joint(name) for name in JOINTS]
+    qadr, dadr = [j.qposadr[0] for j in joints], [j.dofadr[0] for j in joints]
+    lo, hi = np.array([j.range for j in joints]).T
+    q = np.array(q, dtype=float)
+    target, current, inverse, delta = np.empty(4), np.empty(4), np.empty(4), np.empty(4)
+    mujoco.mju_mat2Quat(target, np.asarray(R, dtype=float).flatten())
+    jp, jr, err = np.zeros((3, model.nv)), np.zeros((3, model.nv)), np.empty(6)
+    for _ in range(iters):
+        data.qpos[qadr] = q
+        mujoco.mj_kinematics(model, data)
+        mujoco.mj_comPos(model, data)
+        err[:3] = pos - data.site_xpos[site]
+        mujoco.mju_mat2Quat(current, data.site_xmat[site])
+        mujoco.mju_negQuat(inverse, current)
+        mujoco.mju_mulQuat(delta, target, inverse)
+        mujoco.mju_quat2Vel(err[3:], delta, 1.0)
+        if np.linalg.norm(err[:3]) < 1e-4 and np.linalg.norm(err[3:]) < 1e-3:
+            return q, True
+        mujoco.mj_jacSite(model, data, jp, jr, site)
+        J = np.vstack([jp[:, dadr], jr[:, dadr]])
+        q = np.clip(q + J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), err), lo, hi)
+    return q, False
+
+
+
+class ModelKinematics:
+    """M0609/RG2 collision-model FK/IK, with an explicit controller-TCP conversion."""
+    def __init__(self, geometry):
+        import mujoco
+        self.model = mujoco.MjModel.from_xml_path(str(ROBOT))
+        self.data = mujoco.MjData(self.model)
+        self.qadr = [self.model.joint(name).qposadr[0] for name in JOINTS]
+        self.lo, self.hi = np.array([self.model.joint(name).range for name in JOINTS]).T
+        self.site = self.model.site(TCP).id
+        mujoco.mj_kinematics(self.model, self.data)
+        controller = self.model.site('controller_tcp').id
+        self.pinch_controller = np.linalg.inv(self.base_tcp(np.zeros(6))) @ matrix(
+            self.data.site_xmat[controller], self.data.site_xpos[controller])
+        self.tcp_camera = self.pinch_controller @ geometry.gripper_camera
+        configure_camera(self.model, self.tcp_camera)
+
+    def base_tcp(self, joints):
+        import mujoco
+        self.data.qpos[self.qadr] = joints
+        mujoco.mj_kinematics(self.model, self.data)
+        return matrix(self.data.site_xmat[self.site], self.data.site_xpos[self.site])
+
+    def base_camera(self, joints):
+        return self.base_tcp(joints) @ self.tcp_camera
+
+    def controller_pose(self, tcp):
+        return task_pose(tcp @ self.pinch_controller)
+
+    def solve(self, base_camera, joints, starts=32):
+        base_tcp = base_camera @ np.linalg.inv(self.tcp_camera)
+        offsets = np.random.default_rng(0).normal(0., .6, (starts, 6))
+        offsets[0] = 0.
+        solutions = []
+        for start in np.clip(joints+offsets, self.lo, self.hi):
+            q, converged = solve_ik(self.model, self.data, self.site, start,
+                                    base_tcp[:3, 3], base_tcp[:3, :3], iters=300)
+            if converged:
+                turns = q + 2*np.pi*(np.floor((joints-q)/(2*np.pi)) + np.array([[0.], [1.]]))
+                change = np.where((turns >= self.lo) & (turns <= self.hi), abs(turns-joints), np.inf)
+                solutions.append(np.where(np.isfinite(change.min(0)), turns[change.argmin(0), np.arange(6)], q))
+        return sorted(solutions, key=lambda q: abs(q-joints).max())

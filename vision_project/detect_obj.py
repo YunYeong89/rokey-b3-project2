@@ -93,7 +93,7 @@ class ObjectDetector(InstructionStream):
 def parse_args():
     parser = create_parser()
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
-    if args.scan:
+    if args.scan or args.grasp or args.pick:
         parser.error('Use the detection executable for robot scan and category approach.')
     return args
 

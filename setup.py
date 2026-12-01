@@ -18,6 +18,16 @@ def model_data():
     return result
 
 
+def robot_data():
+    """Install the collision models and their licenses beside the calibration resources."""
+    result = []
+    for folder, _, files in os.walk(os.path.join('resource', 'robot')):
+        paths = [os.path.join(folder, name) for name in files]
+        if paths:
+            result.append((os.path.join('share', package_name, folder), paths))
+    return result
+
+
 setup(
     name=package_name,
     version='0.0.0',
@@ -28,12 +38,12 @@ setup(
         ('share/' + package_name, ['package.xml']),
         (os.path.join('share', package_name, 'resource'), glob('resource/*.npy')+glob('resource/*.json')),
         (os.path.join('share', package_name), ['requirements.txt']),
-    ]+model_data(),
+    ]+model_data()+robot_data(),
     install_requires=['setuptools'],
     zip_safe=False,
     maintainer='ms-07',
     maintainer_email='ms-07@todo.todo',
-    description='ROS RGB-D detection with SAM3 and SAM2.1-small/FastSAM plus DINOv3 hierarchy',
+    description='Calibrated M0609/RG2 RGB-D detection and DINOv3 geometric grasp planning and execution',
     license='Apache-2.0',
     extras_require={
         'test': [

@@ -1,7 +1,6 @@
-"""Detection-only robot flow: local home/scan poses -> category approach -> stage 2.
+"""ROS robot flow: scan 1 -> scan 2 -> actual pre-grasp RGB-D -> checked DINOv3 grasp.
 
---scan enables observation motion. No gripper commands or grasp plans are constructed.
-Without --scan the existing /get_grasp_positions service detects at the current pose.
+--scan keeps detection-only observation; --grasp plans and re-observes; --pick executes once.
 """
 import json
 import sys
@@ -9,6 +8,7 @@ from queue import Empty, SimpleQueue
 import time
 
 import cv2
+import numpy as np
 import rclpy
 from rclpy.utilities import remove_ros_args
 from std_srvs.srv import Trigger
@@ -20,12 +20,19 @@ from vision_project.robot import CameraGeometry, HOME_J, SCAN_J, ObservationRobo
 
 
 class GraspDetector(ObjectDetector):
-    """Keep the legacy service while returning detection coordinates, never grasp poses."""
+    """Publish detections and checked grasp plans; one inference thread owns all motion."""
     def __init__(self, args):
         super().__init__(args, CameraGeometry(calibration.load()))
         self.commands = SimpleQueue()
         self.state = 'start' if args.scan else 'detecting'
         self.fresh_after_ns = 0
+        self.engine = None
+        if args.grasp:
+            from vision_project.grasp import GraspEngine
+            self.engine = GraspEngine(args, self.pipeline.geometry)
+        self.far, self.plans, self.selected = None, [], None
+        self.rg = None
+        self.plan_joints = None
         self.robot = ObservationRobot(self.node, self.callback_group, args.robot_namespace, args.motion_timeout)
         self.services = [
             self.node.create_service(Trigger, 'get_detections', self.get_detections, callback_group=self.callback_group),
@@ -39,6 +46,13 @@ class GraspDetector(ObjectDetector):
         self.commands.put(command)
         response.success, response.message = True, f'{command} observation motion queued'
         return response
+
+    def run(self):
+        try:
+            return super().run()
+        finally:
+            if self.rg is not None:
+                self.rg.close_connection()
 
     def set_instruction(self, text):
         super().set_instruction(text)
@@ -60,7 +74,12 @@ class GraspDetector(ObjectDetector):
                     break
                 if command == 'scan':
                     self.args.scan = True
-                self.state = 'start' if command == 'scan' else 'home'
+                if command == 'plan':
+                    if self.state == 'grasp_ready':
+                        self.state = 'grasp_refine'
+                else:
+                    self.plans, self.selected = [], None
+                    self.state = 'start' if command == 'scan' else 'home'
             if self.state in ('start', 'home'):
                 home_only = self.state == 'home'
                 self.publish(bgr, empty_payload('moving_home'))
@@ -72,13 +91,17 @@ class GraspDetector(ObjectDetector):
                 return bgr, 'Waiting for a fresh settled RGB-D frame'
             if self.source.stamp_ns < self.fresh_after_ns:
                 return bgr, 'Waiting for a fresh settled RGB-D frame'
-            if self.state in ('waiting', 'home_ready', 'error'):
+            if self.state in ('waiting', 'home_ready', 'error', 'picked', 'grasp_ready'):
                 if self.state == 'home_ready':
                     self.publish(bgr, empty_payload('home_ready'))
                 return bgr, f'{self.state}: type an English instruction or request /scan_objects'
             pose = self.robot.pose()
             intrinsics = self.camera_intrinsics()
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            if self.engine is not None:
+                self.engine.configure(intrinsics, depth.shape, self.pipeline)
+                joints = np.radians(self.robot.joints())
+                self.robot.validate_model(self.engine.tf, joints, pose)
             if self.state == 'scan':
                 result = self.pipeline.scan(rgb, depth, intrinsics, pose)
                 self.state = 'select' if self.pipeline.instruction else 'waiting'
@@ -88,13 +111,46 @@ class GraspDetector(ObjectDetector):
                 points, corners, scores = self.pipeline.select_category()
                 self.pipeline.set_region(points, self.pipeline.geometry.base_camera(pose))
                 self.publish(bgr, empty_payload('approaching_category'))
-                distance = self.robot.approach(corners, intrinsics, self.pipeline.geometry)
+                validator = None
+                if self.engine is not None:
+                    base_camera = self.pipeline.geometry.base_camera(pose)
+                    self.far = self.engine.surfaces([depth], intrinsics, pose, stride=8), base_camera[:3, 3]
+                    validator = self.engine.observation_validator([depth], intrinsics, pose, joints)
+                distance = self.robot.approach(corners, intrinsics, self.pipeline.geometry, validator)
                 print(f'Category {self.pipeline.parent}: observation distance {distance:.3f} m; scores {scores}', flush=True)
                 self.settle_after_motion('fine')
                 return bgr, 'Category approach finished; waiting for a fresh frame'
-            elif self.state == 'fine':
+            elif self.state in ('fine', 'grasp_refine'):
+                refining = self.state == 'grasp_refine'
                 result = self.pipeline.fine(rgb, depth, intrinsics, pose)
                 payload = self.pipeline.payload(result, depth, intrinsics, pose)
+                if self.engine is not None:
+                    if not len(result.masks):
+                        raise ValueError('Requested object was not segmented at this observation pose')
+                    depths = self.still_depths(depth, joints)
+                    self.publish(bgr, empty_payload('planning_grasp' if refining else 'planning_pre_grasp'))
+                    self.plans = self.engine.plan(rgb, depths, result, intrinsics, pose, joints,
+                        region=self.pipeline.region, far=self.far, observe_only=not refining)
+                    self.selected = self.engine.best(self.plans)
+                    if self.selected is None:
+                        raise ValueError(f'No feasible {"grasp" if refining else "pre-grasp observation"} pose: {self.engine.stats}')
+                    self.robot.validate_plan(self.engine.tf, self.selected)
+                    if not refining:
+                        index = result.labels.index(self.selected.terms['label'])
+                        self.pipeline.focus(result.masks[index], depth, intrinsics, pose)
+                        self.grip(self.selected.gap*1000)
+                        self.robot.move_path(self.selected.pre)
+                        self.settle_after_motion('grasp_refine')
+                        return bgr, 'At actual pre-grasp; waiting for fresh RGB-D to refine the grasp'
+                    self.plan_joints = joints.copy()
+                    payload.update(detection_only=False, grasp_backend='dino', grasps=self.engine.payload(self.plans),
+                                   selected_grasp=self.engine.payload([self.selected])[0], state='grasp_ready', ready=True,
+                                   capture_stamp_ns=self.source.stamp_ns)
+                    self.state = 'grasp_ready'
+                    if self.args.pick:
+                        self.publish(self.pipeline.render(bgr, result), payload)
+                        self.execute(payload)
+                        return bgr, 'Picked; stopped at pre-grasp plus 10 mm in height'
             elif self.state == 'detecting':
                 result = self.pipeline.single(rgb, depth, intrinsics, pose)
                 payload = self.pipeline.payload(result, depth, intrinsics, pose)
@@ -104,7 +160,7 @@ class GraspDetector(ObjectDetector):
             overlay = self.pipeline.render(bgr, result)
             self.publish(overlay, payload)
             return overlay, f'{self.state}: {len(result.masks)} detections, {payload["clusters"]} groups'
-        except (ValueError, RuntimeError, TimeoutError) as error:
+        except (ValueError, RuntimeError, TimeoutError, ConnectionError) as error:
             self.state = 'error'
             payload = empty_payload('error')
             payload['error'] = str(error)
@@ -117,26 +173,108 @@ class GraspDetector(ObjectDetector):
         response.message = json.dumps(self.result)
         return response
 
+    def still_depths(self, depth, joints):
+        depths = [depth]
+        stamp = self.source.stamp_ns
+        while len(depths) < self.args.grasp_frames:
+            _, later_stamp, (_, later) = self.source.read(timeout=3.)
+            if later_stamp > stamp and later_stamp >= self.fresh_after_ns:
+                depths.append(later)
+                stamp = later_stamp
+        if abs(np.radians(self.robot.joints())-joints).max() > .01:
+            raise RuntimeError('Robot moved during the still RGB-D capture')
+        return depths
+
+    def grip(self, width=None):
+        # Planning also needs an open gripper at the actual observation pose.
+        from vision_project.onrobot import RG
+        if self.rg is None:
+            self.rg = RG('rg2', self.args.gripper_ip, self.args.gripper_port)
+        if width is None:
+            self.rg.close_gripper()
+        else:
+            self.rg.move_gripper(int(round(width*10)))
+        time.sleep(.5)
+        deadline = time.monotonic()+5.
+        while True:
+            status = self.rg.status_word()
+            if status & 0b1111100:
+                raise RuntimeError(f'RG2 safety status: {status}')
+            if not status & 1:
+                if width is None and not status & 2:
+                    raise RuntimeError('RG2 closed without detecting a held object')
+                return
+            if time.monotonic() > deadline:
+                raise TimeoutError('RG2 did not finish its command')
+            time.sleep(.1)
+
+    def execute(self, payload):
+        from vision_project.planning import STEPS
+        plan = self.selected
+        if not plan.terms['pick_allowed'] or not len(plan.reach) or not len(plan.leave):
+            raise RuntimeError('An observation-only pose cannot be executed as a grasp')
+        if abs(np.radians(self.robot.joints())-self.plan_joints).max() > .01:
+            raise RuntimeError('Robot moved after grasp planning; request a fresh plan')
+        self.state = 'picking'
+        self.grip(plan.gap*1000)
+        self.robot.move_path(plan.pre)
+        self.robot.move_path(plan.reach)
+        self.grip()
+        self.robot.move_path(plan.leave[:STEPS])
+        self.robot.move_path(plan.leave[STEPS:])
+        payload.update(state='picked', ready=False, robot_tcp_mm_zyz_deg=self.robot.pose(),
+                       gripper_width_mm=self.rg.get_width(), grip_detected=bool(self.rg.status_word() & 2))
+        if not payload['grip_detected']:
+            raise RuntimeError('RG2 lost the object during lift/extraction')
+        self.state = 'picked'
+        self.settle_after_motion('picked')
+        while True:
+            _, stamp, (bgr, _) = self.source.read(timeout=3.)
+            if stamp >= self.fresh_after_ns:
+                break
+        self.publish(bgr, payload)
+
     def get_positions(self, request, response):
         requested = time.monotonic()
-        while (not self.stop.is_set() and self.updated < requested and self.state in ('detecting', 'fine')
-               and time.monotonic()-requested < 10.):
+        if self.args.grasp and self.state == 'grasp_ready':
+            self.commands.put('plan')
+        active = ('detecting', 'fine', 'scan', 'select', 'grasp_refine', 'grasp_ready')
+        while not self.stop.is_set() and time.monotonic()-requested < self.args.motion_timeout:
+            if self.args.grasp:
+                if self.state in ('error', 'picked', 'home_ready', 'waiting'):
+                    break
+                if self.state == 'grasp_ready' and self.result['ready'] and self.updated >= requested:
+                    break
+            elif self.updated >= requested or self.state not in active:
+                break
             time.sleep(.02)
         self.get_detections(request, response)
-        response.success = response.success and self.updated >= requested and self.result['clusters'] == 1
+        if self.args.grasp:
+            response.success = (response.success and self.updated >= requested and self.state == 'grasp_ready'
+                                and bool(self.result.get('grasps')))
+        else:
+            response.success = response.success and self.updated >= requested and self.result['clusters'] == 1
         if not response.success:
             payload = dict(self.result)
-            payload.update(clusters=0, targets={}, target_points=[], ready=False)
+            payload.update(clusters=0, targets={}, target_points=[], ready=False, grasps=[], selected_grasp=None)
             response.message = json.dumps(payload)
         return response
 
 
 def parse_args():
-    return create_parser().parse_args(remove_ros_args(sys.argv)[1:])
+    parser = create_parser()
+    args = parser.parse_args(remove_ros_args(sys.argv)[1:])
+    args.grasp = args.grasp or args.pick
+    args.scan = args.scan or args.grasp
+    if min(args.top_k, args.positions, args.grasp_frames) < 1:
+        parser.error('--top-k, --positions and --grasp-frames must be positive')
+    return args
 
 
-def main():
+def main(pick=False):
     args = parse_args()
+    if pick:
+        args.scan = args.grasp = args.pick = True
     rclpy.init()
     try:
         GraspDetector(args).run()

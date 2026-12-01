@@ -1,4 +1,5 @@
-# vision_project 실행 이미지: ROS 2 Jazzy + 두산 DRL API(dsr_msgs2, dsr_common2의 DR_init·DSR_ROBOT2) + DINOv3/CLIP/FastSAM.
+# vision_project 실행 이미지: ROS 2 Jazzy + 두산 컨트롤러 서비스(dsr_msgs2) + DINOv3/CLIP/SAM2.
+# dsr_common2는 기존 DRL 도구 호환용이며 새 pick 실행은 서비스 API를 사용합니다.
 # conda 대신 ROS 시스템 파이썬(3.12)에 모델 의존성을 함께 설치해 detection·pick을 ros2 run으로 그대로 실행합니다.
 # 소스(vision_project, model 가중치 포함)는 run.sh가 마운트해 컨테이너 안에서 symlink 빌드합니다.
 #   ros2_ws/src/vision_project/docker/build.sh
@@ -20,9 +21,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # numpy<2: apt cv_bridge가 numpy 1.x로 빌드되어 있음 (opencv-python 4.12+는 numpy 2 필요).
 # pymodbus<3.7: onrobot.RG가 쓰는 ModbusTcpClient(..., stopbits=...)·slave= 인자를 받는 마지막 계열.
 RUN INDEX=$([ "$TARGETARCH" = arm64 ] && echo cpu || echo "$TORCH_CUDA") \
- && pip install --index-url "https://download.pytorch.org/whl/$INDEX" torch torchvision \
- && pip install "numpy<2" "opencv-python<4.12" pillow ftfy regex packaging tqdm hydra-core iopath \
-      ultralytics scipy "pymodbus<3.7" open3d "timm>=1.0.17" einops pycocotools huggingface_hub psutil
+ && pip install --index-url "https://download.pytorch.org/whl/$INDEX" torch torchvision
+
+# Keep image dependencies identical to the package, without invalidating the Torch layer.
+# MuJoCo is used for FK/IK/collision geometry; grasp planning does not need a viewer or GPU rendering.
+COPY requirements.txt /tmp/vision-project-requirements.txt
+RUN pip install -r /tmp/vision-project-requirements.txt
 
 # setuptools<80: torch가 최신 setuptools를 끌어오는데, 80부터 develop --editable이 빠져 colcon --symlink-install이
 # 실행 파일(lib/vision_project/*)을 설치하지 못합니다 (ros2 run에서 안 보임). 위 torch 층 캐시를 살리려고 따로 둡니다.

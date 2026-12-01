@@ -3,7 +3,7 @@
 <package format="3">
   <name>vision_project</name>
   <version>0.0.0</version>
-  <description>Calibrated two-stage RGB-D detection with SAM3 or DINOv3-based grouping.</description>
+  <description>Calibrated M0609/RG2 scan, DINOv3 grasp planning, re-observation, lift and extraction.</description>
   <maintainer email="ms-07@todo.todo">ms-07</maintainer>
   <license>Apache-2.0</license>
 

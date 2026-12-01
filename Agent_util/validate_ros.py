@@ -1,0 +1,222 @@
+"""ROS Jazzy service-schema and grasp-state tests; all controller and Modbus operations are fakes."""
+import json
+import os
+from pathlib import Path
+from queue import SimpleQueue
+import sys
+from threading import Event, Thread
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from dsr_msgs2 import srv
+from std_msgs.msg import Float64MultiArray
+
+ROOT = Path(__file__).resolve().parents[1]
+if not os.environ.get('VISION_TEST_INSTALLED'):
+    sys.path.insert(0, str(ROOT))
+from vision_project import calibration
+from vision_project.detection import GraspDetector
+from vision_project.perception import empty_payload
+from vision_project.robot import CameraGeometry, ModelKinematics, ObservationRobot, task_pose
+
+
+class ServiceNode:
+    def __init__(self):
+        self.kinematics = ModelKinematics(CameraGeometry(calibration.load()))
+        self.q = np.zeros(6)
+        self.calls = []
+
+    def create_client(self, kind, name, callback_group=None):
+        def call(request):
+            self.calls.append((name, request))
+            response = kind.Response()
+            response.success = True
+            if kind is srv.GetCurrentPosj:
+                response.pos = np.degrees(self.q).tolist()
+            elif kind is srv.GetCurrentPosx:
+                pose = self.kinematics.controller_pose(self.kinematics.base_tcp(self.q))
+                response.task_pos_info = [Float64MultiArray(data=pose+[0.])]
+            elif kind is srv.Fkin:
+                response.conv_posx = self.kinematics.controller_pose(
+                    self.kinematics.base_tcp(np.radians(request.pos)))
+            elif kind is srv.MoveJoint:
+                self.q = np.radians(request.pos)
+            elif kind is srv.Ikin:
+                response.conv_posj = np.degrees(self.q).tolist()
+            return SimpleNamespace(done=lambda: True, result=lambda: response)
+        return SimpleNamespace(wait_for_service=lambda timeout_sec: True, call_async=call)
+
+
+class ControllerTests(unittest.TestCase):
+    def test_controller_units_tcp_and_request_schema(self):
+        node = ServiceNode()
+        robot = ObservationRobot(node, None, namespace='/unit/controller/')
+        robot.move_path(np.array([[np.pi/2, 0, 0, 0, 0, 0], [0., .1, 0, 0, 0, 0]]))
+        moves = [r for name, r in node.calls if name.endswith('motion/move_joint')]
+        self.assertAlmostEqual(moves[0].pos[0], 90.)
+        self.assertAlmostEqual(moves[1].pos[1], np.degrees(.1))
+        self.assertEqual(moves[0].sync_type, 0)
+        robot.validate_model(node.kinematics, node.q, robot.pose())
+        robot.validate_plan(node.kinematics, SimpleNamespace(pre=node.q, reach=node.q[None], leave=node.q[None]))
+        bad = robot.pose()
+        bad[0] += 10.
+        with self.assertRaisesRegex(RuntimeError, 'TCP disagree'):
+            robot.validate_model(node.kinematics, node.q, bad)
+        names = [name for name, _ in node.calls]
+        self.assertIn('/unit/controller/tcp/set_current_tcp', names)
+        self.assertIn('/unit/controller/motion/fkin', names)
+
+
+class Source:
+    def __init__(self):
+        self.stamp_ns = 1_000_000_000
+        self.intrinsics = dict(fx=100., fy=100., ppx=10., ppy=10.)
+        self.reads = 0
+        self.bgr = np.zeros((20, 20, 3), np.uint8)
+        self.depth = np.full((20, 20), .7, np.float32)
+        self.hook = None
+
+    def read(self, timeout=None):
+        self.reads += 1
+        self.stamp_ns += 100_000_000
+        if self.hook:
+            self.hook()
+        return self.stamp_ns, self.stamp_ns, (self.bgr, self.depth)
+
+
+def fake_node(pick=False):
+    detector = GraspDetector.__new__(GraspDetector)
+    detector.args = SimpleNamespace(scan=True, grasp=True, pick=pick, settle=0., grasp_frames=2,
+                                    motion_timeout=1., gripper_ip='unused', gripper_port=502)
+    detector.source = source = Source()
+    events = []
+    q = np.zeros(6)
+    def move(joints):
+        q[:] = np.radians(joints)
+        events.append(('move', np.array(joints)))
+    def path(joints):
+        rows = np.array(joints).reshape(-1, 6)
+        q[:] = rows[-1]
+        events.append(('path', rows.copy()))
+    def approach(*args):
+        events.append(('approach', None))
+        return .35
+    detector.robot = SimpleNamespace(move=move, move_path=path, pose=lambda: [0.]*6,
+        joints=lambda: np.degrees(q).copy(), validate_model=lambda *args: None,
+        validate_plan=lambda *args: None, approach=approach)
+    geometry = SimpleNamespace(base_camera=lambda pose: np.eye(4))
+    result = SimpleNamespace(masks=np.ones((1, 20, 20), bool), labels=['spam-0'], groups=np.zeros(1, int), stage='fine')
+    def payload(*args):
+        p = empty_payload('fine')
+        p.update(ready=True, clusters=1)
+        return p
+    detector.pipeline = SimpleNamespace(geometry=geometry, parent=0, instruction='spam', region=None,
+        scan=lambda *args: result, select_category=lambda: (np.ones((12, 3)), np.ones((8, 3)), [1.]),
+        set_region=lambda *args: None, fine=lambda *args: result, payload=payload,
+        focus=lambda *args: events.append(('focus', source.reads)), render=lambda bgr, result: bgr)
+    def plan(*args, observe_only=False, **kwargs):
+        events.append(('plan', (observe_only, source.reads)))
+        return [SimpleNamespace(pre=np.full(6, .2), reach=np.full((8, 6), .3) if not observe_only else np.empty((0, 6)),
+            leave=np.vstack([np.full((8, 6), .31), np.full((8, 6), .4)]) if not observe_only else np.empty((0, 6)),
+            gap=.09, terms=dict(label='spam-0', pick_allowed=not observe_only))]
+    detector.engine = SimpleNamespace(configure=lambda *args: None, tf=None, surfaces=lambda *args, **kw: np.ones((10, 3)),
+        observation_validator=lambda *args: (lambda q: True), plan=plan, best=lambda p: p[0],
+        payload=lambda plans: [dict(label='spam-0', pick_allowed=p.terms['pick_allowed']) for p in plans], stats={})
+    detector.node = SimpleNamespace(get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=source.stamp_ns)))
+    detector.rg = SimpleNamespace(get_width=lambda: 80., status_word=lambda: 2)
+    detector.grip = lambda width=None: events.append(('grip', width))
+    detector.commands, detector.stop = SimpleQueue(), Event()
+    detector.state, detector.fresh_after_ns, detector.updated = 'start', 0, 0.
+    detector.far, detector.plans, detector.selected, detector.plan_joints = None, [], None, None
+    detector.result = empty_payload()
+    def publish(bgr, p):
+        detector.result, detector.updated = dict(p), time.monotonic()
+    detector.publish = publish
+    return detector, events, q
+
+
+def drive(detector):
+    for _ in range(8):
+        detector.source.stamp_ns += 100_000_000
+        detector.process((detector.source.bgr, detector.source.depth))
+        if detector.state in ('picked', 'grasp_ready', 'error'):
+            break
+
+
+class StateTests(unittest.TestCase):
+    def test_plan_only_reobserves_before_final_plan(self):
+        node, events, _ = fake_node()
+        drive(node)
+        self.assertEqual(node.state, 'grasp_ready')
+        plans = [value for name, value in events if name == 'plan']
+        self.assertEqual([p[0] for p in plans], [True, False])
+        self.assertLess(plans[0][1], plans[1][1])
+        self.assertFalse(any(name == 'grip' and value is None for name, value in events))
+        self.assertEqual(len([x for x in events if x[0] == 'path']), 1)
+        self.assertFalse(node.result['detection_only'])
+        json.dumps(node.result)
+
+    def test_pick_closes_after_reach_and_splits_lift_retreat(self):
+        node, events, _ = fake_node(pick=True)
+        drive(node)
+        self.assertEqual(node.state, 'picked')
+        paths = [value for name, value in events if name == 'path']
+        self.assertEqual(len(paths), 5)
+        np.testing.assert_allclose(paths[-2], .31)
+        np.testing.assert_allclose(paths[-1], .4)
+        close = next(i for i, (name, value) in enumerate(events) if name == 'grip' and value is None)
+        self.assertEqual(events[close-1][0], 'path')
+        np.testing.assert_allclose(events[close-1][1], .3)
+        self.assertTrue(node.result['grip_detected'])
+        self.assertFalse(node.result['ready'])
+        # No unplanned return-home motion with a held object.
+        self.assertEqual(len([e for e in events if e[0] == 'move']), 2)
+
+    def test_motion_during_capture_does_not_close(self):
+        node, events, q = fake_node(pick=True)
+        node.state = 'fine'
+        node.source.hook = lambda: q.__setitem__(0, q[0]+.1)
+        node.process((node.source.bgr, node.source.depth))
+        self.assertEqual(node.state, 'error')
+        self.assertIn('moved during', node.result['error'])
+        self.assertFalse(any(e[0] == 'grip' for e in events))
+
+    def test_observation_only_cannot_execute(self):
+        node, events, _ = fake_node()
+        node.selected = SimpleNamespace(terms=dict(pick_allowed=False), reach=np.empty((0, 6)), leave=np.empty((0, 6)))
+        with self.assertRaisesRegex(RuntimeError, 'observation-only'):
+            node.execute({})
+        self.assertFalse(events)
+
+    def test_service_waits_past_intermediate_planning_publication(self):
+        node, _, _ = fake_node()
+        node.state = 'grasp_ready'
+        node.result.update(ready=True, grasps=[{}])
+        node.updated = time.monotonic()-1
+        response = SimpleNamespace(success=False, message='')
+        thread = Thread(target=node.get_positions, args=(None, response))
+        thread.start()
+        time.sleep(.03)
+        node.state = 'grasp_refine'
+        node.publish(None, empty_payload('planning_grasp'))
+        time.sleep(.03)
+        self.assertTrue(thread.is_alive())
+        node.state = 'grasp_ready'
+        node.publish(None, dict(ready=True, clusters=1, grasps=[{}]))
+        thread.join(timeout=1.)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(response.success)
+
+    def test_gripper_no_object_stops_before_lift(self):
+        node, _, _ = fake_node()
+        node.rg = SimpleNamespace(close_gripper=lambda: None, status_word=lambda: 0)
+        with patch('vision_project.detection.time.sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'without detecting'):
+                GraspDetector.grip(node)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

@@ -1,4 +1,4 @@
-"""Detection-only RGB-D pipelines shared by the ROS viewer and two-stage robot node."""
+"""RGB-D detection, category selection and tracked re-observation for the ROS grasp node."""
 import argparse
 from dataclasses import dataclass
 from itertools import product
@@ -19,6 +19,36 @@ def boxes_of(masks):
         v, u = np.nonzero(mask)
         boxes.append([u.min(), v.min(), u.max(), v.max()])
     return np.asarray(boxes, np.float32).reshape(-1, 4)
+
+
+CONTAINED = .8
+
+
+def single_objects(masks, within):
+    """Masks (N, H, W) -> the ones within(mask) holds for, minus those lying CONTAINED or more inside a larger one
+    (parts of it); largest first."""
+    objects = []
+    for mask in sorted((m for m in masks if m.any() and within(m)), key=lambda m: -m.sum()):
+        if all((mask & kept).sum() < CONTAINED * mask.sum() for kept in objects):
+            objects.append(mask)
+    return np.array(objects, dtype=bool).reshape(-1, *masks.shape[1:])
+
+
+def tracked_objects(masks, guided, within):
+    """Keep a measured tracked instance ahead of an automatic mask spanning its neighbors."""
+    tracked = single_objects(guided, within)
+    for i, track in enumerate(tracked):
+        # Recover an automatically observed rim/side missed by the box prompt,
+        # while refusing larger proposals that join multiple stacked instances.
+        compatible = [mask for mask in masks if within(mask)
+                      and CONTAINED*track.sum() <= mask.sum() <= track.sum()/CONTAINED
+                      and (mask & track).sum() >= CONTAINED*track.sum()]
+        if compatible:
+            tracked[i] = track | max(compatible, key=lambda mask: mask.sum())
+    extra = [mask for mask in masks if all((mask & track).sum() < CONTAINED * min(mask.sum(), track.sum())
+                                         for track in tracked)]
+    extra = np.array(extra, bool).reshape(-1, *masks.shape[1:])
+    return np.concatenate([tracked, single_objects(extra, within)])
 
 
 def empty_payload(state='waiting', frame='robot_base'):
@@ -47,6 +77,8 @@ class DetectionPipeline:
         self.geometry = geometry or CameraGeometry()
         self.instruction, self.parent, self.region = args.instruction, None, None
         self.map_recorded = False
+        self.tracks = []
+        self.predictor = None
         if args.category_map is None:
             args.category_map = Path(os.environ.get('ROS_HOME', str(Path.home()/'.ros'))) / 'vision_project' / args.model / 'categories.json'
         self.background = None
@@ -89,7 +121,7 @@ class DetectionPipeline:
         else:
             self.selector.text = None
 
-    def filter(self, masks, depth, intrinsics, pose):
+    def filter(self, masks, depth, intrinsics, pose, foreground=None):
         near = (depth > 0) & (depth < self.args.minimum_depth)
         if self.gripper_region is not None:
             if self.gripper_region.shape != depth.shape:
@@ -101,7 +133,7 @@ class DetectionPipeline:
         masks, boxes = masks[keep], boxes_of(masks[keep])
         if self.background is not None and pose is not None:
             masks, boxes, selected = self.background(depth, masks, boxes, intrinsics,
-                                                     self.geometry.base_camera(pose), near)
+                                                     self.geometry.base_camera(pose), near if foreground is None else near | foreground)
             keep = keep[selected]
         return masks, boxes, keep
 
@@ -150,6 +182,8 @@ class DetectionPipeline:
             parents = self.hierarchy.parent_ids(features, groups)
             self.hierarchy.record(rgb, masks, boxes, features, groups, depth, intrinsics, pose, self.geometry)
             result = self.result(masks, boxes, -parents-1, depth, 'scan')
+        self.tracks = [self.geometry.mask_to_base(depth, cv2.erode(mask.astype(np.uint8),
+                       np.ones((5, 5), np.uint8)).astype(bool), intrinsics, pose) for mask in result.masks]
         self.map_recorded = True
         return result
 
@@ -163,10 +197,55 @@ class DetectionPipeline:
             raise ValueError('Selected category is not observed in this scan')
         return points, corners, scores
 
-    def set_region(self, points, base_camera):
+    def set_region(self, points, base_camera, rear=None, direction=None):
         low, high = np.percentile(points, (2, 98), axis=0)
-        direction = base_camera[:3, 2]*self.args.region_rear
+        direction = (base_camera[:3, 2] if direction is None else np.asarray(direction))* (self.args.region_rear if rear is None else rear)
         self.region = low-.03+np.minimum(direction, 0), high+.03+np.maximum(direction, 0)
+
+    def project_support(self, points, depth, intrinsics, pose):
+        inverse = np.linalg.inv(self.geometry.base_camera(pose))
+        local = points @ inverse[:3, :3].T+inverse[:3, 3]
+        local = local[local[:, 2] > .05]
+        uv = np.round(local[:, :2]/local[:, 2:]*intrinsics[:2]+intrinsics[2:]).astype(int)
+        inside = ((uv >= 0) & (uv < depth.shape[::-1])).all(1)
+        uv, local = uv[inside], local[inside]
+        u, v = uv.T
+        seen = (depth[v, u] > 0) & (abs(depth[v, u]-local[:, 2]) < .03)
+        support = np.zeros(depth.shape, np.uint8)
+        support[v[seen], u[seen]] = 1
+        return cv2.dilate(support, np.ones((7, 7), np.uint8)) > 0
+
+    def focus(self, mask, depth, intrinsics, pose):
+        core = cv2.erode(mask.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+        points = self.geometry.mask_to_base(depth, core, intrinsics, pose)
+        if not len(points):
+            raise ValueError('Selected object has no measured depth at scan 2')
+        self.tracks = [points]
+        self.set_region(points, self.geometry.base_camera(pose), rear=.05, direction=-np.asarray(self.args.shelf_normal))
+
+    def guided(self, rgb, supports):
+        """Box prompts from reprojected measured masks, without product labels or simulator geometry."""
+        supports = [support for support in supports if support.sum() >= 20]
+        if not supports:
+            return np.zeros((0, *rgb.shape[:2]), bool)
+        if self.predictor is None:
+            from sam2.sam2_image_predictor import SAM2ImagePredictor
+            self.predictor = SAM2ImagePredictor(self.segmenter.evaluator.model)
+        self.predictor.set_image(rgb)
+        masks = []
+        for support in supports:
+            y, x = np.nonzero(support)
+            low = np.maximum([x.min()-6, y.min()-6], 0)
+            high = np.minimum([x.max()+6, y.max()+6], np.array(rgb.shape[1::-1])-1)
+            predictions, _, _ = self.predictor.predict(box=np.r_[low, high].astype(float), multimask_output=True)
+            predictions = predictions.astype(bool)
+            overlap = (predictions & support).sum((1, 2))
+            dice = 2 * overlap / np.maximum(predictions.sum((1, 2)) + support.sum(), 1)
+            best = int(dice.argmax())
+            if overlap[best] >= .5 * support.sum():
+                masks.append(predictions[best])
+        return np.array(masks, bool).reshape(-1, *rgb.shape[:2])
+
 
     def within(self, mask, depth, intrinsics, pose):
         core = cv2.erode(mask.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
@@ -200,6 +279,11 @@ class DetectionPipeline:
                 confidence = np.zeros(len(cut))
             masks = np.zeros((len(cut), *depth.shape), bool)
             masks[:, low[1]:high[1], low[0]:high[0]] = cut
+        supports = [self.project_support(points, depth, intrinsics, pose) for points in self.tracks]
+        if self.args.model == 'sam2' and supports:
+            masks = tracked_objects(masks, self.guided(rgb, supports),
+                                    lambda mask: self.within(mask, depth, intrinsics, pose))
+            confidence = np.zeros(len(masks))
         kept, scores = [], []
         for index in sorted(range(len(masks)), key=lambda i: -int(masks[i].sum())):
             mask = masks[index]
@@ -208,7 +292,8 @@ class DetectionPipeline:
                 kept.append(mask)
                 scores.append(confidence[index])
         masks = np.array(kept, bool).reshape(-1, *depth.shape)
-        masks, boxes, keep = self.filter(masks, depth, intrinsics, pose)
+        foreground = np.any(supports, axis=0) if supports else None
+        masks, boxes, keep = self.filter(masks, depth, intrinsics, pose, foreground)
         if self.args.model == 'sam3':
             groups = np.full(len(masks), self.parent*10000, int)
             return self.result(masks, boxes, groups, depth, 'fine', np.asarray(scores)[keep])
@@ -286,7 +371,7 @@ class DetectionPipeline:
 
 
 def create_parser():
-    parser = argparse.ArgumentParser(description='ROS RGB-D detection without grasp estimation.',
+    parser = argparse.ArgumentParser(description='Calibrated ROS RGB-D detection and DINOv3 geometric grasp planning for M0609/RG2.',
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument('--model', choices=('sam2', 'fastsam', 'sam3'), default='sam2')
     parser.add_argument('--variant', help='Default: sam2.1_small or FastSAM-s.')
@@ -300,12 +385,14 @@ def create_parser():
     parser.add_argument('--coarse-sim', type=float, default=.50)
     parser.add_argument('--min-score', type=float, default=.25)
     parser.add_argument('--margin', type=float, default=.025)
-    parser.add_argument('--merge-step', type=float, default=.015)
+    parser.add_argument('--merge-step', type=float, default=0.)
     parser.add_argument('--merge-span', type=float, default=.10)
     parser.add_argument('--depth-percentile', type=float, default=50)
     parser.add_argument('--minimum-depth', type=float, default=.2)
     parser.add_argument('--gripper-mask', type=Path, help='Optional measured real-camera gripper mask PNG.')
     parser.add_argument('--no-background-filter', dest='background_filter', action='store_false')
+    parser.add_argument('--background-filter', action='store_true', help='Opt in to structural-plane mask rejection.')
+    parser.set_defaults(background_filter=False)
     parser.add_argument('--categories', type=Path, default=package_resource('upper_categories.json'))
     parser.add_argument('--category-map', type=Path)
     parser.add_argument('--region-rear', type=float, default=.15)
@@ -316,4 +403,13 @@ def create_parser():
     parser.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')
     parser.add_argument('--motion-timeout', type=float, default=120)
     parser.add_argument('--settle', type=float, default=.5)
+    parser.add_argument('--grasp', action='store_true', help='Scan -> scan 2 -> actual pre-grasp RGB-D -> final grasp plans.')
+    parser.add_argument('--pick', action='store_true', help='Execute the final grasp, lift 10 mm and retreat 150 mm; implies --grasp/--scan.')
+    parser.add_argument('--grasp-backend', choices=('dino',), default='dino')
+    parser.add_argument('--top-k', type=int, default=3)
+    parser.add_argument('--positions', type=int, default=30)
+    parser.add_argument('--grasp-frames', type=int, default=5)
+    parser.add_argument('--shelf-normal', type=float, nargs=3, default=(0., 1., 0.), metavar=('X', 'Y', 'Z'))
+    parser.add_argument('--gripper-ip', default='192.168.1.1')
+    parser.add_argument('--gripper-port', type=int, default=502)
     return parser

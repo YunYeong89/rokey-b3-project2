@@ -27,11 +27,11 @@ import clip
 class Sam2Segmenter:
     """SAM2 자동 분할 (sam2/eval.py와 같은 기본값)."""
 
-    def __init__(self, variant, device):
+    def __init__(self, variant, device, points_per_side=32):
         from eval import SAM2Evaluator
         self.evaluator = SAM2Evaluator(argparse.Namespace(
             model=variant or "sam2.1_tiny", device=device, conf=0.8,
-            stability_thresh=0.95, points_per_side=16, points_per_batch=16,
+            stability_thresh=0.95, points_per_side=points_per_side, points_per_batch=16,
         ))
 
     def __call__(self, rgb):

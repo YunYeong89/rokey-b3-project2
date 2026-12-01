@@ -27,7 +27,15 @@ class RG():
         self.open_connection()
 
     def open_connection(self):
-        self.client.connect()
+        if not self.client.connect():
+            raise ConnectionError('Could not connect to the RG gripper')
+
+    def status_word(self):
+        """Read the RG motion, grip and safety bits without printing or discarding errors."""
+        result = self.client.read_holding_registers(address=268, count=1, slave=65)
+        if result.isError():
+            raise ConnectionError(f'RG gripper read failed (reg 268): {result}')
+        return result.registers[0]
 
     def close_connection(self):
         self.client.close()

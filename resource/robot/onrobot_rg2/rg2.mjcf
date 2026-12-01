@@ -1,0 +1,78 @@
+<mujoco model="rg2">
+  <compiler angle="radian" meshdir="assets" />
+  <option integrator="implicitfast" cone="elliptic" impratio="10" />
+  <default>
+    <default class="visual">
+      <geom contype="0" conaffinity="0" group="2" />
+    </default>
+    <default class="collision">
+      <geom contype="0" group="3" />
+      <default class="pad">
+        <geom type="box" size="0.009 0.002 0.012" pos="0 0.0174 0.040" mass="0" friction="1.0 0.02 0.0002" condim="4" solimp="0.95 0.99 0.001" solref="0.004 1" priority="1" rgba="0.15 0.15 0.15 1" />
+      </default>
+    </default>
+  </default>
+  <asset>
+    <mesh name="base_link_collision" content_type="model/stl" file="base_link_collision.stl" />
+    <mesh name="outer_knuckle_collision" content_type="model/stl" file="outer_knuckle_collision.stl" />
+    <mesh name="inner_knuckle_collision" content_type="model/stl" file="inner_knuckle_collision.stl" />
+    <mesh name="inner_finger_collision" content_type="model/stl" file="inner_finger_collision.stl" />
+  </asset>
+  <worldbody>
+    <body name="mount" gravcomp="1">
+      <body name="base_link" quat="0.499998 0.5 0.500002 0.5" gravcomp="1">
+        <inertial pos="0 0 0" quat="0.820473 0.339851 -0.17592 0.424708" mass="0.546" diaginertia="0.00078156 0.00077922 0.00077922" />
+        <geom class="collision" type="mesh" mesh="base_link_collision" />
+        <site name="pinch" pos="0 0 0.2335" type="sphere" group="5" size="0.005" />
+        <body name="left_outer_knuckle" pos="0 -0.017178 0.125797" gravcomp="1">
+          <inertial pos="0 0 0" quat="0.820473 0.339851 -0.17592 0.424708" mass="0.039" diaginertia="0.00078156 0.00077922 0.00077922" />
+          <joint name="finger_joint" range="-0.558505 0.785398" actuatorgravcomp="true" damping="2.11011" axis="-1 0 0" />
+          <geom class="collision" type="mesh" mesh="outer_knuckle_collision" />
+          <body name="left_inner_finger" pos="0 -0.039592 0.038177" gravcomp="1">
+            <inertial pos="0 0 0" quat="0.820473 0.339851 -0.17592 0.424708" mass="0.039" diaginertia="0.00078156 0.00077922 0.00077922" />
+            <joint name="left_inner_finger_joint" range="-0.872665 0.872665" actuatorfrcrange="-1000 1000" axis="1 0 0" />
+            <geom class="collision" type="mesh" mesh="inner_finger_collision" />
+            <geom name="left_pad" class="pad" />
+          </body>
+        </body>
+        <body name="left_inner_knuckle" pos="0 -0.007678 0.142297" gravcomp="1">
+          <inertial pos="0 0 0" quat="0.820473 0.339851 -0.17592 0.424708" mass="0.039" diaginertia="0.00078156 0.00077922 0.00077922" />
+          <joint name="left_inner_knuckle_joint" range="-0.785398 0.785398" actuatorfrcrange="-1000 1000" axis="1 0 0" />
+          <geom class="collision" type="mesh" mesh="inner_knuckle_collision" />
+        </body>
+        <body name="right_outer_knuckle" pos="0 0.017178 0.125797" quat="0 0 0 1" gravcomp="1">
+          <inertial pos="0 0 0" quat="0.820473 0.339851 -0.17592 0.424708" mass="0.039" diaginertia="0.00078156 0.00077922 0.00077922" />
+          <joint name="right_outer_knuckle_joint" range="-0.785398 0.785398" damping="2.11011" axis="1 0 0" />
+          <geom class="collision" type="mesh" mesh="outer_knuckle_collision" />
+          <body name="right_inner_finger" pos="0 -0.039592 0.038177" gravcomp="1">
+            <inertial pos="0 0 0" quat="0.820473 0.339851 -0.17592 0.424708" mass="0.039" diaginertia="0.00078156 0.00077922 0.00077922" />
+            <joint name="right_inner_finger_joint" range="-0.872665 0.872665" actuatorfrcrange="-1000 1000" axis="1 0 0" />
+            <geom class="collision" type="mesh" mesh="inner_finger_collision" />
+            <geom name="right_pad" class="pad" />
+          </body>
+        </body>
+        <body name="right_inner_knuckle" pos="0 0.007678 0.142297" quat="0 0 0 -1" gravcomp="1">
+          <inertial pos="0 0 0" quat="0.820473 0.339851 -0.17592 0.424708" mass="0.039" diaginertia="0.00078156 0.00077922 0.00077922" />
+          <joint name="right_inner_knuckle_joint" range="-0.785398 0.785398" actuatorfrcrange="-1000 1000" axis="1 0 0" />
+          <geom class="collision" type="mesh" mesh="inner_knuckle_collision" />
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="split">
+      <joint joint="finger_joint" coef="0.5" />
+      <joint joint="right_outer_knuckle_joint" coef="-0.5" />
+    </fixed>
+  </tendon>
+  <equality>
+    <joint joint1="left_inner_knuckle_joint" joint2="finger_joint" polycoef="0 -1 0 0 0" solimp="0.95 0.99 0.001" solref="0.005 1" />
+    <joint joint1="left_inner_finger_joint" joint2="finger_joint" solimp="0.95 0.99 0.001" solref="0.005 1" />
+    <joint joint1="right_outer_knuckle_joint" joint2="finger_joint" polycoef="0 -1 0 0 0" solimp="0.95 0.99 0.001" solref="0.005 1" />
+    <joint joint1="right_inner_knuckle_joint" joint2="finger_joint" polycoef="0 -1 0 0 0" solimp="0.95 0.99 0.001" solref="0.005 1" />
+    <joint joint1="right_inner_finger_joint" joint2="finger_joint" solimp="0.95 0.99 0.001" solref="0.005 1" />
+  </equality>
+  <actuator>
+    <general name="fingers_actuator" tendon="split" ctrlrange="0 255" forcerange="-3.57 3.57" biastype="affine" gainprm="7.061657" biasprm="-748.3520 -1339.92" />
+  </actuator>
+</mujoco>

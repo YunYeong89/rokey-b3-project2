@@ -1,0 +1,210 @@
+"""DINOv3 heatmaps, RGB-D fusion and collision-checked M0609/RG2 grasp plans."""
+from argparse import Namespace
+from dataclasses import dataclass
+
+import cv2
+import mujoco
+import numpy as np
+import open3d as o3d
+import open3d.core as o3c
+
+from vision_project.model_loader import load_affordance
+from vision_project.robot import CameraGeometry, ModelKinematics, GRIPPER_BASE
+from vision_project.planning import (GraspPlanner, PlanningScene, scene_clouds, geom_points,
+                                     fingers, within, PRE, LIFT, STEPS, COARSE, ARM_GAP, PATH_SAMPLES)
+
+SCENE_DEPTH = 1.5
+
+
+@dataclass
+class AffordanceResult:
+    points: np.ndarray
+    normals: np.ndarray
+    affordance: np.ndarray
+    grasps: np.ndarray
+    regions: int
+    latency: dict
+
+
+class PointCloudProcessor:
+    """공식 test_grasp_single.py 전처리: outlier 제거 → normal 추정·카메라 방향 정렬 → voxel 다운샘플(normal 평균 후 재정규화).
+    공식 voxel_down_sample의 테이블 높이(z 0.051~0.065) normal 보정은 pybullet 장면 전용이라 뺐습니다."""
+
+    def __init__(self, voxel, camera):
+        self.voxel, self.camera = voxel, np.asarray(camera, dtype=np.float64)
+
+    def __call__(self, points):
+        """(N, 3) m → 다운샘플 점 (M, 3), 단위 normal (M, 3) float32."""
+        pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points))
+        pcd, _ = pcd.remove_statistical_outlier(nb_neighbors=30, std_ratio=4.0)
+        pcd, _ = pcd.remove_radius_outlier(nb_points=30, radius=0.03)
+        pcd.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=0.04, max_nn=30))
+        pcd.orient_normals_consistent_tangent_plane(30)
+        pcd.orient_normals_towards_camera_location(self.camera)
+        pcd = pcd.voxel_down_sample(self.voxel)
+        normals = np.asarray(pcd.normals)
+        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+        return np.asarray(pcd.points, dtype=np.float32), normals.astype(np.float32)
+
+
+def fuse(rgb, depths, mask, gripper, intrinsics, base_camera, voxel):
+    """TSDF-fuse the masked RGB-D frames (gripper pixels removed per frame) in a voxel block grid and return the
+    colored isosurface points (base frame) seen in at least half of the frames, sorted by position rounded to
+    1 um: the grid's output order (and sub-um float noise) changes between runs, and OrbitGrasp's normal
+    orientation and FPS start depend on the order.
+    The tensor VoxelBlockGrid is used because the legacy ScalableTSDFVolume of Open3D 0.20 extracts no points."""
+    grid = o3d.t.geometry.VoxelBlockGrid(attr_names=('tsdf', 'weight', 'color'), attr_dtypes=(o3c.float32,) * 3,
+                                         attr_channels=(1, 1, 3), voxel_size=voxel, block_resolution=8,
+                                         block_count=4000)
+    fx, fy, cx, cy = intrinsics
+    K = o3c.Tensor([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], o3c.float64)
+    E = o3c.Tensor(np.linalg.inv(base_camera), o3c.float64)  # extrinsic = camera <- base
+    color = o3d.t.geometry.Image(o3c.Tensor(rgb.astype(np.float32) / 255))
+    for depth in depths:
+        image = o3d.t.geometry.Image(o3c.Tensor(np.where(mask & ~gripper(depth), depth, 0).astype(np.float32)))
+        blocks = grid.compute_unique_block_coordinates(image, K, E, depth_scale=1.0, depth_max=3.0,
+                                                       trunc_voxel_multiplier=5.0)
+        grid.integrate(blocks, image, color, K, E, depth_scale=1.0, depth_max=3.0, trunc_voxel_multiplier=5.0)
+    cloud = grid.extract_point_cloud(weight_threshold=0.5 * len(depths)).to_legacy()
+    points, colors = np.asarray(cloud.points), np.asarray(cloud.colors)
+    order = np.lexsort(points.round(6).T)  # select_by_index would keep the original order
+    cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points[order]))
+    cloud.colors = o3d.utility.Vector3dVector(colors[order])
+    return cloud
+
+
+def measured(depths, gripper, intrinsics, base_camera, stride=2, region=None):
+    """Base-frame points of every stride-th pixel (in region (H, W) when given) with a median depth over the frames
+    under SCENE_DEPTH, minus the gripper: the surfaces the planning scene is built from (the stand, the wall and every
+    object alike)."""
+    depth = np.ma.median(np.ma.masked_equal(np.stack(depths), 0), axis=0).filled(0).astype(np.float32)
+    keep = np.zeros(depth.shape, bool)
+    keep[::stride, ::stride] = True
+    if region is not None:
+        keep &= region
+    v, u = np.nonzero(keep & (depth > 0) & (depth < SCENE_DEPTH) & ~gripper(depth))
+    return CameraGeometry.pixel_to_camera(u, v, depth[v, u], intrinsics) @ base_camera[:3, :3].T + base_camera[:3, 3]
+
+
+
+class GripperMask:
+    """Project the calibrated RG2 collision geometry over its full finger stroke."""
+    def __init__(self, kinematics, intrinsics, shape, measured=None):
+        model, data = kinematics.model, mujoco.MjData(kinematics.model)
+        _, names, states, _, _ = fingers()
+        addresses = [model.joint(name).qposadr[0] for name in names]
+        root = model.body(GRIPPER_BASE).id
+        geoms = [g for g in range(model.ngeom) if model.geom_group[g] == 3 and within(model, model.geom_bodyid[g], root)]
+        camera = kinematics.base_camera(np.zeros(6))
+        inverse = np.linalg.inv(camera)
+        fx, fy, cx, cy = intrinsics
+        region, far = np.zeros(shape, np.uint8), .2
+        for q in states:
+            data.qpos[addresses] = q
+            mujoco.mj_kinematics(model, data)
+            for geom in geoms:
+                local = geom_points(model, data, geom) @ inverse[:3, :3].T + inverse[:3, 3]
+                local = local[local[:, 2] > .01]
+                if len(local) < 3:
+                    continue
+                far = max(far, float(local[:, 2].max()))
+                uv = local[:, :2]/local[:, 2:]*[fx, fy]+[cx, cy]
+                hull = cv2.convexHull(np.clip(uv, -1e6, 1e6).astype(np.int32))
+                cv2.fillConvexPoly(region, hull, 1)
+        self.region = cv2.dilate(region, np.ones((17, 17), np.uint8)) > 0
+        if measured is not None:
+            if measured.shape != shape:
+                raise ValueError('Gripper mask resolution does not match the RGB-D stream')
+            self.region = measured
+        self.near = far+.03
+
+    def __call__(self, depth):
+        return (depth < self.near) & (self.region | (depth > 0))
+
+
+class GraspEngine:
+    """Keep perception in calibrated base meters and expose controller poses only at the boundary."""
+    def __init__(self, args, geometry):
+        self.args, self.geometry = args, geometry
+        self.tf = ModelKinematics(geometry)
+        self.planner = GraspPlanner(self.tf, args.top_k, 'shelf', args.shelf_normal)
+        self.pipeline, self.gripper, self.scene = None, None, None
+        self.stats = {}
+
+    def configure(self, intrinsics, shape, perception):
+        if self.gripper is None or self.gripper.region.shape != shape:
+            self.gripper = GripperMask(self.tf, intrinsics, shape, perception.gripper_region)
+            perception.gripper_region = self.gripper.region
+            perception.args.minimum_depth = max(perception.args.minimum_depth, self.gripper.near)
+
+    def surfaces(self, depths, intrinsics, pose, stride=2):
+        return measured(depths, self.gripper, intrinsics, self.geometry.base_camera(pose), stride=stride)
+
+    def observation_validator(self, depths, intrinsics, pose, joints):
+        surfaces = self.surfaces(depths, intrinsics, pose, stride=8)
+        scene = PlanningScene([(surfaces, self.geometry.base_camera(pose)[:3, 3], COARSE, -1)], self.tf.tcp_camera)
+        start = scene.arm(joints, ARM_GAP)[1]
+        from vision_project.robot import eased
+        return lambda q: all(GraspPlanner.clear(scene, eased(joints, q, s), ARM_GAP, start)
+                             for s in np.linspace(1, 0, PATH_SAMPLES))
+
+    def plan(self, rgb, depths, result, intrinsics, pose, joints, region=None, far=None, observe_only=False):
+        if self.pipeline is None:
+            self.pipeline = load_affordance().AffordancePipeline(Namespace(
+                device=self.args.device, voxel=.0055, camera=np.zeros(3), top_k=self.args.positions, spacing=.02))
+        base_camera = self.geometry.base_camera(pose)
+        camera = base_camera[:3, 3]
+        self.pipeline.processor.camera = camera
+        objects = []
+        for label, ownership in zip(result.labels, result.masks):
+            mask = cv2.erode(ownership.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+            if region is not None:
+                v, u = np.nonzero(mask & np.isfinite(depths[0]) & (depths[0] > 0))
+                points = self.geometry.mask_to_base(depths[0], mask, intrinsics, pose)
+                valid = ((points >= region[0]) & (points <= region[1])).all(1)
+                mask[:] = False
+                mask[v[valid], u[valid]] = True
+            cloud = fuse(rgb, depths, mask, self.gripper, intrinsics, base_camera, .002)
+            if len(cloud.points) < 100:
+                continue
+            self.pipeline.view = rgb, mask, intrinsics, base_camera
+            try:
+                prediction = self.pipeline(np.asarray(cloud.points))
+            except ValueError:
+                continue
+            objects.append((label, cloud, prediction, ownership))
+        if not objects:
+            return []
+        surfaces = measured(depths, self.gripper, intrinsics, base_camera)
+        own = [measured(depths, self.gripper, intrinsics, base_camera, region=mask) for *_, mask in objects]
+        self.scene = PlanningScene(scene_clouds(surfaces, camera, [np.asarray(c.points) for _, c, *_ in objects],
+                                               far, own, round_ownership=True), self.tf.tcp_camera)
+        plans = []
+        self.stats = {}
+        for owner, (label, cloud, prediction, ownership) in enumerate(objects):
+            target = np.asarray(cloud.points)
+            poses = self.planner(self.scene, prediction, owner, target, camera, joints, observe_only=observe_only)
+            self.stats[label] = dict(self.planner.stats)
+            for rank, grasp in enumerate(poses, 1):
+                grasp.terms.update(backend='dino', mode='body', rank=rank, label=label, owner=owner,
+                                   pick_allowed=not observe_only)
+                plans.append(grasp)
+        return plans
+
+    @staticmethod
+    def best(plans):
+        return max(plans, key=lambda plan: (-plan.terms['rank'], plan.score-plan.terms['heat']), default=None)
+
+    def payload(self, plans):
+        rows = []
+        for plan in plans:
+            pre = plan.tcp.copy()
+            pre[:3, 3] -= PRE*plan.tcp[:3, 2]
+            rows.append(dict(label=plan.terms['label'], rank=plan.terms['rank'], backend='dino',
+                tcp_mm_zyz_deg=self.tf.controller_pose(plan.tcp), pre_mm_zyz_deg=self.tf.controller_pose(pre),
+                center_mm=(plan.center*1000).tolist(), width_mm=plan.terms['width_m']*1000,
+                opening_mm=plan.gap*1000, approach_base=plan.tcp[:3, 2].tolist(),
+                lift_mm=LIFT*1000, retreat_mm=PRE*1000, pick_allowed=plan.terms['pick_allowed'],
+                pre_joints_deg=np.degrees(plan.pre).tolist(), reach_joints_deg=np.degrees(plan.reach).tolist(),
+                leave_joints_deg=np.degrees(plan.leave).tolist(), terms=plan.terms))
+        return rows

@@ -1,0 +1,5 @@
+# Source and checkpoints are mounted by docker/run.sh; only dependency metadata is baked in.
+*
+!requirements.txt
+!docker/
+!docker/Dockerfile

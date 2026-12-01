@@ -48,3 +48,14 @@ def load_sam3():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+@lru_cache(maxsize=1)
+def load_affordance():
+    """Load the DINOv3 grasp heatmap without OrbitGrasp or simulator imports."""
+    path = MODEL_DIR / 'DINOv3' / 'affordance.py'
+    spec = importlib.util.spec_from_file_location('_vision_project_affordance', path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module

@@ -1,0 +1,102 @@
+<mujoco model="m0609">
+  <compiler angle="radian" meshdir="assets" />
+  <option integrator="implicitfast" cone="elliptic" impratio="10" />
+  <default>
+    <default class="visual">
+      <geom contype="0" conaffinity="0" group="2" />
+      <default class="d435i">
+        <geom type="mesh" mass="0" />
+      </default>
+    </default>
+    <default class="collision">
+      <geom contype="0" group="3" />
+    </default>
+  </default>
+  <asset>
+    <model name="rg2" file="../onrobot_rg2/rg2.mjcf" content_type="text/xml" />
+    <mesh name="MF0609_0_0_collision" content_type="model/stl" file="MF0609_0_0_collision.stl" />
+    <mesh name="MF0609_1_0_collision" content_type="model/stl" file="MF0609_1_0_collision.stl" />
+    <mesh name="MF0609_2_0_collision" content_type="model/stl" file="MF0609_2_0_collision.stl" />
+    <mesh name="MF0609_2_1_collision" content_type="model/stl" file="MF0609_2_1_collision.stl" />
+    <mesh name="MF0609_2_2_collision" content_type="model/stl" file="MF0609_2_2_collision.stl" />
+    <mesh name="MF0609_3_0_collision" content_type="model/stl" file="MF0609_3_0_collision.stl" />
+    <mesh name="MF0609_4_0_collision" content_type="model/stl" file="MF0609_4_0_collision.stl" />
+    <mesh name="MF0609_4_1_collision" content_type="model/stl" file="MF0609_4_1_collision.stl" />
+    <mesh name="MF0609_5_0_collision" content_type="model/stl" file="MF0609_5_0_collision.stl" />
+    <mesh name="MF0609_6_0_collision" content_type="model/stl" file="MF0609_6_0_collision.stl" />
+  </asset>
+  <worldbody>
+    <body name="base_link" gravcomp="1">
+      <inertial pos="-2.8e-05 -0.006045 0.038403" quat="0.49244 0.508157 -0.507966 0.491172" mass="3.18" diaginertia="0.0200634 0.017789 0.0111255" />
+      <geom class="collision" quat="1 0 0 0" type="mesh" mesh="MF0609_0_0_collision" />
+      <body name="link_1" pos="0 0 0.1345" gravcomp="1">
+        <inertial pos="7.2e-05 0.036227 -0.003417" quat="0.664592 0.747202 0.00267557 -0.000797033" mass="5.02" diaginertia="0.0261951 0.0230285 0.0168144" />
+        <joint name="joint_1" range="-6.2832 6.2832" actuatorfrcrange="-163 163" actuatorgravcomp="true" armature="0.1" />
+        <geom class="collision" type="mesh" mesh="MF0609_1_0_collision" />
+        <body name="link_2" pos="0 0.0062 0" quat="0.499898 -0.500102 -0.5 -0.5" gravcomp="1">
+          <inertial pos="0.20447 2.6e-05 0.16005" quat="0.501219 0.498426 0.500493 0.499858" mass="8.04" diaginertia="0.30084 0.298981 0.0267416" />
+          <joint name="joint_2" range="-6.2832 6.2832" actuatorfrcrange="-163 163" actuatorgravcomp="true" armature="0.1" />
+          <geom class="collision" pos="-6.59195e-17 1.74701e-19 -5.82867e-16" quat="1 0 0 0" type="mesh" mesh="MF0609_2_0_collision" />
+          <geom class="collision" pos="-1.38778e-15 1.82146e-17 -1.05471e-15" quat="1 0 0 0" type="mesh" mesh="MF0609_2_1_collision" />
+          <geom class="collision" pos="-1.05471e-15 -3.12485e-17 -4.44089e-16" quat="1 0 0 0" type="mesh" mesh="MF0609_2_2_collision" />
+          <body name="link_3" pos="0.411 0 0" quat="0.707035 0 0 0.707179" gravcomp="1">
+            <inertial pos="-2.2e-05 -0.006867 0.043445" quat="0.749263 -0.0711267 0.0625163 0.655468" mass="3.6" diaginertia="0.0184311 0.0183404 0.0130695" />
+            <joint name="joint_3" range="-2.618 2.618" actuatorfrcrange="-96 96" actuatorgravcomp="true" armature="0.1" />
+            <geom class="collision" quat="1 0 0 0" type="mesh" mesh="MF0609_3_0_collision" />
+            <body name="link_4" pos="0 -0.368 0" quat="0.707035 0.707179 0 0" gravcomp="1">
+              <inertial pos="4e-05 0.097079 -0.10981" quat="0.684585 -0.176984 0.177087 0.684587" mass="3.57" diaginertia="0.0820767 0.08035 0.0136913" />
+              <joint name="joint_4" range="-6.2832 6.2832" actuatorfrcrange="-50 50" actuatorgravcomp="true" armature="0.1" />
+              <geom class="collision" pos="9.79255e-18 -3.05311e-16 8.04912e-16" quat="1 0 0 0" type="mesh" mesh="MF0609_4_0_collision" />
+              <geom class="collision" pos="-2.87991e-20 -4.71845e-16 2.94903e-17" quat="1 0 0 0" type="mesh" mesh="MF0609_4_1_collision" />
+              <body name="link_5" quat="0.707035 -0.707179 0 0" gravcomp="1">
+                <inertial pos="-6.8e-05 0.003827 0.031969" quat="0.998469 0.0548961 -0.000443461 0.00670252" mass="2.83" diaginertia="0.0142753 0.0126184 0.00848208" />
+                <joint name="joint_5" range="-6.2832 6.2832" actuatorfrcrange="-50 50" actuatorgravcomp="true" armature="0.1" />
+                <geom class="collision" quat="1 0 0 0" type="mesh" mesh="MF0609_5_0_collision" />
+                <body name="link_6" pos="0 -0.121 0" quat="0.707035 0.707179 0 0" gravcomp="1">
+                  <inertial pos="-3e-05 -4.5e-05 -0.0539" quat="0.963897 0.266271 -0.00109467 0.000577054" mass="1.16" diaginertia="0.00802262 0.00540366 0.00538672" />
+                  <joint name="joint_6" range="-6.2832 6.2832" actuatorfrcrange="-50 50" actuatorgravcomp="true" armature="0.1" />
+                  <geom class="collision" quat="1 0 0 0" type="mesh" mesh="MF0609_6_0_collision" />
+                  <body name="tool0" quat="3.17467e-11 0.707107 -3.17467e-11 0.707107" gravcomp="1">
+                    <site name="attachment_site" />
+                    <body name="bracket" pos="-0.002 0 -0.01" quat="0.5 0.5 -0.5 0.5" gravcomp="1">
+                      <inertial pos="0.008391 -0.000676 0.021166" mass="0.07145" diaginertia="0.00008795 0.00014089 0.0000545" />
+                      <geom name="bracket_collision" class="collision" type="box" pos="0 0 0.060499" size="0.0474925 0.005725 0.060499" />
+                    </body>
+                    <body name="wrist_camera_link" pos="0.0236 -0.0625 0.0075" quat="0.707107 0.707107 0 0" gravcomp="1">
+                      <inertial pos="0 -0.0175 0" mass="0.072" diaginertia="0.00005 0.00001 0.00005" />
+                      <geom name="wrist_camera_collision" class="collision" type="box" pos="0 -0.0175 0" size="0.012525 0.045 0.0125" />
+                      <body name="wrist_camera_housing" pos=".0043 -.0175 0" quat=".5 .5 .5 .5">
+                        </body>
+                      <body name="wrist_camera_color_frame" pos="0 .015 0">
+                        <body name="wrist_camera_color_optical_frame" quat=".5 -.5 .5 -.5">
+                          <camera name="wrist_color" quat="0 1 0 0" resolution="640 480" sensorsize="1 1" focalpixel="620.8038523 625.2213755" />
+                        </body>
+                      </body>
+                      <body name="wrist_camera_depth_frame" pos="0 0 0">
+                        <body name="wrist_camera_depth_optical_frame" quat=".5 -.5 .5 -.5">
+                          <camera name="wrist_depth" quat="0 1 0 0" resolution="640 480" sensorsize="1 1" focalpixel="404.6515681 389.6743151" />
+                        </body>
+                      </body>
+                    </body>
+                    <frame name="gripper_mount" pos="0.004 0 0" quat="0 1 0 0">
+                      <attach model="rg2" body="mount" prefix="rg2_" />
+                    </frame>
+                  </body>
+                  <site name="controller_tcp" pos="0 0 0.2375" group="5" size="0.001" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <general name="joint_1" joint="joint_1" ctrlrange="-6.2832 6.2832" input="pos" biastype="affine" gainprm="16300" biasprm="0 -16300 -154.848" />
+    <general name="joint_2" joint="joint_2" ctrlrange="-6.2832 6.2832" input="pos" biastype="affine" gainprm="16300" biasprm="0 -16300 -318.784" />
+    <general name="joint_3" joint="joint_3" ctrlrange="-2.618 2.618" input="pos" biastype="affine" gainprm="9600" biasprm="0 -9600 -110.194" />
+    <general name="joint_4" joint="joint_4" ctrlrange="-6.2832 6.2832" input="pos" biastype="affine" gainprm="5000" biasprm="0 -5000 -55.3174" />
+    <general name="joint_5" joint="joint_5" ctrlrange="-6.2832 6.2832" input="pos" biastype="affine" gainprm="5000" biasprm="0 -5000 -48.374" />
+    <general name="joint_6" joint="joint_6" ctrlrange="-6.2832 6.2832" input="pos" biastype="affine" gainprm="5000" biasprm="0 -5000 -45.8638" />
+  </actuator>
+</mujoco>
