@@ -1,4 +1,4 @@
-"""pickplace_sam3 쪽 연결 시험 (로봇 · 카메라 없이) — 순서표 정렬과 기존 모드가 그대로인지
+"""pickplace_sam2 쪽 연결 시험 (로봇 · 카메라 없이) — 순서표 정렬과 기존 모드가 그대로인지
 
   cd pickplace_LLM && python3 -m pytest packing_planner/tests -q
 """
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))       # pickplace_LLM
-sys.path.insert(0, os.path.join(ROOT, "pickplace_sam3"))
+sys.path.insert(0, os.path.join(ROOT, "pickplace_sam2"))
 sys.path.append(ROOT)
 np = pytest.importorskip("numpy")
 pytest.importorskip("scipy")

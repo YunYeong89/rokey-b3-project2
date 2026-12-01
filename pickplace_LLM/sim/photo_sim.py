@@ -8,7 +8,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PP_DIR = os.path.join(HERE, "..", "pickplace_sam3")
+PP_DIR = os.path.join(HERE, "..", "pickplace_sam2")
 sys.path.insert(0, PP_DIR)
 import config                                                     # noqa: E402
 
@@ -28,7 +28,7 @@ config.PRODUCT_SPECS["pepero"]["size"] = (88, 22, 160)
 config.PRODUCT_SPECS["snack_bag"]["size"] = (90, 40, 115)
 
 # 바꿔 보기: PHOTO_BAG="x,y" (상자 중심), PHOTO_BAG_WALL=높이 (상자 옆면, 안 바닥에서)
-#            PHOTO_BAG=파일.json → RealSense + SAM 으로 인식해 저장한 봉투 (pickplace_sam3/data/bag_rect.json)
+#            PHOTO_BAG=파일.json → RealSense + SAM 으로 인식해 저장한 봉투 (pickplace_sam2/data/bag_rect.json)
 #            PHOTO_BAG_SIZE="200,150" · PHOTO_BAG_YAW=89.3 (긴 쪽이 base x 축과 이루는 각)
 if os.environ.get("PHOTO_BAG", "").endswith(".json"):
     import json

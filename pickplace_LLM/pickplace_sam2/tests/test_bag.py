@@ -1,5 +1,5 @@
 """봉투 인식 (vision/bag.py) — 구겨진 가상 봉투를 RealSense 처럼 찍어서 (SAM 은 가짜 마스크, 로봇 · 카메라 없이)
-  cd pickplace_sam3 && python3 -m pytest tests -q"""
+  cd pickplace_sam2 && python3 -m pytest tests -q"""
 import json
 import math
 import os

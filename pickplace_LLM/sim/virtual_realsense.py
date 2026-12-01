@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 import config
-import collision as COL
+import depth_fit as DF
 import motion_plan as MP
 from logic import sim_world as W
 from robot import sim_arm as SA
@@ -151,15 +151,19 @@ class VirtualRealSense:
         if what == "box":
             tgt = (cx, cy, 130.0)
             a = math.atan2(cy, cx)
+            down = [((cx, cy, z), (cx, cy, 0.0), (math.cos(b), math.sin(b), 0)) for z in (640, 610, 580, 550, 670)
+                    for b in (a, a + math.pi, a + math.pi / 2, a - math.pi / 2)]          # 상자 바로 위에서 수직으로 (먼저)
             cands = [((cx - k * math.cos(a), cy - k * math.sin(a), z), tgt, (math.cos(a), math.sin(a), 0)) for z in (720, 680, 640, 600)
                      for k in (60, 110, 160, 210, 260)]
         elif what == "upper":
-            cands = [((x, y, z), (30.0, -850.0, 280.0), (0, 0, 1)) for y in (-120, -160, -200, -60) for z in (520, 470, 560) for x in (30, 0, 80)]
+            down, cands = [], [((x, y, z), (30.0, -850.0, 280.0), (0, 0, 1)) for y in (-120, -160, -200, -60) for z in (520, 470, 560) for x in (30, 0, 80)]
         else:
-            cands = [((x, y, z), (80.0, -860.0, -90.0), (0, 0, 1)) for y in (-230, -200, -170) for z in (290, 250, 210) for x in (130, 80, 40)]
+            down, cands = [], [((x, y, z), (80.0, -860.0, -90.0), (0, 0, 1)) for y in (-230, -200, -170) for z in (290, 250, 210) for x in (130, 80, 40)]
         obs = [MP.obstacle(s) for p in self.b.shelf.slots for s in self.b._left(p)]
         best = []                                                    # 닿는 자세 몇 개 중 대기 자세에서 가장 덜 움직이는 것
-        for pos, tgt, up in cands:
+        for pos, tgt, up in down + cands:
+            if best and tuple(pos[:2]) != tuple(tgt[:2]) and down:                        # 수직으로 되는 자세가 있으면 기울인 것은 안 봄
+                break
             M = look_at(np.array(pos, float), tgt, up) @ np.linalg.inv(geometry._GRIPPER2CAM)
             for q in self.b.planner.iks(M, near=config.JREADY, limit=4):
                 if self.b.planner.gap(q, SA.GRIPPER_OPEN, None, obs) >= 20:
@@ -197,14 +201,16 @@ class VirtualRealSense:
         img, depth, idx, keys = render(T, self.scene(), self.rng)
         return T, img, depth, idx, keys
 
-    def check_box(self, title="물건 집기 전"):
-        """상자 확인: 테두리 → 중앙 점 → 직사각형 (bag.py) + 안의 물건"""
+    def check_box(self, title="물건 집기 전", ask=None, name=None):
+        """상자 확인: 테두리 → 중앙 점 → 직사각형 (bag.py) + 안의 물건.
+        ask(H, us, vs) → (되나, [설명], 찾은 빈자리, 고른 자리): 깊이로 만든 높이 지도에서 빈 공간을 탐색 (self.answer) — 높이 지도를 오른쪽 위에 그림"""
         T, img, depth, idx, keys = self.shoot()
         posx = SA.matrix_to_pose(SA.fk(self.b.arm.q))
         kind = np.array([1 if k == "box" else 2 if isinstance(k, tuple) and k[0] == "in" else 0 for k in keys] + [0])[idx]
         mask = kind > 0
         P, ratio = bag.mask_points(mask, depth, INTR, posx)
         text, r = [], None
+        self.H = DF.height_map(P, config.BASKET_CENTER, math.radians(config.BASKET_YAW), config.BASKET_SIZE, config.BASKET_CENTER[2]) if len(P) else None
         try:
             if not len(P):
                 raise bag.BagError("상자 깊이를 못 읽음")
@@ -229,7 +235,14 @@ class VirtualRealSense:
             if isinstance(key, tuple) and key[0] == "in" and (idx == k).sum() > 60:
                 inside[key[1]] = inside.get(key[1], 0) + 1
         text.append("상자 안: " + (", ".join(f"{SHORT.get(p, self.b.info[p]['name'])} {n}개" for p, n in inside.items()) or "비어 있음"))
-        self.show("box_after" if inside else "box_before", f"[RealSense 확인] 상자 — {title}", text, img, depth, T, rect=r)
+        self.answer = (False, ["깊이를 못 읽음"], [], None) if self.H is None else ask(*self.H) if ask else (True, [], [], None)
+        if ask:
+            text = text[-1:] + ([f"깊이로 잰 가장 높은 곳 {np.nanmax(self.H[0]):.0f} mm (한도 {config.CONTAINER_MAX:.0f})"] if self.H is not None else []) + self.answer[1]
+            if self.H is not None:
+                pic = DF.picture(*self.H, self.answer[2], self.answer[3])
+                cv2.rectangle(pic, (0, 0), (pic.shape[1] - 1, pic.shape[0] - 1), (0, 255, 0) if self.answer[0] else (0, 0, 255), 2)
+                img[30:30 + pic.shape[0], WID - pic.shape[1] - 8:WID - 8] = pic
+        self.show(name or ("box_after" if inside else "box_before"), f"[RealSense 확인] 상자 — {title}", text, img, depth, T, rect=r)
         return r
 
     def check_shelf(self, shelf):

@@ -1,4 +1,4 @@
-"""LLM 으로 '담는 순서' 정하기 — 로봇·ROS·pickplace_sam3/config 에 의존하지 않음 (필요한 값은 전부 인자로 받음)
+"""LLM 으로 '담는 순서' 정하기 — 로봇·ROS·pickplace_sam2/config 에 의존하지 않음 (필요한 값은 전부 인자로 받음)
 
   inp = build_input(order, products, specs, bag)      # LLM 에 줄 입력 JSON (주문된 상품만)
   res = plan_order(order, products, specs, bag, fallback=order_sequence)
@@ -26,7 +26,7 @@ from datetime import datetime
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPT_FILE = os.path.join(HERE, "prompts", "system_ko.txt")
 LOG_FILE = os.path.join(HERE, "data", "plan_log.jsonl")
-ENV_PATH = os.path.join(HERE, "..", "LLM_sam3", ".env")    # LLM_sam3 의 명령 해석과 같은 키 파일
+ENV_PATH = os.path.join(HERE, "..", "LLM_sam2", ".env")    # LLM_sam2 의 명령 해석과 같은 키 파일
 
 DEFAULT_MODEL = "gpt-4o"
 DEFAULT_TIMEOUT = 20.0
@@ -39,7 +39,7 @@ DEFAULT_PACKING = {"rigid": False, "upright_only": False, "can_lie": False, "rol
 
 # ------------------------------------------------------------------ 입력
 def make_bag(size_mm, fill_height_mm, max_height_mm):
-    """봉투 정보 (pickplace_sam3/config 의 BASKET_SIZE, CONTAINER_DEPTH, CONTAINER_MAX)"""
+    """봉투 정보 (pickplace_sam2/config 의 BASKET_SIZE, CONTAINER_DEPTH, CONTAINER_MAX)"""
     return {"floor_mm": {"width": float(size_mm[0]), "depth": float(size_mm[1])},
             "fill_height_mm": float(fill_height_mm), "max_height_mm": float(max_height_mm)}
 
@@ -123,7 +123,7 @@ def _default_fallback(order, inp):
 
 # ------------------------------------------------------------------ OpenAI
 def load_api_key(env_path=None):
-    """LLM_sam3/.env (command_parser 와 같은 파일) → 없으면 환경변수 OPENAI_API_KEY"""
+    """LLM_sam2/.env (command_parser 와 같은 파일) → 없으면 환경변수 OPENAI_API_KEY"""
     env_path = env_path or ENV_PATH
     if os.path.exists(env_path):
         try:

@@ -257,7 +257,7 @@ def to_msgs(markers, frame, stamp):
 
 
 def compute(args):
-    """배치 계산 → 발행할 내용 (JSON 으로 저장할 수 있는 dict). 로봇 코드(pickplace_sam3)가 필요"""
+    """배치 계산 → 발행할 내용 (JSON 으로 저장할 수 있는 dict). 로봇 코드(pickplace_sam2)가 필요"""
     R = S.robot()
     info, extra = S.world(R)
     with S._patched(R, extra, args.bag, args.fragile_top_max):

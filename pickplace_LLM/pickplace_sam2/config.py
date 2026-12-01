@@ -2,7 +2,7 @@
 
   1. 상품 (pickup_web 의 products.json) + DINO 가 찾을 영어 이름
   2. 카메라 · Grounding DINO
-  2-1. 인식기 고르기 — SAM3 + DINOv3 (기본) / Grounding DINO / 팀원 코드
+  2-1. 인식기 고르기 — SAM2 + DINOv3 (기본) / Grounding DINO / 팀원 코드
   3. 로봇 · 그리퍼
   4. 위치 (매대 촬영 자세 / 봉투 촬영 자세 / 봉투 바닥 중심 / 봉투 깊이)  ← 예시값. teach.py 로 티칭하면 positions.json 이 우선 적용
   5. 집기 (깊이 보정, 접근 거리)
@@ -105,21 +105,22 @@ NMS_IOU = 0.6                  # (우선순위 집기) 이보다 많이 겹치�
 DINO_THREADS = 4               # CPU 스레드 수
 
 
-# ==================================================================== 2-1. 인식기 고르기 — Grounding DINO / SAM3 + DINOv3 / 팀원 코드
+# ==================================================================== 2-1. 인식기 고르기 — Grounding DINO / SAM2 + DINOv3 / 팀원 코드
 # 로봇 코드는 인식기가 무엇이든 같은 모양의 답(vision/detector.py 의 Box)만 받는다 → 여기 한 줄만 바꾸면 됨
-#   "sam3_dinov3" : SAM3 로 물건 나누기(마스크) + DINOv3 로 어느 상품인지 맞히기 (vision/sam3_dinov3.py, 갤러리 사진 필요)
+#   "sam2_dinov3" : Grounding DINO 상자 → SAM2 로 물건 나누기(마스크) + DINOv3 로 어느 상품인지 맞히기 (vision/sam2_dinov3.py, 갤러리 사진 필요)
 #   "gdino"       : Grounding DINO (원래 pickplace 방식, 위 2번 설정 — 갤러리 없이 바로 됨, 시뮬 검증 끝)
 #   "external"    : 팀원이 만든 인식 함수를 그대로 연결 (vision/external.py, 아래 EXTERNAL_DETECTOR)
 # 실행할 때 바꾸기: --detector gdino  또는  PICKPLACE_DETECTOR=gdino python3 main.py
-DETECTOR = os.environ.get("PICKPLACE_DETECTOR", "sam3_dinov3")
+DETECTOR = os.environ.get("PICKPLACE_DETECTOR", "sam2_dinov3")
 DEVICE = "auto"                # "auto" = GPU 있으면 cuda, 없으면 cpu  ("cuda", "cpu" 로 고정 가능)
 
-# --- SAM3 (물건 나누기) — Hugging Face transformers 의 Sam3Model (사용 승인 받은 계정으로 huggingface-cli login 필요)
-SAM3_MODEL = "facebook/sam3"
-SAM3_PROMPTS = ["can", "cup", "box", "bottle", "pack"]   # 일반 단어로 '물건'만 나눔 (상품 구분은 DINOv3 가 함)
-SAM3_THRESHOLD = 0.4           # 이 점수 이상인 물건만 (매대·봉투까지 잡히면 올리기)
-SAM3_MERGE_IOU = 0.6           # 여러 단어가 같은 물건을 잡았을 때: 마스크가 이 비율 넘게 겹치면 하나로
-SAM3_MAX_AREA = 0.25           # 사진의 이 비율보다 큰 마스크는 물건이 아님 (매대 판·벽)
+# --- SAM2 (물건 나누기) — SAM2 는 글자를 못 알아들어서, Grounding DINO(위 2번)가 일반 단어로 찾은 상자를 SAM2 에 준다 (승인 불필요)
+SAM2_MODEL = "facebook/sam2.1-hiera-tiny"   # 약 150MB. 더 정확하게: sam2.1-hiera-small / base-plus / large (봉투 인식도 이 모델)
+SAM2_PROMPTS = ["can", "cup", "box", "bottle", "pack", "snack"]   # 일반 단어로 '물건'만 찾음 (상품 구분은 DINOv3 가 함). snack: 과자 · 빼빼로 · 참치가 잘 잡힘 (매대 사진 확인)
+SAM2_THRESHOLD = 0.25          # Grounding DINO 점수가 이 이상인 상자만 (매대·봉투까지 잡히면 올리기)
+SAM2_MIN_IOU = 0.6             # SAM2 가 스스로 매긴 마스크 점수가 이 이상인 것만
+SAM2_MERGE_IOU = 0.6           # 여러 단어가 같은 물건을 잡았을 때: 마스크가 이 비율 넘게 겹치면 하나로
+SAM2_MAX_AREA = 0.25           # 사진의 이 비율보다 큰 마스크는 물건이 아님 (매대 판·벽)
 
 # --- DINOv3 (어느 상품인지) — 갤러리(상품별 참조 사진)와 특징 비교
 DINOV3_MODEL = "facebook/dinov3-vits16-pretrain-lvd1689m"   # 팀원이 쓰는 크기로 (vitb16, vitl16 …)
@@ -176,8 +177,7 @@ BASKET_YAW = 0.0                   # 봉투 가로 방향이 base x축과 이루
 #   못 찾으면 담기를 시작하지 않음 (BagError). 끄기: PICKPLACE_BAG_DETECT=0 (티칭한 자리를 그대로 씀)
 BAG_DETECT = os.environ.get("PICKPLACE_BAG_DETECT", "1") != "0"
 BAG_LONG, BAG_SHORT = 200.0, 150.0   # 직사각형 긴 쪽 · 짧은 쪽 (mm) — 상자 안쪽 200 x 150 (바깥 220 x 170 x 210)
-BAG_PROMPTS = ["white plastic bag"]  # 봉투를 찾을 말 (SAM3 · Grounding DINO)
-SAM2_MODEL = "facebook/sam2.1-hiera-tiny"   # SAM3 를 안 쓸 때 (승인 불필요, 약 150MB)
+BAG_PROMPTS = ["white plastic bag"]  # 봉투를 찾을 말 (Grounding DINO) → 테두리는 SAM2 (SAM2_MODEL)
 BAG_MIN_SCORE = 0.5                  # 상자 · 마스크 점수가 이 이상
 BAG_SHOTS = 3                        # 찍는 장수 (서로 맞는지 확인)
 BAG_MAX_SPREAD, BAG_MAX_TURN = 15.0, 12.0   # 장마다 중심(mm) · 방향(°) 차이가 이보다 크면 안 믿음
@@ -261,7 +261,7 @@ BIG_LENGTH_MM = 140                # 가장 긴 변이 이 이상 = 큰 물품
 # 상품별 무게(g)와 크기 (가로, 세로, 높이 mm) — ⚠️ 예시값입니다. 실제 상품을 재서 바꾸세요.
 #   크기는 봉투 안 자리 계산에, 높이는 쌓기·놓는 높이 계산에 쓴다 (높이는 매대에서 RealSense 로 잴 수 있으면 잰 값 사용)
 PRODUCT_SPECS = {
-    "tuna_can":    dict(weight=180, size=(85, 85, 45)),
+    "tuna_can":    dict(weight=180, size=(86, 86, 45)),   # 지름 86mm (실측)
     "spam_can":    dict(weight=340, size=(100, 60, 75)),
     "milk_pack":   dict(weight=215, size=(55, 55, 100)),
     "soap_box":    dict(weight=100, size=(90, 60, 35)),
@@ -284,7 +284,7 @@ DEFAULT_SPEC = dict(weight=100, size=(80, 80, 80))   # 표에 없는 상품
 # "weight":     예전 방식 — 찍기 전에 7번 표(무게·크기)만 보고 순서를 정함
 # "llm":        LLM(../packing_planner)이 주문 전체를 보고 담는 순서를 정함 → 매대는 near_heavy 처럼 한 번 찍고,
 #               순서표에서 'LLM 순서가 가장 앞선 상품' 부터 집음 (같은 상품끼리는 가까운 것부터). LLM 실패 시 weight 순서
-#               (--priority llm 으로도 고를 수 있음, OpenAI 키: ../LLM_sam3/.env 또는 OPENAI_API_KEY)
+#               (--priority llm 으로도 고를 수 있음, OpenAI 키: ../LLM_sam2/.env 또는 OPENAI_API_KEY)
 PICK_PRIORITY = "near_heavy"
 PRIORITIES = ("near_heavy", "weight", "llm")
 PLANNER_MODEL = "gpt-4o"           # llm 모드: 담는 순서를 정하는 모델

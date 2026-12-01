@@ -3,7 +3,7 @@
   python3 -m packing_planner "cola=2,egg_pack=1,snack_bag=1,spam_can=1"
   python3 -m packing_planner --dry "cola=2,egg_pack=1"     # API 호출 없이 LLM 에 줄 입력 JSON 만
 
-상품 속성 · 무게 · 크기 · 봉투 크기는 pickplace_sam3 의 products.json / config.py 에서 (로봇이 쓰는 값 그대로) 읽는다.
+상품 속성 · 무게 · 크기 · 봉투 크기는 pickplace_sam2 의 products.json / config.py 에서 (로봇이 쓰는 값 그대로) 읽는다.
 """
 import argparse
 import json
@@ -14,8 +14,8 @@ from . import planner
 
 
 def robot_side():
-    """pickplace_sam3 의 상품 목록과 입력 만드는 함수 (pickplace_sam3/main.py 처럼 그 폴더를 sys.path 앞에)"""
-    root = os.path.abspath(os.path.join(planner.HERE, "..", "pickplace_sam3"))
+    """pickplace_sam2 의 상품 목록과 입력 만드는 함수 (pickplace_sam2/main.py 처럼 그 폴더를 sys.path 앞에)"""
+    root = os.path.abspath(os.path.join(planner.HERE, "..", "pickplace_sam2"))
     if root not in sys.path:
         sys.path.insert(0, root)
     import config
@@ -36,7 +36,7 @@ def main():
     ap = argparse.ArgumentParser(prog="python3 -m packing_planner", description="주문의 담는 순서를 LLM 으로 정해 보기")
     ap.add_argument("order", help='예: "cola=2,egg_pack=1,snack_bag=1"')
     ap.add_argument("--dry", action="store_true", help="API 를 부르지 않고 LLM 에 줄 입력 JSON 만 출력")
-    ap.add_argument("--model", default=None, help="모델 (기본: pickplace_sam3 config.PLANNER_MODEL)")
+    ap.add_argument("--model", default=None, help="모델 (기본: pickplace_sam2 config.PLANNER_MODEL)")
     ap.add_argument("--timeout", type=float, default=None, help="응답 대기 최대 초 (기본: config.PLANNER_TIMEOUT)")
     args = ap.parse_args()
 

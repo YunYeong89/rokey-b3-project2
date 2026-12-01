@@ -53,7 +53,7 @@ def occluded(box, boxes):
 def occluders(box, boxes):
     """box 를 앞에서 가린 상자들 (아래 끝이 더 아래 = 정면에서 내려다볼 때 더 앞).
     상자만 있으면 (Grounding DINO — 상자가 가려진 부분까지 덮음): 상자끼리 겹친 넓이가 OCCLUDED_RATIO 넘는 것
-    마스크가 있으면 (SAM3 — 보이는 부분만): box 마스크 아래 끝 바로 밑이 그 물건 마스크인 비율이 큰 것
+    마스크가 있으면 (SAM2 — 보이는 부분만): box 마스크 아래 끝 바로 밑이 그 물건 마스크인 비율이 큰 것
       (앞 물건이 아래쪽을 가리면 보이는 마스크의 아래 끝이 앞 물건 마스크에 닿음. 선반 위에 혼자 선 물건은 밑이 선반)"""
     if getattr(box, "mask", None) is not None and _masks_everywhere(box, boxes):
         return [o for o, c in _mask_covers(box, boxes) if c > 0.1]
@@ -124,7 +124,7 @@ def depth_span(depth, u, v, z, rows=5, far=60.0, near=40.0):
 
 
 def mask_span(mask, v, rows=5):
-    """물건 마스크(SAM3)의 v 둘레 몇 줄에서 좌우 끝 → (가운데 u, 폭 px) 또는 None (depth_span 과 같은 모양)"""
+    """물건 마스크(SAM2)의 v 둘레 몇 줄에서 좌우 끝 → (가운데 u, 폭 px) 또는 None (depth_span 과 같은 모양)"""
     h = mask.shape[0]
     lefts, rights = [], []
     for dv in range(-(rows // 2), rows // 2 + 1):
@@ -140,7 +140,7 @@ def mask_span(mask, v, rows=5):
 
 def measure_span(box, depth, u, v, z, use_depth=True):
     """물건의 좌우 끝 → (가운데 u, 폭 px, 깊이 z).
-    마스크가 있으면(SAM3) 마스크로, 없으면 깊이 끝(use_depth)으로, 그것도 안 되면 상자 폭 그대로"""
+    마스크가 있으면(SAM2) 마스크로, 없으면 깊이 끝(use_depth)으로, 그것도 안 되면 상자 폭 그대로"""
     span = mask_span(box.mask, v) if getattr(box, "mask", None) is not None else None
     if span is None and use_depth:
         span = depth_span(depth, u, v, z)

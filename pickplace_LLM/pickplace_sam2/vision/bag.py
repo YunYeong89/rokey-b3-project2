@@ -1,6 +1,6 @@
 """봉투 · 상자 테두리 → 20 x 15cm 직사각형 (물건을 집기 전에, 봉투마다 한 번)
 
-  1. 봉투 마스크 : SAM3 가 있으면 글자("plastic bag")로, 없으면 Grounding DINO 상자 → SAM2.1 tiny (작은 모델, CPU 1~2초)
+  1. 봉투 마스크 : Grounding DINO 로 상자("white plastic bag") → SAM2.1 tiny 로 테두리 (작은 모델, CPU 1~2초)
   2. 마스크 픽셀 + RealSense 깊이 → 로봇 base 좌표 (깊이가 빈 픽셀은 가까운 값) → 위에서 본 모양 (4mm 격자)
   3. 손잡이 · 꼬리처럼 가는 부분은 떼고 (중심이 쏠리지 않게), 남은 모양의 넓이 중심 = 중앙 점
   4. 테두리를 감싸는 가장 작은 직사각형의 긴 쪽 = 긴 변 방향 → 중앙 점에 BAG_LONG x BAG_SHORT 직사각형
@@ -19,6 +19,7 @@ from scipy import ndimage
 
 import config
 from vision import geometry
+from vision.sam2 import Sam2
 
 CELL = 4.0                       # 위에서 본 격자 한 칸 (mm)
 
@@ -64,11 +65,11 @@ def norm_yaw(deg):
 
 # ==================================================================== 1. 마스크
 class BagMasker:
-    """봉투 마스크 후보 [(점수, 마스크)] — SAM3 (이미 떠 있으면) 또는 Grounding DINO 상자 + SAM2"""
+    """봉투 마스크 후보 [(점수, 마스크)] — Grounding DINO 상자 + SAM2 (매대 인식기가 떠 있으면 같은 모델을 같이 씀)"""
 
     def __init__(self, detector=None):
         self.detector = detector
-        self.sam = None
+        self.sam2 = getattr(detector, "sam2", None) or Sam2()
         self.box = None                                            # 같은 자리에서 여러 장 찍을 때 상자는 한 번만 찾음
 
     def new_scene(self):
@@ -76,8 +77,6 @@ class BagMasker:
 
     def masks(self, bgr, hint=None):
         """hint: 봉투가 있을 것으로 보는 픽셀 (u, v) — 상자를 못 찾았을 때만 씀"""
-        if hasattr(self.detector, "segment_words"):
-            return self.detector.segment_words(bgr, config.BAG_PROMPTS, config.BAG_MIN_SCORE)
         if self.box is None:
             self.box = self._box(bgr)
         return self._sam2(bgr, self.box, hint)
@@ -98,35 +97,15 @@ class BagMasker:
         best = max(boxes, key=lambda b: b.score, default=None)
         return None if best is None else [best.x1, best.y1, best.x2, best.y2]
 
-    def _load_sam2(self):
-        import torch
-        from transformers import Sam2Model, Sam2Processor
-        print(f"    [bag] SAM2 불러오는 중 ({config.SAM2_MODEL}) ...")
-        dev = config.DEVICE if config.DEVICE != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
-        self.torch, self.device = torch, dev
-        self.proc = Sam2Processor.from_pretrained(config.SAM2_MODEL)
-        self.sam = Sam2Model.from_pretrained(config.SAM2_MODEL).to(dev).eval()
-
     def _sam2(self, bgr, box, hint):
-        from PIL import Image
         if box is None and hint is None:
             return []
-        if self.sam is None:
-            self._load_sam2()
-        kw = {}
-        if box is not None:
-            kw["input_boxes"] = [[[float(v) for v in box]]]
-        else:                                                      # 티칭한 자리 둘레 점 5개
+        pts = None
+        if box is None:                                            # 티칭한 자리 둘레 점 5개
             u, v = hint
             r = 0.06 * max(bgr.shape[:2])
-            kw["input_points"] = [[[[u, v], [u - r, v], [u + r, v], [u, v - r], [u, v + r]]]]
-            kw["input_labels"] = [[[1] * 5]]
-        x = self.proc(images=Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)), return_tensors="pt", **kw).to(self.device)
-        with self.torch.no_grad():
-            o = self.sam(**x, multimask_output=True)
-        ms = self.proc.post_process_masks(o.pred_masks.cpu(), x["original_sizes"].cpu())[0][0].numpy().astype(bool)
-        sc = o.iou_scores[0, 0].float().cpu().numpy()
-        return sorted(((float(s), m) for s, m in zip(sc, ms) if s >= config.BAG_MIN_SCORE), key=lambda t: -t[0])
+            pts = [[u, v], [u - r, v], [u + r, v], [u, v - r], [u, v + r]]
+        return [(s, m) for s, m in self.sam2.candidates(bgr, box, pts) if s >= config.BAG_MIN_SCORE]
 
 
 # ==================================================================== 2 ~ 4. 마스크 → 직사각형

@@ -1,4 +1,4 @@
-"""RG2 · 손목 카메라 메시 → 실제 로봇 코드가 쓰는 손 크기 표 (pickplace_sam3/data/hand_profile.json). 메시는 이 PC 에서만 필요.
+"""RG2 · 손목 카메라 메시 → 실제 로봇 코드가 쓰는 손 크기 표 (pickplace_sam2/data/hand_profile.json). 메시는 이 PC 에서만 필요.
   python3 sim/make_hand_profile.py
 벌린 폭마다, 도구 z 5mm 조각의 [z0, z1, x 최소, x 최대, y 최소, y 최대] (mm, TCP 기준 — x 가 손가락이 닫히는 방향)"""
 import json, os, sys, warnings

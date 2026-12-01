@@ -5,5 +5,5 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LLM="$(cd "$HERE/.." && pwd)"
-cd "$LLM/LLM_sam3"
+cd "$LLM/LLM_sam2"
 exec "$LLM/.sim_venv/bin/python" -u main.py --web "http://localhost:${PORT:-8000}" --text "$@"
