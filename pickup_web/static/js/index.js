@@ -215,10 +215,20 @@ let API = Server;
 const $=s=>document.querySelector(s);
 const won=n=>n.toLocaleString("ko-KR")+"원";
 let products=[], cart={}, polling=null, lastState=null, cat="전체", recoKey=null;
+// 상품 목록 맨 위에 먼저 보여 줄 상품 (이 순서대로). 나머지는 products.json 순서 그대로
+const TOP_IDS=["snack_bag","cola","cider","cup_ramen","pepero"];
+const topRank=id=>{const i=TOP_IDS.indexOf(id);return i<0?TOP_IDS.length:i};
 // 담은 순서: 개수가 늘어난 상품에 순번을 매김 (어느 경로로 담든 renderGrid 에서 한 번에 처리)
 let prevCart={}, addTick=0, addedAt={};
 const CATS=["전체","식품","음료","간식","생활용품"];
 const pmap=()=>Object.fromEntries(products.map(p=>[p.id,p]));
+/* 상품 그림: 서버가 image(사진 URL)를 주면 <img>, 없으면 이모티콘. 사진 로딩 실패 시 이모티콘으로 바꿈
+   inline: 글자 옆 작은 그림 (목록·표), 아니면 카드 칸을 채움 (object-fit: contain) */
+const escA=v=>String(v??"").replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");
+window.picFail=el=>el.replaceWith(document.createTextNode(el.dataset.e||""));
+const pic=(p,inline=false)=>!p?"":p.image
+  ?`<img class="pimg${inline?" pimg-i":""}" src="${escA(p.image)}" alt="${escA(p.name)}" data-e="${escA(p.emoji)}" onerror="picFail(this)">`
+  :(p.emoji??"");
 // 장바구니에 담긴 상품 id, 개수 합, 금액 합
 function cartSummary(){const m=pmap(), ids=Object.keys(cart).filter(k=>cart[k]>0&&m[k]);
   return {m,ids,n:ids.reduce((a,k)=>a+cart[k],0),t:ids.reduce((a,k)=>a+cart[k]*m[k].price,0)}}
@@ -256,7 +266,7 @@ async function renderCustSheet(){
     ${sess?`<div class="st-msg" style="text-align:left;margin:4px 2px 0">구매 완료 주문 <b>${info?.n_orders??0}번</b>
         ${info?.n_orders?"· 첫 화면에 평소 자주 사는 상품을 보여 드려요":"· 아직 이력이 없어 인기 상품을 보여 드려요"}
         ${isAdmin()?"<br>관리자 계정은 <b>📋 직원 · 재고</b>, <b>👥 회원</b> 탭만 보여요":""}</div>
-      ${top.length?`<ul class="chist">${top.map(it=>`<li><span>${m[it.id]?m[it.id].emoji+" ":""}${it.name}</span>
+      ${top.length?`<ul class="chist">${top.map(it=>`<li><span>${m[it.id]?pic(m[it.id],true)+" ":""}${it.name}</span>
         <small>${info.n_orders}번 중 ${it.orders}번</small></li>`).join("")}</ul>`:""}
       <button class="btn ghost" style="width:100%;margin-top:14px" data-cu="logout">로그아웃</button>`
     :`<div class="st-msg" style="text-align:left;margin:4px 2px 0">로그인하면 주문할 때마다 구매 이력이 쌓이고,
@@ -313,7 +323,7 @@ async function renderHome(){
     $("#todayHint").hidden=!!sess||API!==Server;
     if(!r.items.length){$("#today").style.display="none";return}
     $("#todayList").innerHTML=r.items.map(it=>{const p=pmap()[it.id];return `<button class="hcard ${it.algo==="R"||it.algo==="L"?"personal":""}" data-add="${it.id}" data-slot="home">
-      <div class="emoji">${it.emoji}</div><div class="pname">${it.name}</div>
+      <div class="emoji">${pic(p||it)}</div><div class="pname">${it.name}</div>
       <div class="meta"><span>${p?won(p.price):""}</span></div><small>${it.reason}</small></button>`}).join("");
     $("#today").style.display="block";
   }catch{$("#today").style.display="none"}
@@ -326,10 +336,10 @@ $("#cats").addEventListener("click",e=>{const b=e.target.closest("[data-cat]");i
 
 function renderGrid(){
   renderCats();
-  $("#grid").innerHTML=products.filter(p=>cat==="전체"||p.category===cat).map(p=>{
+  $("#grid").innerHTML=products.filter(p=>cat==="전체"||p.category===cat).sort((a,b)=>topRank(a.id)-topRank(b.id)).map(p=>{
     const q=cart[p.id]||0, s=p.stock, cls=s===0?"zero":s<=LOW?"low":"";
     return `<div class="card ${q?"sel":""} ${s===0?"out":""}">
-      <div class="emoji">${p.emoji}</div>
+      <div class="emoji">${pic(p)}</div>
       <div class="pname">${p.name}</div>
       <div class="meta"><span>${won(p.price)}</span><span class="stock ${cls}">${s===0?"품절":"남은 "+s+"개"}</span></div>
       <div class="qty"><button data-a="-" data-id="${p.id}" ${q?"":"disabled"} aria-label="빼기">−</button>
@@ -357,7 +367,7 @@ async function updateReco(ids){
     $("#recoTitle").textContent="💡 "+(r.title||"함께 구매하면 좋은 상품");
     const m=pmap();
     $("#chips").innerHTML=r.items.map(it=>`<button class="chip ${it.level}" data-add="${it.id}" data-slot="cart">
-      <span>${it.emoji} ${it.name} 추가${m[it.id]?` <span class="cprice">${won(m[it.id].price)}</span>`:""}</span><small>${it.reason}</small></button>`).join("");
+      <span>${pic(m[it.id]||it,true)} ${it.name} 추가${m[it.id]?` <span class="cprice">${won(m[it.id].price)}</span>`:""}</span><small>${it.reason}</small></button>`).join("");
     $("#reco").style.display="block";fitCart();
   }catch{}
 }
@@ -370,7 +380,7 @@ function renderCartSheet(){
   const {m,ids,n,t}=cartSummary();
   $("#cartSheet").innerHTML=`<div class="sheet-h"><div class="st-title">🧺 장바구니 (${n}개)</div><button class="x" data-cart="close" aria-label="닫기">✕</button></div>
     ${ids.length?`<ul class="clist">${ids.map(k=>{const p=m[k],q=cart[k];return `<li>
-      <span class="ce">${p.emoji}</span>
+      <span class="ce">${pic(p)}</span>
       <div class="cn"><b>${p.name}</b><small>${won(p.price)} × ${q} = ${won(p.price*q)}</small></div>
       <div class="qty"><button data-cart="-" data-id="${k}" aria-label="빼기">−</button><span>${q}</span>
         <button data-cart="+" data-id="${k}" ${q>=p.stock?"disabled":""} aria-label="더하기">+</button></div>
@@ -451,7 +461,7 @@ const pad2=n=>String(n).padStart(2,"0");
 const fmtLeft=sec=>{sec=Math.max(0,Math.round(sec));return `${Math.floor(sec/60)}:${pad2(sec%60)}`};
 const hhmm=t=>{const d=new Date(t*1000);return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`};
 const itemList=(title,obj)=>{const m=pmap();obj=obj||{};return Object.keys(obj).length?`<div class="plist-h">${title}</div><ul class="plist">${Object.entries(obj)
-  .map(([k,v])=>`<li><span>${m[k]?m[k].emoji+" "+m[k].name:k}</span><b>${v}개</b></li>`).join("")}</ul>`:""};
+  .map(([k,v])=>`<li><span>${m[k]?pic(m[k],true)+" "+m[k].name:k}</span><b>${v}개</b></li>`).join("")}</ul>`:""};
 const stepsHtml=(st)=>{const idx=st==="need_choice"?0:["checking","picking","done"].indexOf(st);
   return ["재고 확인","담는 중","완료"].map((t,i)=>
     `<div class="step ${i<idx||st==="done"?"done":i===idx?"on":""}"><div class="dot">${i<idx||st==="done"?"✓":i+1}</div>${t}</div>`).join("")};
@@ -518,12 +528,12 @@ function renderStatus(s){
       <div class="st-msg">${sh.want}개를 주문하셨는데 매대에 ${sh.have}개만 있어요</div>
       <div class="choices">
         ${sh.have>0?`<button class="btn" data-c="partial">${sh.have}개만 받을게요</button>`:""}
-        ${sub&&sub.stock>0?`<button class="btn warn" data-c="substitute" data-s="${sub.id}">부족한 만큼 ${sub.emoji} ${sub.name}로 바꿀게요</button>`:""}
+        ${sub&&sub.stock>0?`<button class="btn warn" data-c="substitute" data-s="${sub.id}">부족한 만큼 ${pic(sub,true)} ${sub.name}로 바꿀게요</button>`:""}
         <button class="btn ghost" data-c="cancel">주문 취소</button></div>`;
   }else{
     const pct=s.total?Math.round((s.done||0)/s.total*100):0, cur=s.current&&m[s.current];
     body=`<div class="robot busy">🤖</div>
-      <div class="st-title">${st==="checking"?"재고 확인 중":cur?`${cur.emoji} ${cur.name} 담는 중`:"담는 중"}</div>
+      <div class="st-title">${st==="checking"?"재고 확인 중":cur?`${pic(cur,true)} ${cur.name} 담는 중`:"담는 중"}</div>
       <div class="st-msg">${s.message||""}</div>
       <div class="steps">${stepHtml}</div>
       <div class="prog"><i style="width:${pct}%"></i></div>
@@ -557,8 +567,9 @@ async function loadPickups(){
 async function loadStaff(){
   loadPickups();
   let d;try{d=await API.inventory()}catch(e){return}
+  const m=pmap();
   $("#inv").innerHTML=d.rows.map(r=>`<tr>
-    <td>${r.emoji} ${r.name}${attrTags(r)}</td>
+    <td>${pic(m[r.id]||r,true)} ${r.name}${attrTags(r)}</td>
     <td>${r.robot?`<span class="tag real">실물</span>`:`<span class="tag staff">가상</span>`}</td><td class="n" style="${r.warehouse===0?"color:var(--danger)":""}">${r.warehouse}</td><td class="n">${r.stock}</td>
     <td class="n" style="${r.state==="mismatch"?"color:var(--danger)":""}">${r.vision??"-"}</td>
     <td><span class="tag ${r.state}">${STATE_TXT[r.state]}</span></td>
@@ -585,7 +596,7 @@ async function loadHistory(){
   let d;try{d=await API.customer()}catch{return}
   const m=pmap();
   $("#hist-sub").textContent=`구매 완료 주문 ${d.n_orders}번 기준`;
-  $("#hist-top").innerHTML=d.items.length?d.items.slice(0,5).map(it=>`<li><span>${m[it.id]?m[it.id].emoji+" ":""}${it.name}</span>
+  $("#hist-top").innerHTML=d.items.length?d.items.slice(0,5).map(it=>`<li><span>${m[it.id]?pic(m[it.id],true)+" ":""}${it.name}</span>
     <small>${d.n_orders}번 중 ${it.orders}번</small></li>`).join("")
     :`<li class="empty">아직 구매 이력이 없어요. 주문하면 여기에 쌓여요</li>`;
   $("#hist-orders").innerHTML=d.orders.length?d.orders.map(o=>{const [cls,txt]=ORDER_ST[o.order_status]||["",o.order_status];
@@ -593,7 +604,7 @@ async function loadHistory(){
     const pk=o.pickup;  // 수령 대기 중이면 서버가 붙여 줌
     return `<li><div class="oh"><b>${ymdhm(o.purchased_at)}</b><span>${n}개</span>${pk?`<span class="tag low">수령 대기 · ${pk.pickup_code}</span>`
         :`<span class="tag ${cls}">${txt}</span>`}</div>
-      <div class="oi">${Object.entries(o.items).map(([k,v])=>`<span>${m[k]?m[k].emoji+" "+m[k].name:k} ${v}개</span>`).join("")}</div>
+      <div class="oi">${Object.entries(o.items).map(([k,v])=>`<span>${m[k]?pic(m[k],true)+" "+m[k].name:k} ${v}개</span>`).join("")}</div>
       ${pk?`<button class="btn sm" style="margin-top:8px" data-qr="${pk.order_id}" data-sec="${pk.client_secret}">🎫 픽업 QR 보기</button>`:""}</li>`}).join("")
     :`<li class="empty">주문 내역이 없어요</li>`;
 }
@@ -611,7 +622,7 @@ async function loadMembers(){
   $("#members").innerHTML=d.members.map(u=>`<tr><td><b>${u.username}</b></td>
     <td>${u.role==="admin"?`<span class="tag order">관리자</span>`:`<span class="tag ok">손님</span>`}</td>
     <td class="n">${u.n_orders}</td><td>${u.last_purchase?ymdhm(u.last_purchase):"-"}</td>
-    <td>${u.top.length?u.top.map(t=>`${m[t.id]?m[t.id].emoji+" ":""}${t.name} ${t.orders}번`).join(" · "):`<span style="color:var(--muted)">-</span>`}</td></tr>`).join("");
+    <td>${u.top.length?u.top.map(t=>`${m[t.id]?pic(m[t.id],true)+" ":""}${t.name} ${t.orders}번`).join(" · "):`<span style="color:var(--muted)">-</span>`}</td></tr>`).join("");
 }
 
 /* ---------------- 탭

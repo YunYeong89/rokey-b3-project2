@@ -51,3 +51,5 @@
   .r-bar{position:absolute;left:0;bottom:0;height:10px;background:rgba(255,255,255,.6);width:100%}
   .r-bar.run{animation:bar linear forwards}@keyframes bar{to{width:0}}
   @media (max-width:820px){main{grid-template-columns:1fr;overflow:auto}.cam{min-height:300px}.r-code{font-size:80px}.r-title{font-size:34px}}
+  /* 상품 사진 (글자 옆, 비율 유지) */
+  .pimg-i{width:1.2em;height:1.2em;object-fit:contain;vertical-align:-.25em}

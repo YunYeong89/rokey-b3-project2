@@ -5,6 +5,7 @@ from pathlib import Path
 # ---- 경로
 BASE = Path(__file__).resolve().parent.parent   # pickup_web/
 STATIC = BASE / "static"
+PRODUCT_IMG_DIR = STATIC / "img" / "products"   # 상품 사진: {상품 id}.png 를 넣으면 화면에 바로 나옴 (없으면 이모티콘)
 DATA = BASE / "data"
 
 PRODUCTS_FILE = DATA / "products.json"         # 상품 목록 (서버, 로봇 노드, 브라우저 데모가 함께 읽음)
