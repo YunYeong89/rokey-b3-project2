@@ -159,6 +159,7 @@ class GraspEngine:
         self.pipeline, self.gripper, self.scene = None, None, None
         self.stats = {}
         self.diagnostics = {}
+        self.proposals = {}
 
     def configure(self, intrinsics, shape, perception):
         if self.gripper is None or self.gripper.region.shape != shape:
@@ -181,6 +182,7 @@ class GraspEngine:
 
     def plan(self, rgb, depths, result, intrinsics, pose, joints, region=None, far=None, observe_only=False):
         self.stats, self.diagnostics = {}, {}
+        self.proposals = {}
         if self.pipeline is None:
             self.pipeline = load_affordance().AffordancePipeline(Namespace(
                 device=self.args.device, voxel=.0055, camera=np.zeros(3), top_k=self.args.positions, spacing=.02))
@@ -218,6 +220,7 @@ class GraspEngine:
                 print('Observation quality: '+json.dumps({label: diagnostic}), flush=True)
                 continue
             objects.append((label, cloud, prediction, ownership))
+            self.proposals[label] = np.asarray(prediction.points)[prediction.grasps].copy()
         if not objects:
             self.stats['depth_quality'] = self.diagnostics
             return []

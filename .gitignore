@@ -8,3 +8,5 @@ __pycache__/
 /dist/
 /Agent_util/artifacts/
 /MUJOCO_LOG.TXT
+/images/grasp/*
+!/images/grasp/.gitkeep

@@ -151,6 +151,11 @@ def fake_node(pick=False, direction=(0., -1., 0.)):
         observation_validator=lambda *args: (lambda q: True), plan=plan, best=lambda p: p[0],
         payload=lambda plans: [dict(label='spam-0', pick_allowed=p.terms['pick_allowed']) for p in plans], stats={},
         diagnostics={'spam-0': {'usable_depth_ratio': .9, 'fused_points': 250}})
+    def record(**context):
+        events.append(('record', (context['stage'], len(context['plans']), context['error'])))
+        return {'overlay': '/unused/grasp.png', 'rgb': '/unused/rgb.png', 'metadata': '/unused/grasp.json'}
+    detector.recorder = SimpleNamespace(save=record)
+    detector.grasp_recording = None
     detector.node = SimpleNamespace(get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=source.stamp_ns)))
     detector.rg = SimpleNamespace(get_width=lambda: 80., status_word=lambda: 2)
     detector.grip = lambda width=None: events.append(('grip', width))
@@ -173,6 +178,34 @@ def drive(detector):
 
 
 class StateTests(unittest.TestCase):
+    def test_no_feasible_grasp_is_recorded_before_error(self):
+        node, events, _ = fake_node()
+        node.state = 'grasp_refine'
+        node.engine.plan = lambda *args, **kwargs: []
+        node.engine.best = lambda plans: None
+        node.process((node.source.bgr, node.source.depth))
+        self.assertEqual(node.state, 'error')
+        records = [entry for name, entry in events if name == 'record']
+        self.assertEqual(records, [('final_grasp', 0, 'No feasible pose')])
+        self.assertEqual(node.result['grasp_recording']['overlay'], '/unused/grasp.png')
+
+    def test_feasible_observation_and_grasp_are_each_recorded_once(self):
+        node, events, _ = fake_node()
+        drive(node)
+        self.assertEqual(node.state, 'grasp_ready')
+        self.assertEqual([entry for name, entry in events if name == 'record'],
+                         [('pre_grasp_observation', 1, None), ('final_grasp', 1, None)])
+        self.assertIn('grasp_recording', node.result)
+
+    def test_recording_io_failure_is_reported_without_breaking_plan_only_flow(self):
+        node, _, _ = fake_node()
+        def unavailable(**context):
+            raise OSError('diagnostic directory is not writable')
+        node.recorder.save = unavailable
+        drive(node)
+        self.assertEqual(node.state, 'grasp_ready')
+        self.assertIn('not writable', node.result['grasp_recording']['error'])
+
     def test_instruction_after_initial_scan_skips_home_and_reuses_scan(self):
         node, events, _ = fake_node(pick=True)
         node.pipeline.instruction = None

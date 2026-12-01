@@ -16,6 +16,7 @@ from std_srvs.srv import Trigger
 from vision_project import calibration
 from vision_project.detect_obj import ObjectDetector
 from vision_project.perception import create_parser, empty_payload
+from vision_project.grasp_recording import GraspRecorder
 from vision_project.robot import CameraGeometry, HOME_J, SCAN_J, ObservationRobot, PICK_EXTRA_DEPTH_MM
 
 
@@ -27,9 +28,12 @@ class GraspDetector(ObjectDetector):
         self.state = 'start' if args.scan else 'detecting'
         self.fresh_after_ns = 0
         self.engine = None
+        self.recorder = None
+        self.grasp_recording = None
         if args.grasp:
             from vision_project.grasp import GraspEngine
             self.engine = GraspEngine(args, self.pipeline.geometry)
+            self.recorder = GraspRecorder(args, self.pipeline.geometry)
         self.far, self.plans, self.selected = None, [], None
         self.rg = None
         self.plan_joints = None
@@ -68,8 +72,18 @@ class GraspDetector(ObjectDetector):
         self.fresh_after_ns = self.node.get_clock().now().nanoseconds+int(self.args.settle*1e9)
         self.state = state
 
+    def record_grasp(self, context, error=None):
+        try:
+            self.grasp_recording = self.recorder.save(**context, plans=self.plans, selected=self.selected,
+                                                       engine=self.engine, error=error)
+            print(f'Grasp images: {self.grasp_recording["overlay"]}', flush=True)
+        except (OSError, ValueError, TypeError, cv2.error) as failure:
+            self.grasp_recording = {'error': str(failure)}
+            print(f'Could not save grasp images: {failure}', flush=True)
+
     def process(self, frame):
         bgr, depth = frame
+        record_context, recorded = None, False
         try:
             while True:
                 try:
@@ -127,16 +141,27 @@ class GraspDetector(ObjectDetector):
                 return bgr, 'Category approach finished; waiting for a fresh frame'
             elif self.state in ('fine', 'grasp_refine'):
                 refining = self.state == 'grasp_refine'
+                if self.engine is not None:
+                    self.plans, self.selected, self.grasp_recording = [], None, None
+                    record_context = dict(bgr=bgr, depth=depth, result=None, intrinsics=intrinsics, pose=pose,
+                                          joints=joints.copy(), stamp_ns=self.source.stamp_ns,
+                                          stage='final_grasp' if refining else 'pre_grasp_observation',
+                                          instruction=self.pipeline.instruction, planning_attempted=False)
                 result = self.pipeline.fine(rgb, depth, intrinsics, pose)
+                if record_context is not None:
+                    record_context['result'] = result
                 payload = self.pipeline.payload(result, depth, intrinsics, pose)
                 if self.engine is not None:
                     if not len(result.masks):
                         raise ValueError('Requested object was not segmented at this observation pose')
                     depths = self.still_depths(depth, joints)
                     self.publish(bgr, empty_payload('planning_grasp' if refining else 'planning_pre_grasp'))
+                    record_context['planning_attempted'] = True
                     self.plans = self.engine.plan(rgb, depths, result, intrinsics, pose, joints,
                         region=self.pipeline.region, far=self.far, observe_only=not refining)
                     self.selected = self.engine.best(self.plans)
+                    self.record_grasp(record_context, error=None if self.selected is not None else 'No feasible pose')
+                    recorded = True
                     if self.selected is None:
                         raise ValueError(f'No feasible {"grasp" if refining else "pre-grasp observation"} pose: {self.engine.stats}')
                     self.robot.validate_plan(self.engine.tf, self.selected)
@@ -153,6 +178,7 @@ class GraspDetector(ObjectDetector):
                                    observation_quality=getattr(self.engine, 'diagnostics', {}),
                                    execution_depth_offset_mm=PICK_EXTRA_DEPTH_MM,
                                    execution_depth_collision_checked=False,
+                                   grasp_recording=self.grasp_recording,
                                    capture_stamp_ns=self.source.stamp_ns)
                     self.state = 'grasp_ready'
                     if self.args.pick:
@@ -169,6 +195,8 @@ class GraspDetector(ObjectDetector):
             self.publish(overlay, payload)
             return overlay, f'{self.state}: {len(result.masks)} detections, {payload["clusters"]} groups'
         except (ValueError, RuntimeError, TimeoutError, ConnectionError) as error:
+            if record_context is not None and not recorded:
+                self.record_grasp(record_context, error=str(error))
             failed_stage = self.state
             self.state = 'error'
             payload = empty_payload('error')
@@ -176,6 +204,7 @@ class GraspDetector(ObjectDetector):
             payload['state_at_failure'] = failed_stage
             if self.engine is not None:
                 payload['observation_quality'] = getattr(self.engine, 'diagnostics', {})
+                payload['grasp_recording'] = self.grasp_recording
             self.publish(bgr, payload)
             print(f'Detection stopped: {error}', flush=True)
             return bgr, str(error)
