@@ -223,7 +223,7 @@ class GeometryTests(unittest.TestCase):
         args = create_parser().parse_args([])
         self.assertFalse(args.background_filter)
         self.assertEqual(args.merge_step, 0.)
-        self.assertEqual(args.grasp_backend, 'geometric')
+        self.assertEqual(args.grasp_backend, 'superquadric')
 
     def test_reach_ends_at_the_planned_grasp_and_leave_lifts_then_retreats(self):
         planner = GraspPlanner(ModelKinematics(CameraGeometry(calibration.load())), 3)

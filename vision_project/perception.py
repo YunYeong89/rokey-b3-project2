@@ -448,15 +448,16 @@ def create_parser():
     parser.add_argument('--settle', type=float, default=.5)
     parser.add_argument('--grasp', action='store_true', help='Scan -> scan 2 -> centered pre-grasp RGB-D -> final grasp plans.')
     parser.add_argument('--pick', action='store_true', help='Execute the final grasp, lift 10 mm and retreat 150 mm; implies --grasp/--scan.')
-    parser.add_argument('--grasp-backend', choices=('geometric', 'octmae', 'dino'), default='geometric',
-                        help='geometric: measured point cloud only, supported circles or convex closure; octmae: OctMAE completion of the target alone, 3D center and top center over all '
+    parser.add_argument('--grasp-backend', choices=('superquadric', 'obb', 'geometric', 'octmae', 'dino'), default='superquadric',
+                        help='superquadric: nonlearned robust superellipsoid fit; obb: measured 3D OBB center and '
+                             'the same XY at maximum measured Z; geometric: supported circles or convex closure; octmae: OctMAE completion of the target alone, 3D center and top center over all '
                              'orientations, the collision-free pose nearest the current joints; dino: DINOv3 '
                              'heatmap sections with frontal entry.')
     parser.add_argument('--top-k', type=int, default=3)
     parser.add_argument('--positions', type=int, default=30)
     parser.add_argument('--grasp-frames', type=int, default=5)
     parser.add_argument('--orbit', action=argparse.BooleanOptionalAction, default=True,
-                        help='Geometric/OctMAE: collect target-centered yaw +/-20 and pitch +/-15 degree RGB-D views '
+                        help='Completion backends: collect target-centered yaw +/-20 and pitch +/-15 degree RGB-D views '
                              'before pre-grasp; skip unreachable/colliding views using local IK.')
     parser.add_argument('--orbit-mode', choices=('continuous', 'stopped'), default='continuous',
                         help='continuous: one joint spline with timestamped moving RGB-D fusion; '

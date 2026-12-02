@@ -50,8 +50,13 @@ def diagnostic_lines(stats, quality):
         fit = details.get('completion') or {}
         if fit.get('size_m') is not None:
             size = np.round(np.asarray(fit['size_m'])*1000, 1).tolist()
-            lines.append(f'Completed XYZ size {size} mm; views {fit.get("views", 1)}; '
+            kind = 'OBB' if fit.get('shape') == 'obb' else 'Fitted'
+            lines.append(f'{kind} XYZ size {size} mm; views {fit.get("views", 1)}; '
                          f'method={fit.get("method", "OctMAE")}')
+        if fit.get('exponents') is not None:
+            lines.append(f'SQ exponents={np.round(fit["exponents"], 3).tolist()}; '
+                         f'fit median/p90={fit["median_error_m"]*1000:.2f}/{fit["p90_error_m"]*1000:.2f}mm; '
+                         f'free-space RMS={fit["free_space_violation_m"]*1000:.2f}mm')
         for query in details.get('queries', []):
             counters = query['counters']
             failed = {k: v for k, v in counters.items() if v and
@@ -94,7 +99,7 @@ def cloud_panel(predictions, measured, rejections):
                 if column*400 <= p[0] < (column+1)*400 and 75 <= p[1] < 395:
                     cv2.drawMarker(canvas, tuple(p), (0, 220, 255), cv2.MARKER_TILTED_CROSS, 12)
         cv2.putText(canvas, label+' (base m)', (column*400+10, 24), cv2.FONT_HERSHEY_SIMPLEX, .6, (230, 230, 230), 1)
-        cv2.putText(canvas, 'Red: measured | Blue: completed', (column*400+10, 50),
+        cv2.putText(canvas, 'Red: measured | Blue: fitted / OBB', (column*400+10, 50),
                     cv2.FONT_HERSHEY_SIMPLEX, .42, (230, 230, 230), 1)
     return canvas
 
@@ -121,7 +126,8 @@ class GraspRecorder:
         now = datetime.now(timezone.utc)
         variant = (Path(self.args.sam3_checkpoint).name if self.args.model == 'sam3' else
                    self.args.variant or {'sam2': 'sam2.1_small', 'fastsam': 'FastSAM-s'}[self.args.model])
-        models = dict(grasp={'octmae': 'OctMAE', 'geometric': 'Measured geometric completion'}.get(
+        models = dict(grasp={'octmae': 'OctMAE', 'geometric': 'Measured geometric completion',
+                             'superquadric': 'Superquadric fitting (nonlearned)', 'obb': 'Measured 3D OBB queries'}.get(
                           self.args.grasp_backend, 'DINOv3'), grasp_backend=self.args.grasp_backend,
                       segmentation=self.args.model, segmentation_variant=variant, robot=ROBOT_MODEL,
                       robot_collision_model=str(ROBOT), planner='geometric + MuJoCo IK/collision')
@@ -156,6 +162,14 @@ class GraspRecorder:
         summaries = diagnostic_lines(stats, quality)
         rejections = [row for details in quality.values() for query in details.get('queries', [])
                       for row in query['rejections']]
+        for prediction in predictions.values():
+            fit = getattr(prediction, 'fit', {})
+            if fit.get('shape') == 'obb':
+                corners, rotation = np.array(fit['obb_corners']), np.array(fit['obb_rotation'])
+                for i in range(8):
+                    for j in range(i+1, 8):
+                        if (abs((corners[i]-corners[j]) @ rotation) > 1e-8).sum() == 1:
+                            line(corners[i], corners[j], (255, 255, 0), 1)
         for points in proposals.values():
             for point in points:
                 p = pixel(point)

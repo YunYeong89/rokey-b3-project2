@@ -1,4 +1,4 @@
-"""Measured-only geometric completion (default), moving RGB-D fusion and checked M0609/RG2 grasps."""
+"""Nonlearned superquadric fitting (default), moving RGB-D fusion and checked M0609/RG2 grasps."""
 from argparse import Namespace
 from dataclasses import dataclass
 import json
@@ -11,6 +11,9 @@ import numpy as np
 import open3d as o3d
 import open3d.core as o3c
 from scipy.spatial import ConvexHull, Delaunay, QhullError, cKDTree
+from scipy.optimize import least_squares
+from scipy.special import betaln
+from scipy.spatial.transform import Rotation
 
 from vision_project.model_loader import load_affordance, load_completion
 from vision_project.robot import CameraGeometry, ModelKinematics, GRIPPER_BASE
@@ -109,6 +112,227 @@ class GeometricCompletion:
             model_points=np.vstack([surface, points]), model_normals=np.vstack([normals, measured_normals]),
             solid_points=solid, completed=surface, fit=fit, regions=0,
             latency=dict(geometry_ms=(time.perf_counter()-start)*1000))
+
+
+def superquadric_log_radius(points, axes, exponents):
+    """Log of the homogeneous superellipsoid radius (surface = 0), stable for box-like exponents."""
+    e1, e2 = exponents
+    logs = np.log(np.maximum(abs(points), 1e-15))-np.log(axes)
+    xy = np.logaddexp(2/e2*logs[:, 0], 2/e2*logs[:, 1])
+    return e1/2*np.logaddexp(e2/e1*xy, 2/e1*logs[:, 2])
+
+
+def superquadric_distance(points, axes, exponents):
+    """Signed radial distance to a convex superellipsoid; negative inside, meters if inputs are meters."""
+    radius = np.linalg.norm(points, axis=1)
+    log_radius = superquadric_log_radius(points, axes, exponents)
+    return np.maximum(radius, 1e-12)*(-np.expm1(np.clip(-log_radius, -50, 50)))
+
+
+def superquadric_normals(points, axes, exponents):
+    e1, e2 = exponents
+    absolute = np.maximum(abs(points), 1e-12)
+    logs = np.log(absolute)-np.log(axes)
+    xy = np.logaddexp(2/e2*logs[:, 0], 2/e2*logs[:, 1])
+    total = np.logaddexp(e2/e1*xy, 2/e1*logs[:, 2])
+    weights = np.column_stack([np.exp(e2/e1*xy-total+2/e2*logs[:, i]-xy) for i in (0, 1)]
+                              +[np.exp(2/e1*logs[:, 2]-total)])
+    normals = weights*np.sign(points)/absolute
+    return normals/np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+
+
+class SuperquadricCompletion:
+    """Independent, nonlearned superellipsoid fit: robust radial + normal + observed-free-space residuals.
+
+    Convex superquadrics follow Liu et al., CVPR 2022 (doi:10.1109/CVPR52688.2022.00270).
+    This is multi-start SciPy least squares, not a port of the authors' EMS implementation.
+    No product labels, GT dimensions, or fixed hidden-depth prior enter the fit.
+    """
+    def __init__(self):
+        self.processor = SimpleNamespace(camera=np.zeros(3))
+        self.view = self.depths = self.ownership = None
+        self.views, self.complete_primary = (), True
+
+    def free_points(self):
+        views = list(self.views)
+        if self.view is not None and self.depths is not None:
+            rgb, mask, K, camera = self.view
+            views.insert(0, View(rgb, self.depths, mask if self.ownership is None else self.ownership,
+                                 self.ownership, K, camera))
+        free = []
+        for view in views:
+            mask = view.mask if view.ownership is None else view.ownership
+            stack = np.asarray(view.depths)
+            depth = np.ma.median(np.ma.masked_where(~np.isfinite(stack) | (stack <= 0), stack), axis=0).filled(0)
+            valid = mask & (depth > 0)
+            if not valid.any():
+                continue
+            region = cv2.dilate(mask.astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
+            sample = np.zeros(mask.shape, bool)
+            sample[::10, ::10] = True
+            v, u = np.nonzero(sample & region & (depth > .02))
+            # Full-depth rays, including just outside the silhouette, constrain actual empty space.
+            y, x = np.nonzero(valid)
+            middle = float(np.median(depth[valid]))
+            span = middle*max(np.ptp(x)/view.intrinsics[0], np.ptp(y)/view.intrinsics[1])
+            for offset in (-.5, 0., .25, .5, 1.):
+                z = np.minimum(depth[v, u]-.01, max(.01, middle+offset*span))
+                p = CameraGeometry.pixel_to_camera(u, v, z, view.intrinsics)
+                free.append(p @ view.base_camera[:3, :3].T+view.base_camera[:3, 3])
+        return voxelize(np.concatenate(free), .008) if free else np.empty((0, 3))
+
+    def __call__(self, points):
+        start = time.perf_counter()
+        points = voxelize(np.asarray(points, float)[np.isfinite(points).all(1)], .002)
+        if len(points) < 30:
+            raise ValueError('Too few measured points for superquadric fitting')
+        density = cKDTree(points).query(points, k=min(12, len(points)))[0][:, 1:].mean(1)
+        median = np.median(density)
+        points = points[density <= median+4.5*max(float(1.4826*np.median(abs(density-median))), .001)]
+        fit_points = voxelize(points, .004)
+        fit_points = fit_points[np.linspace(0, len(fit_points)-1, min(len(fit_points), 1000)).astype(int)]
+        normals = local_normals(fit_points, self.processor.camera)
+        reference = np.percentile(points, (2, 98), axis=0).mean(0)
+        scale = max(float(np.ptp(points, axis=0).max()), .01)
+        data = (fit_points-reference)/scale
+        free = (self.free_points()-reference)/scale
+        if len(free) > 1200:
+            free = free[np.linspace(0, len(free)-1, 1200).astype(int)]
+        pca = np.linalg.svd(data-data.mean(0), full_matrices=False)[2].T
+        if np.linalg.det(pca) < 0:
+            pca[:, -1] *= -1
+        horizontal = pca[:, np.argmin(abs(pca[2]))].copy()
+        horizontal[2] = 0
+        horizontal /= np.linalg.norm(horizontal)
+        upright = np.column_stack([horizontal, np.cross(UP, horizontal), UP])
+        bases = [np.roll(basis, i, axis=1) for basis in (pca, upright) for i in range(3)]
+        lower = np.r_[np.log(np.full(3, .001/scale)), [.06, .06], [-2*np.pi]*3, [-2.]*3]
+        upper = np.r_[np.log(np.full(3, 2.5)), [2., 2.], [2*np.pi]*3, [2.]*3]
+        noise = .002/scale
+        observed_volume = float(np.prod(np.maximum(np.ptp(data, axis=0), .002/scale)))
+
+        def residual(parameters, sample=data, observed_normals=normals):
+            axes, exponents = np.exp(parameters[:3]), parameters[3:5]
+            rotation = Rotation.from_rotvec(parameters[5:8]).as_matrix()
+            local = (sample-parameters[8:]) @ rotation
+            distance = superquadric_distance(local, axes, exponents)
+            predicted = superquadric_normals(local, axes, exponents) @ rotation.T
+            normal = .004/scale*(1-(predicted*observed_normals).sum(1))
+            empty = superquadric_distance((free-parameters[8:]) @ rotation, axes, exponents)
+            e1, e2 = exponents
+            log_volume = (np.log(2)+np.log(axes).sum()+np.log(e1*e2)
+                          +betaln(e1/2+1, e1)+betaln(e2/2, e2/2))
+            # A partial flat face cannot identify rear depth. Prefer the smallest
+            # supported volume instead of allowing an arbitrarily deep extrusion.
+            volume_prior = np.sqrt(.1)*noise*np.sqrt(len(sample))*np.sqrt(np.exp(log_volume)/observed_volume)
+            return np.r_[distance, normal, 2*np.minimum(empty, 0), volume_prior]
+
+        def robust_loss(squared):
+            root = np.sqrt(1+squared)
+            loss = np.vstack([2*(root-1), 1/root, -.5/root**3])
+            # Robustify measurement errors, not the volume regularizer itself.
+            loss[:, -1] = squared[-1], 1., 0.
+            return loss
+
+        candidates = []
+        for basis in bases:
+            local = data @ basis
+            low, high = np.percentile(local, (1, 99), axis=0)
+            axes = np.maximum((high-low)/2, .002/scale)
+            center = basis @ ((low+high)/2)
+            for exponent in ((1., 1.), (.25, 1.), (.25, .25)):
+                seed = np.r_[np.log(axes), exponent, Rotation.from_matrix(basis).as_rotvec(), center]
+                solution = least_squares(residual, np.clip(seed, lower+1e-8, upper-1e-8), bounds=(lower, upper),
+                                         loss=robust_loss, f_scale=noise, x_scale='jac', max_nfev=65)
+                candidates.append(solution)
+        candidates.sort(key=lambda result: result.cost)
+        solution = least_squares(residual, candidates[0].x, bounds=(lower, upper), loss=robust_loss,
+                                 f_scale=noise, x_scale='jac', max_nfev=200)
+        parameters = solution.x
+        axes, exponents = np.exp(parameters[:3])*scale, parameters[3:5]
+        rotation = Rotation.from_rotvec(parameters[5:8]).as_matrix()
+        center = reference+parameters[8:]*scale
+        count = max(3000, int(np.ceil(8*(axes[0]*axes[1]+axes[1]*axes[2]+axes[2]*axes[0])/.0025**2)))
+        index = np.arange(count)
+        z = 1-2*(index+.5)/count
+        angle = index*np.pi*(3-np.sqrt(5))
+        directions = np.column_stack([np.sqrt(1-z*z)*np.cos(angle), np.sqrt(1-z*z)*np.sin(angle), z])
+        local = directions*np.exp(-superquadric_log_radius(directions, axes, exponents))[:, None]
+        surface = local @ rotation.T+center
+        surface_normals = superquadric_normals(local, axes, exponents) @ rotation.T
+        low, high = np.percentile(surface, (1, 99), axis=0)
+        band = surface[surface[:, 2] >= high[2]-.005, :2]
+        top = np.r_[np.percentile(band, (1, 99), axis=0).mean(0), high[2]]
+        size = high-low
+        grid_axes = [np.arange(-a+.002, a, .004) for a in axes]
+        grid = np.stack(np.meshgrid(*grid_axes, indexing='ij'), -1).reshape(-1, 3)
+        inside = grid[superquadric_log_radius(grid, axes, exponents) <= 0]
+        measured_normals = local_normals(points, self.processor.camera)
+        error = abs(superquadric_distance((points-center) @ rotation, axes, exponents))
+        free_error = np.minimum(superquadric_distance((free*scale+reference-center) @ rotation, axes, exponents), 0)
+        fit = dict(shape='superquadric', method='superquadric_robust_fit', selection='nearest', center=center.tolist(),
+            top=top.tolist(), size_m=size.tolist(), axes_m=axes.tolist(), exponents=exponents.tolist(),
+            rotation=rotation.tolist(), measured_points=len(points), completed_points=len(surface), views=1+len(self.views),
+            median_error_m=float(np.median(error)), p90_error_m=float(np.percentile(error, 90)),
+            free_space_violation_m=float(np.sqrt(np.mean(free_error**2))) if len(free_error) else 0.,
+            converged=bool(solution.success), starts=len(candidates),
+            regularization='minimum_supported_volume',
+            volume_regularization_weight=.1,
+            uncertainty='Unobserved dimensions depend on the fitted superquadric family; no true hidden thickness is guaranteed')
+        centroids = [SimpleNamespace(point=p, mode=mode, size=float(min(size[:2])), height=float(size[2]),
+            shape='superquadric', heat=.5, axis=UP.copy()) for p, mode in ((center, 'center'), (top, 'top'))]
+        return SimpleNamespace(points=np.vstack([points, center, top]), normals=np.vstack([measured_normals, -UP, UP]),
+            affordance=np.zeros(len(points)+2), grasps=np.array([len(points), len(points)+1]), centroids=centroids,
+            model_points=np.vstack([surface, points]), model_normals=np.vstack([surface_normals, measured_normals]),
+            solid_points=np.vstack([surface, inside @ rotation.T+center]), completed=surface, fit=fit, regions=0,
+            latency=dict(geometry_ms=(time.perf_counter()-start)*1000))
+
+
+class ObbQueries:
+    """Measured 3D OBB queries, without shape completion or inferred contact normals."""
+    def __init__(self):
+        self.processor = SimpleNamespace(camera=np.zeros(3))
+        self.view = self.depths = self.ownership = None
+        self.views, self.complete_primary = (), True
+
+    def __call__(self, points):
+        start = time.perf_counter()
+        points = np.asarray(points, float)
+        points = points[np.isfinite(points).all(1)]
+        if len(points) < 12:
+            raise ValueError('Too few measured target points for a 3D OBB')
+        cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points))
+        try:
+            box = cloud.get_oriented_bounding_box()
+            center, rotation, extent = np.asarray(box.center), np.asarray(box.R), np.asarray(box.extent)
+        except RuntimeError:
+            # An exactly planar cloud still has a well-defined, zero-thickness PCA box.
+            rotation = np.linalg.svd(points-points.mean(0), full_matrices=False)[2].T
+            if np.linalg.det(rotation) < 0:
+                rotation[:, -1] *= -1
+            local = points @ rotation
+            low, high = local.min(0), local.max(0)
+            center, extent = rotation @ ((low+high)/2), high-low
+        top = np.r_[center[:2], points[:, 2].max()]
+        axes = [np.linspace(-a/2, a/2, max(2, int(np.ceil(a/.004))+1)) for a in extent]
+        local = np.stack(np.meshgrid(*axes, indexing='ij'), -1).reshape(-1, 3)
+        solid = local @ rotation.T+center
+        boundary = (np.isclose(abs(local), extent/2, atol=1e-10)).any(1)
+        surface = solid[boundary]
+        measured_normals = local_normals(points, self.processor.camera)
+        size = np.ptp(surface, axis=0)
+        fit = dict(shape='obb', method='measured_3d_obb', selection='nearest', center=center.tolist(),
+            top=top.tolist(), size_m=size.tolist(), obb_extent_m=extent.tolist(), obb_rotation=rotation.tolist(),
+            obb_corners=(np.array(np.meshgrid(*[[-a/2, a/2] for a in extent])).reshape(3, -1).T
+                         @ rotation.T+center).tolist(), measured_points=len(points), completed_points=0,
+            views=1+len(self.views), top_source='maximum_measured_z', contact_geometry='measured_only',
+            uncertainty='OBB bounds the observed cloud; it does not estimate an unseen back surface')
+        centroids = [SimpleNamespace(point=p, mode=mode, size=float(min(size[:2])), height=float(size[2]),
+            shape='obb', heat=.5, axis=UP.copy()) for p, mode in ((center, 'center'), (top, 'top'))]
+        return SimpleNamespace(points=np.vstack([points, center, top]), normals=np.vstack([measured_normals, -UP, UP]),
+            affordance=np.zeros(len(points)+2), grasps=np.array([len(points), len(points)+1]), centroids=centroids,
+            model_points=points, model_normals=measured_normals, solid_points=solid, completed=surface,
+            fit=fit, regions=0, latency=dict(geometry_ms=(time.perf_counter()-start)*1000))
 
 
 @dataclass
@@ -368,7 +592,11 @@ class GraspEngine:
         self.proposals = {}
         self.predictions = {}
         backend = self.args.grasp_backend
-        if not observe_only and self.pipeline is None and backend == 'geometric':
+        if not observe_only and self.pipeline is None and backend == 'obb':
+            self.pipeline = ObbQueries()
+        elif not observe_only and self.pipeline is None and backend == 'superquadric':
+            self.pipeline = SuperquadricCompletion()
+        elif not observe_only and self.pipeline is None and backend == 'geometric':
             self.pipeline = GeometricCompletion()
         elif not observe_only and self.pipeline is None and backend == 'octmae':
             self.pipeline = load_completion().CompletionPipeline(Namespace(device=self.args.device, camera=np.zeros(3)))
@@ -445,7 +673,7 @@ class GraspEngine:
             diagnostic = self.diagnostics[label]
             diagnostic['queries'] = self.planner.queries
             diagnostic['failure'] = None if poses else 'no_feasible_pose'
-            if backend in ('octmae', 'geometric'):  # rank 1 (picked) = the smallest joint change from the current pose
+            if backend in ('octmae', 'geometric', 'superquadric', 'obb'):  # rank 1 = the smallest joint change
                 poses.sort(key=lambda grasp: grasp.terms['joint'])
             for rank, grasp in enumerate(poses, 1):
                 grasp.terms.update(backend=backend, mode=grasp.terms.get('mode', 'body'), rank=rank, label=label,
