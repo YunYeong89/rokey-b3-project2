@@ -1,5 +1,13 @@
 # Implementation log
 
+## 2026-12-02 — Service-driven ordered web picks at scan pose
+
+- `pick` now defaults to `--normal`, moves HOME_J → SCAN_J at startup, and waits without scanning or grasping until `/pick_keywords_srv` receives a `rokey_interfaces/srv/PickKeywords` request. `--no-normal` selects the existing backend. Manual single picks remain available through `detection --pick --normal --instruction ...`.
+- Added `OrderPickDetector`: preserve keyword order and duplicates; reset target/map/plan context before each fresh scan; reuse existing observation, frontal remeasurement, grasp and extraction; carry each object to HOME_J; open RG2 and verify release; return to SCAN_J. Reply success only after the final release and settled scan return. Motion remains owned by the inference thread.
+- Verify actual home joints before release and scan joints before admission. Reject concurrent orders and manual commands; cache the last 128 terminal order responses. Failure/timeout locks new execution until restart and reports how many items were placed. Web timeout does not cancel robot motion. This implementation opens at HOME_J; it does not add a lower place pose or carried-object collision planning.
+- Use the interface from `ws_vision_pjt/rokey-b3-project2/ros_pkgs`, not the older nested web copy. Added runtime dependency and `PICK_ORDERS.md` with interface build/source, service-completion web settings, timeout behavior and partial-failure limitations.
+- Validation uses an existing ROS Jazzy image with network disabled and source mounted read-only, plus generated real PickKeywords types built in a disposable container. Ordered lifecycle/argument/real ROS transport tests and existing grasp-state regressions pass with fake camera/motion/Modbus and perception boundaries. No image build, model inference, physical robot operation or host ROS workspace build was performed.
+
 ## 2026-12-02 — Increase normal grasp insertion to 80mm
 
 - Changed normal mode's additional horizontal insertion beyond the observed front face from 60mm to 80mm (0.08m). Updated the actual TCP offset, mode identifier, diagnostic `insertion_mm`, CLI help and recording label together.

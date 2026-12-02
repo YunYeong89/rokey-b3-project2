@@ -1,9 +1,22 @@
-"""Run the complete M0609/RG2 scan, re-observation, grasp, 10 mm lift and extraction flow."""
+"""Wait at scan pose and pick/place web orders, using frontal normal picks by default."""
 
 
 def main():
-    from vision_project.detection import main as run
-    run(pick=True)
+    import rclpy
+    from vision_project.detection import parse_args
+    from vision_project.order_pick import OrderPickDetector
+
+    args = parse_args(normal_default=True, order_service=True)
+    args.scan = args.grasp = args.pick = True
+    try:
+        from rokey_interfaces.srv import PickKeywords
+    except ImportError as error:
+        raise SystemExit('Build/source rokey_interfaces from rokey-b3-project2/ros_pkgs before running pick.') from error
+    rclpy.init()
+    try:
+        OrderPickDetector(args, PickKeywords).run()
+    finally:
+        rclpy.shutdown()
 
 
 if __name__ == '__main__':

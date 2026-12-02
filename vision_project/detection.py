@@ -514,8 +514,13 @@ class GraspDetector(ObjectDetector):
         return response
 
 
-def parse_args():
+def parse_args(normal_default=False, order_service=False):
     parser = create_parser()
+    parser.set_defaults(normal=normal_default)
+    if order_service:
+        parser.add_argument('--pick-service', default='/pick_keywords_srv', help='Ordered web-pick service name.')
+        parser.add_argument('--order-timeout', type=float, default=600.,
+                            help='Maximum seconds for a complete order; timeout locks further motion/orders.')
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
     args.grasp = args.grasp or args.pick
     args.scan = args.scan or args.grasp
@@ -526,6 +531,11 @@ def parse_args():
     if (not np.isfinite(args.observation_min_distance) or args.observation_min_distance <= 0
             or not 0 < args.observation_fill < 1):
         parser.error('--observation-min-distance must be positive and --observation-fill must be between 0 and 1')
+    if order_service:
+        if args.instruction:
+            parser.error('pick waits for service requests; use detection --pick --instruction for a single manual pick')
+        if not np.isfinite(args.order_timeout) or args.order_timeout <= 0:
+            parser.error('--order-timeout must be positive and finite')
     return args
 
 
