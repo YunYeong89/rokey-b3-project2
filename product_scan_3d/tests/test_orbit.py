@@ -838,3 +838,103 @@ def test_an_unreadable_alarm_keeps_the_original_error(model, plan):
     with pytest.raises(DriveError, match="did not start"):
         made.run(log=lambda t: 0)
     assert robot.stopped == 1
+
+
+CATALOG = """format = 1
+[products.box1]
+name = "box"
+family = "box"
+[products.box1.dimensions_mm]
+width = 88.0
+depth = 24.0
+height = 163.0
+[products.can1]
+name = "can"
+family = "can"
+[products.can1.dimensions_mm]
+diameter = 53.0
+height = 134.0
+[products.cup1]
+name = "cup"
+family = "cup"
+[products.cup1.dimensions_mm]
+top_diameter = 80.0
+bottom_diameter = 60.0
+height = 100.0
+[products.bag1]
+name = "bag"
+family = "bag"
+[products.bag1.dimensions_mm]
+width = 120.0
+depth = 50.0
+height = 180.0
+[products.bag1.slack_mm]
+width = 15.0
+depth = 10.0
+height = 20.0
+"""
+
+
+@pytest.fixture
+def plan_args(tmp_path, monkeypatch):
+    """Plan with the given options; returns the settings the planner received."""
+    (tmp_path / "products.toml").write_text(CATALOG)
+    seen = {}
+
+    def planner(model, settings, log):
+        seen["settings"] = settings
+        raise KeyboardInterrupt  # stop before the slow planning
+
+    monkeypatch.setattr(orbit, "ArmModel", lambda path: None)
+    monkeypatch.setattr(orbit, "make_plan", planner)
+
+    def call(*extra):
+        argv = ["plan", "--urdf", "u", "--output", str(tmp_path / "p.json")]
+        argv += ["--catalog", str(tmp_path / "products.toml"), *extra]
+        code = orbit_cli.main(argv)
+        return code, seen.pop("settings", None)
+
+    return call
+
+
+@pytest.mark.parametrize(
+    "extra, diameter, height",
+    [
+        (["--width-mm", "88", "--depth-mm", "24", "--height-mm", "163"], 91.21, 163),
+        (["--diameter-mm", "53", "--height-mm", "134"], 53, 134),
+        (["--product", "box1"], 91.21, 163),
+        (["--product", "can1"], 53, 134),
+        (["--product", "cup1"], 80, 100),
+        (["--product", "bag1"], 147.73, 200),  # the largest the bag may be
+    ],
+)
+def test_plan_size_from_box_sides_or_catalog(
+    plan_args, capsys, extra, diameter, height
+):
+    code, settings = plan_args(*extra)
+    assert code == 130
+    assert settings.product_diameter_m * 1e3 == pytest.approx(diameter, abs=0.01)
+    assert settings.product_height_m * 1e3 == pytest.approx(height)
+    assert f"diameter {diameter:.1f} mm" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        ([], "Give --product"),
+        (["--height-mm", "100"], "Give --product"),
+        (["--diameter-mm", "50", "--width-mm", "50", "--depth-mm", "9"], "Give"),
+        (["--width-mm", "88", "--height-mm", "163"], "go together"),
+        (["--depth-mm", "24", "--height-mm", "163"], "go together"),
+        (["--diameter-mm", "53"], "--height-mm is needed"),
+        (["--width-mm", "88", "--depth-mm", "0", "--height-mm", "1"], "positive"),
+        (["--diameter-mm", "nan", "--height-mm", "1"], "positive"),
+        (["--product", "box1", "--height-mm", "150"], "omit the mm options"),
+        (["--product", "box1", "--width-mm", "80"], "omit the mm options"),
+        (["--product", "nothing"], "Unknown product"),
+    ],
+)
+def test_plan_size_is_unambiguous(plan_args, capsys, extra, message):
+    code, settings = plan_args(*extra)
+    assert code == 1 and settings is None
+    assert message in capsys.readouterr().err

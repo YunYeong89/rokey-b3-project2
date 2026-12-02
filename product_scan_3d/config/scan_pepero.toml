@@ -1,0 +1,35 @@
+# All dimensions are metres. Replace these EXAMPLE values with measurements.
+[scan]
+topic = "/camera/camera/depth/color/points"
+base_frame = "base_link"
+# Use the PointCloud2 header frame. Set camera_frame only if a calibrated TF
+# frame represents EXACTLY the same optical axes and origin as the cloud.
+camera_frame = ""
+roi_min_m = [0.30, -0.15, 0.002]
+roi_max_m = [0.60, 0.15, 0.35]
+# Product is upright; +X points out of its front face in the product frame.
+front_yaw_deg = 90.0
+support_z_m = 0
+# X = depth(front/back), Y = width, Z = height, in product axes.
+expected_size_m = [0.055, 0.065, 0.120]
+size_tolerance_m = 0.006
+voxel_m = 0.002
+min_points_per_view = 100
+min_views = 5
+
+[gripper]
+# OnRobot RG2 datasheet v1.8 with the standard fingertips. Margins are our choice.
+model = "rg2"
+max_open_m = 0.110        # total stroke 0-110 mm
+min_open_m = 0.000
+# The datasheet limits the workpiece height from the fingertip by the width
+# (about 64 mm at 10 mm wide, 50 mm at 25 mm, 36.5 mm at 100 mm). grip_point.py
+# applies that curve; this single value is the limit for narrow parts.
+finger_reach_m = 0.050
+pad_length_m = 0.0298     # standard fingertip, along the finger
+pad_width_m = 0.0202      # standard fingertip, across the finger
+open_margin_m = 0.005
+palm_margin_m = 0.002     # below the datasheet height limit; the graph reads to about 1 mm
+contact_gap_m = 0.003
+floor_margin_m = 0.005
+grip_force_n = 15.0

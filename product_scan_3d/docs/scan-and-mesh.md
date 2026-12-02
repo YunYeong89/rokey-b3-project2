@@ -308,6 +308,7 @@ python3 -m pytest -q
 | `product-scan` | 촬영(capture), 확인(preview), 병합(merge), 등록(register), 내보내기(export) |
 | `product-scan-view` | 저장된 촬영을 표시하고 PLY로 저장 (`./view_scan.py`와 같음) |
 | `product-scan-correct` | 저장된 촬영의 테이블로 카메라 TF 임시 보정을 추정 |
+| `python -m product_scan.view_registration` | 시점끼리 겹치는 표면으로 카메라 장착 보정을 추정 ([시점 정합](view-registration.md)) |
 
 치수를 재기 전에 모양과 크기를 확인한다. 테이블을 제거하고 표면을 정리한 뒤 크기를 계산한다.
 
@@ -323,6 +324,8 @@ product-scan-correct --session data/scan_a --validate data/scan_b --output confi
 ```
 
 만든 파일은 `--camera-correction`으로 지정하며, 검증한 촬영에만 적용된다.
+
+상품 표면까지 쓰는 [시점 정합](view-registration.md)은 같은 형식의 파일을 만들고, test04에서 시점 간 표면 차이를 더 줄였다.
 
 ### 한계
 

@@ -14,10 +14,13 @@ M0609 + RealSense D435로 상품을 여러 방향에서 촬영해 Point Cloud와
 | Mesh (병합) | `surface_merge.py`(관측 표면), `merge.py`(회전체), `product_model.py`(실측 기준 모델) | 같은 문서 |
 | RGB-D | `rgbd*.py`, `image_fusion.py` | [docs/rgbd-scan.md](docs/rgbd-scan.md) |
 | 카메라 TF 임시 보정 | `calibration.py`, `correction.py` | [docs/scan-and-mesh.md](docs/scan-and-mesh.md) |
+| 카메라 장착 보정(시점 정합) | `view_registration.py` | [docs/view-registration.md](docs/view-registration.md) |
 | 그립 포인트(잡는 위치) | `grip_point.py` | [docs/grip-point.md](docs/grip-point.md) |
 | 무게중심 | `mass_center.py` | [docs/mass-center.md](docs/mass-center.md) |
 | 상품 치수·DB·파지 후보 | `catalog.py`, `database.py`, `grasp.py` | [docs/front-view-grasp.md](docs/front-view-grasp.md) |
 | test04 실측값과 결과 | `results/test04/` | [results/test04/README.md](results/test04/README.md) |
+| 자동 교시 실물 촬영: 캔 | `results/can_20261202/` | [README](results/can_20261202/README.md) |
+| 자동 교시 실물 촬영: 빼빼로 | `results/pepero_20261202/` | [README](results/pepero_20261202/README.md) |
 
 ## 설치와 테스트
 
@@ -33,10 +36,14 @@ python3 -m venv .venv
 
 ## 검증 상태
 
-- 자동 교시: 두산 **가상 컨트롤러**에서 캔 계획 34곳을 완주. **실물 로봇과 실제 카메라로는 실행하지 않았다.**
+- 자동 교시: 두산 가상 컨트롤러에서 캔 계획 34곳을 완주했다. 이후 **실물 로봇과 RealSense D435i**로
+  캔(32곳 × 정방향·뒤집음)과 빼빼로(28곳 × 2)를 촬영했다(2026-12-02, `results/`).
 - `orbit_cli run`은 기본이 dry-run이다. 실물은 확인 문구와 이동마다 Enter가 필요하다.
   케이블·주변 설비·사람은 검사하지 않으며 비상정지를 대신하지 않는다.
 - Mesh 치수: 카메라 TF에 약 20 mm·1도 오차가 있어 임시 보정을 사용했다. 로봇 이동에 쓰지 않는다.
+- 실측과 비교(치수를 자유롭게 맞춘 별도 분석, 코드는 미포함): 캔 지름 평균 +0.25 mm. 회전체 병합은 추정 방식 때문에 약 +1.8 mm.
+  금속 끝면(뚜껑 홈, 오목한 바닥)은 정확히 잡히지 않는다. 빼빼로는 카탈로그보다 가로 +2.6, 두께 +4.3 mm로
+  재지는데, 카탈로그 값을 다시 확인하는 중이다.
 - RGB-D 기능은 단위 테스트만 했고 실제 카메라로 검증하지 않았다.
 
 ## 나중에 연동할 때

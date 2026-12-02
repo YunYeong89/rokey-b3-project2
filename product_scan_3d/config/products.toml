@@ -15,3 +15,11 @@ height = 134.0
 # box: width, depth, height
 # cup: top_diameter, bottom_diameter, height
 # bag: width, depth, height AND [products.ID.slack_mm] with all three ranges.
+[products.pepero]
+name = "빼빼로"
+family = "box"
+fit_tolerance_mm = 6.0
+[products.pepero.dimensions_mm]
+width = 88.0
+depth = 24.0
+height = 163.0

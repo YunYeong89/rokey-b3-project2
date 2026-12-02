@@ -16,8 +16,20 @@ xacro ~/cobot2_ws/src/m0609_rg2_bringup/urdf/m0609_with_rg2_camera.urdf.xacro -o
 .venv/bin/python -m product_scan.orbit_cli plan --urdf config/robot.urdf --output config/my_plan.json --diameter-mm 53 --height-mm 134
 ```
 
-`--views`(고도마다 시점 수), `--elevations 60,50,40`, `--centre-mm 400,0`, `--distances-mm`을 바꿀 수 있다.
-둥글지 않은 물체는 지름에 대각선 길이를 넣는다. 만들지 못한 시점은 이유와 함께 표시된다.
+크기는 셋 중 하나로 준다. 계획기는 상품을 감싸는 세운 원통으로 충돌을 피한다.
+
+| 옵션 | 원통 지름 |
+|---|---|
+| `--product pepero` | `config/products.toml`의 실측값: can 지름, cup 큰 쪽 지름, box·bag 가로·깊이의 대각선(bag은 slack만큼 큰 값). 높이도 카탈로그 값 |
+| `--width-mm 88 --depth-mm 24 --height-mm 163` | 가로·깊이의 대각선 |
+| `--diameter-mm 53 --height-mm 134` | 그대로 |
+
+```bash
+.venv/bin/python -m product_scan.orbit_cli plan --urdf config/robot.urdf --output config/pepero_plan.json --product pepero
+```
+
+계산된 지름은 시작할 때 출력된다. `--views`(고도마다 시점 수), `--elevations 60,50,40`, `--centre-mm 400,0`,
+`--distances-mm`을 바꿀 수 있다. 만들지 못한 시점은 이유와 함께 표시된다.
 
 손목은 뒤집지 않고(J5 부호 고정) J1 ±95도, J2 ±93도, J3 ±133도, J4 ±90도, J5 ±133도, J6 ±180도 안에서만 움직인다.
 티치펜던트의 관절 범위(J1 ±360, J2 ±95, J3 ±135, J4 ±360, J5 ±135, J6 ±360도)보다 2도 이상 안쪽이다.
