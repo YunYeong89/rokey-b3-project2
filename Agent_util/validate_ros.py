@@ -104,14 +104,13 @@ class Source:
         return self.stamp_ns, self.stamp_ns, (self.bgr, self.depth)
 
 
-def fake_node(pick=False, direction=(0., -1., 0.)):
+def fake_node(pick=False):
     detector = GraspDetector.__new__(GraspDetector)
     detector.args = SimpleNamespace(scan=True, grasp=True, pick=pick, settle=0., grasp_frames=2,
-                                    motion_timeout=1., gripper_ip='unused', gripper_port=502)
+                                    motion_timeout=1., gripper_ip='unused', gripper_port=502, grasp_backend='octmae')
     detector.source = source = Source()
     events = []
     q = np.zeros(6)
-    tcp_position = np.zeros(6)
     def move(joints):
         q[:] = np.radians(joints)
         events.append(('move', np.array(joints)))
@@ -122,13 +121,9 @@ def fake_node(pick=False, direction=(0., -1., 0.)):
     def approach(*args):
         events.append(('approach', None))
         return .35
-    def translate(delta):
-        tcp_position[:3] += delta
-        events.append(('translate', np.array(delta)))
     detector.robot = SimpleNamespace(move=move, move_path=path, pose=lambda: [0.]*6,
         joints=lambda: np.degrees(q).copy(), validate_model=lambda *args: None,
-        validate_plan=lambda *args: None, approach=approach, translate=translate)
-    detector.robot.pose = lambda: tcp_position.tolist()
+        validate_plan=lambda *args: None, approach=approach)
     geometry = SimpleNamespace(base_camera=lambda pose: np.eye(4))
     result = SimpleNamespace(masks=np.ones((1, 20, 20), bool), labels=['spam-0'], groups=np.zeros(1, int), stage='fine')
     def payload(*args):
@@ -142,11 +137,9 @@ def fake_node(pick=False, direction=(0., -1., 0.)):
     detector.pipeline.set_instruction = lambda text: setattr(detector.pipeline, 'instruction', text)
     def plan(*args, observe_only=False, **kwargs):
         events.append(('plan', (observe_only, source.reads)))
-        tcp = np.eye(4)
-        tcp[:3, :3] = np.column_stack([[0., 0., 1.], np.cross(direction, [0., 0., 1.]), direction])
         return [SimpleNamespace(pre=np.full(6, .2), reach=np.full((8, 6), .3) if not observe_only else np.empty((0, 6)),
             leave=np.vstack([np.full((8, 6), .31), np.full((8, 6), .4)]) if not observe_only else np.empty((0, 6)),
-            tcp=tcp, gap=.09, terms=dict(label='spam-0', pick_allowed=not observe_only))]
+            gap=.09, terms=dict(label='spam-0', pick_allowed=not observe_only))]
     detector.engine = SimpleNamespace(configure=lambda *args: None, tf=None, surfaces=lambda *args, **kw: np.ones((10, 3)),
         observation_validator=lambda *args: (lambda q: True), plan=plan, best=lambda p: p[0],
         payload=lambda plans: [dict(label='spam-0', pick_allowed=p.terms['pick_allowed']) for p in plans], stats={},
@@ -267,7 +260,6 @@ class StateTests(unittest.TestCase):
         self.assertEqual([p[0] for p in plans], [True, False])
         self.assertLess(plans[0][1], plans[1][1])
         self.assertFalse(any(name == 'grip' and value is None for name, value in events))
-        self.assertFalse(any(name == 'translate' for name, value in events))
         self.assertEqual(len([x for x in events if x[0] == 'path']), 1)
         self.assertFalse(node.result['detection_only'])
         self.assertEqual(node.result['observation_quality']['spam-0']['fused_points'], 250)
@@ -278,41 +270,18 @@ class StateTests(unittest.TestCase):
         drive(node)
         self.assertEqual(node.state, 'picked')
         paths = [value for name, value in events if name == 'path']
-        self.assertEqual(len(paths), 4)
+        self.assertEqual(len(paths), 5)
+        np.testing.assert_allclose(paths[-2], .31)
         np.testing.assert_allclose(paths[-1], .4)
         close = next(i for i, (name, value) in enumerate(events) if name == 'grip' and value is None)
-        self.assertEqual(events[close-2][0], 'path')
-        np.testing.assert_allclose(events[close-2][1], .3)
-        self.assertEqual(events[close-1][0], 'translate')
-        np.testing.assert_allclose(events[close-1][1], [0., -20., 0.])
-        self.assertEqual(events[close+1][0], 'translate')
-        np.testing.assert_allclose(events[close+1][1], [0., 0., 10.])
-        np.testing.assert_allclose(events[close+2][1], [0., 20., 0.])
+        self.assertEqual(events[close-1][0], 'path')  # closes right at the planned grasp: no extra insertion
+        np.testing.assert_allclose(events[close-1][1], .3)
+        self.assertEqual(events[close+1][0], 'path')
+        np.testing.assert_allclose(events[close+1][1], .31)
         self.assertTrue(node.result['grip_detected'])
         self.assertFalse(node.result['ready'])
         # No unplanned return-home motion with a held object.
         self.assertEqual(len([e for e in events if e[0] == 'move']), 2)
-
-    def test_execution_heuristic_follows_grasp_axis_after_nominal_planning(self):
-        for direction in ((0., -1., 0.), (1., 0., 0.)):
-            with self.subTest(direction=direction):
-                node, events, _ = fake_node(pick=True, direction=direction)
-                drive(node)
-                self.assertEqual(node.state, 'picked')
-                translations = [delta for name, delta in events if name == 'translate']
-                np.testing.assert_allclose(translations, [np.array(direction)*20., [0., 0., 10.], -np.array(direction)*20.])
-                self.assertEqual(node.result['execution_depth_offset_mm'], 20.)
-                self.assertFalse(node.result['execution_depth_collision_checked'])
-
-    def test_rejected_extra_insertion_stops_before_closure_and_lift(self):
-        node, events, _ = fake_node(pick=True)
-        def rejected(delta):
-            raise RuntimeError('Controller rejected motion/move_line')
-        node.robot.translate = rejected
-        drive(node)
-        self.assertEqual(node.state, 'error')
-        self.assertIn('motion/move_line', node.result['error'])
-        self.assertFalse(any(name == 'grip' and width is None for name, width in events))
 
     def test_motion_during_capture_does_not_close(self):
         node, events, q = fake_node(pick=True)

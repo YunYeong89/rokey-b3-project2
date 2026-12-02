@@ -10,7 +10,6 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
 
 import cv2
 import mujoco
@@ -112,6 +111,27 @@ class GeometryTests(unittest.TestCase):
         engine.tf = tf
         np.testing.assert_allclose(engine.payload([plan])[0]['pre_mm_zyz_deg'], tf.controller_pose(tf.base_tcp(plan.pre)))
 
+    def test_top_query_point_observation_looks_from_the_front(self):
+        # OctMAE's top query point has a straight-down cone axis; its centered observation must stay horizontal.
+        tf = ModelKinematics(CameraGeometry(calibration.load()))
+        planner = GraspPlanner(tf, 1)
+        planner.observe_only, planner.nearest, planner.top_pinch = True, True, True
+        planner.observation = (600., 600., 320., 240.), (480, 640), .35, .7
+        center = np.array([0., -.65, .30])
+        a, z = np.meshgrid(np.linspace(-np.pi, np.pi, 60), np.linspace(-.02, .02, 9))
+        normals = np.column_stack([np.cos(a.ravel()), np.sin(a.ravel()), np.zeros(a.size)])
+        target = center+normals*.033+z.ravel()[:, None]*UP
+        joints = np.radians(SCAN_J)
+        planner.current = tf.base_tcp(joints)
+        planner.explicit = SimpleNamespace(height=.04, size=.066)
+        planner.section = Centroid(center, UP, .5, 'completed', .066)
+        scene = PlanningScene([(target, tf.base_camera(joints)[:3, 3], .005, 0)], tf.tcp_camera)
+        top = center+.02*UP
+        plan = planner.best(scene, 0, target, (target, normals), top, -UP, .5, UP, joints, scene.arm(joints, HAND_GAP)[1])
+        self.assertIsNotNone(plan, planner.stats)
+        np.testing.assert_allclose(np.asarray(plan.terms['observation_camera'])[:3, 2] @ UP, 0., atol=np.sin(np.radians(31)))
+        self.assertAlmostEqual(float(plan.tcp[:3, 2] @ UP), -1., delta=1-np.cos(np.radians(46)))
+
     def test_fixed_table_geometry_uses_confirmed_base_frame_bounds(self):
         np.testing.assert_allclose(table_bounds(), [[-.275, -.325, -.5], [.925, .325, 0.]])
         scene = PlanningScene([])
@@ -205,7 +225,7 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(args.merge_step, 0.)
         self.assertEqual(args.grasp_backend, 'octmae')
 
-    def test_execution_depth_does_not_modify_planning_geometry(self):
+    def test_reach_ends_at_the_planned_grasp_and_leave_lifts_then_retreats(self):
         planner = GraspPlanner(ModelKinematics(CameraGeometry(calibration.load())), 3)
         a, z = np.meshgrid(np.linspace(-np.pi/2, np.pi/2, 80), np.linspace(-.06, .06, 31))
         normal = np.column_stack([np.sin(a.ravel()), np.cos(a.ravel()), np.zeros(a.size)])
@@ -218,16 +238,9 @@ class GeometryTests(unittest.TestCase):
                 point, direction = rotation @ center, rotation @ np.array([0., -1., 0.])
                 cloud, normals = target @ rotation.T, normal @ rotation.T
                 planner.section = Centroid(point, UP, .8, 'round', .08)
-                with patch('vision_project.robot.PICK_EXTRA_DEPTH_MM', 0.):
-                    baseline = planner.candidates(point, direction, cloud, (cloud, normals), UP)
-                tuned = planner.candidates(point, direction, cloud, (cloud, normals), UP)
-                self.assertTrue(baseline)
-                self.assertEqual(len(tuned), len(baseline))
-                for old, new in zip(baseline, tuned):
-                    np.testing.assert_allclose(new[0], old[0], atol=1e-12)
-                    np.testing.assert_allclose(new[4], old[4], atol=1e-12)
-                    self.assertEqual(new[1:4], old[1:4])
-                    self.assertEqual(new[-1], old[-1])
+                candidates = planner.candidates(point, direction, cloud, (cloud, normals), UP)
+                self.assertTrue(candidates)
+                for new in candidates:
                     reach, leave = planner.moves(new[0])
                     np.testing.assert_allclose(reach[-1], new[0])
                     np.testing.assert_allclose(leave[-1, :3, 3], new[0][:3, 3]-PRE*direction+LIFT*UP)
@@ -267,12 +280,19 @@ def recorded_replay(reference, physics=True, backend='dino'):
         points = geometry.mask_to_base(scan['depths'][0], mask, scan['intrinsics'], pose)
         low, high = np.percentile(points, (2, 98), axis=0)
         region = low-.03+np.array([0., -.05, 0.]), high+.03
+        gripper = SimpleNamespace(gripper_region=cv2.imread(str(reference/'configs/m0609/gripper_mask.png'), 0)>0,
+                                  args=args)
+        # Stage 2 (the category view): the centered pre-grasp observation pose, as pick plans it first.
+        engine.configure(scan['intrinsics'], scan['depths'][0].shape, gripper)
+        observation = engine.plan(scan['rgb'], scan['depths'], DetectionResult(
+            scan['ownership_masks'][[index]], np.zeros((1, 4)), np.zeros(1, int), [name], np.ones(1), np.ones(1),
+            'fine'), scan['intrinsics'], pose, scan['joints'], region=region, observe_only=True)
+        if not observation:
+            raise AssertionError(f'{name}: no ROS-package pre-grasp observation pose: {engine.stats}')
         index = identity(final)
         q = final['joints']
         pose = task_pose(engine.tf.base_tcp(q) @ engine.tf.pinch_controller)
-        engine.configure(final['intrinsics'], final['depths'][0].shape,
-                         SimpleNamespace(gripper_region=cv2.imread(str(reference/'configs/m0609/gripper_mask.png'), 0)>0,
-                                         args=args))
+        engine.configure(final['intrinsics'], final['depths'][0].shape, gripper)
         result = DetectionResult(final['ownership_masks'][[index]], np.zeros((1, 4)), np.zeros(1, int),
                                  [name], np.ones(1), np.ones(1), 'fine')
         plans = engine.plan(final['rgb'], final['depths'], result, final['intrinsics'], pose, q, region=region)

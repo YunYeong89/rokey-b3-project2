@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from vision_project.model_loader import model_directory
-from vision_project.robot import ROBOT, ROBOT_MODEL, PICK_EXTRA_DEPTH_MM, eased
+from vision_project.robot import ROBOT, ROBOT_MODEL, eased
 
 
 def project(points, base_camera, intrinsics):
@@ -130,7 +130,6 @@ class GraspRecorder:
                   f'Instruction: {instruction}',
                   f'Seg: {models["segmentation"]}/{variant} | Grasp: {models["grasp"]} ({self.args.grasp_backend})',
                   f'Robot: {ROBOT_MODEL} | Planner: geometric + MuJoCo IK/collision',
-                  f'Nominal planning; execution-only +{PICK_EXTRA_DEPTH_MM:.0f}mm is NOT included',
                   'Yellow X: unverified grasp proposals | Green: grasp/reach | Cyan: transit | Purple: leave']
         if kind == 'observation':
             header.append('Observation transit only; nominal grasp sketch is NOT an executable grasp yet')
@@ -155,8 +154,7 @@ class GraspRecorder:
                         current_joints_rad=joints, image_shape=bgr.shape, image_panel_height_px=panel.shape[0],
                         valid_depth_pixels=int((np.isfinite(depth) & (depth > 0)).sum()),
                         planner_stats=stats, observation_quality=quality,
-                        dino_proposals_base_m=proposals, plans=rows, files=files,
-                        execution_depth_offset_mm=PICK_EXTRA_DEPTH_MM, execution_depth_collision_checked=False)
+                        dino_proposals_base_m=proposals, plans=rows, files=files)
         if not cv2.imwrite(files['rgb'], bgr) or not cv2.imwrite(files['overlay'], canvas):
             raise OSError('OpenCV could not write grasp diagnostic PNG files')
         Path(files['metadata']).write_text(json.dumps(json_value(metadata), indent=2, allow_nan=False, ensure_ascii=False),

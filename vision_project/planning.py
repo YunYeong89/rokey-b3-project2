@@ -735,11 +735,15 @@ class GraspPlanner:
             if self.observation is None:
                 raise ValueError('Centered pre-grasp observation requires camera intrinsics and image shape')
             intrinsics, shape, near, fill = self.observation
+            # The camera looks from the front along the cone axis' horizontal part; a top query point's
+            # straight-down axis has none, so the inward shelf normal is used.
+            front = a0-(a0 @ UP)*UP
+            front = front/np.linalg.norm(front) if np.linalg.norm(front) > 1e-6 else -self.shelf_normal
             for tcp, gap, width, align, center, offset in candidates[:1]:
                 scene.open(gap)
                 for back in np.arange(0., .201, .05):
                     for tilt in np.radians((0, 10, 20, 30)):
-                        direction = np.cos(tilt)*a0-np.sin(tilt)*UP
+                        direction = np.cos(tilt)*front-np.sin(tilt)*UP
                         camera = observation_view(surface[0], intrinsics, shape, direction, near+back, fill)
                         observation_tcp = camera @ np.linalg.inv(self.tf.tcp_camera)
                         if scene.hand(observation_tcp).min() < HAND_GAP:
