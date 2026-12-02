@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "pepero",
+  "name": "빼빼로",
+  "family": "box",
+  "model": "box",
+  "dimensions_mm": {
+    "width": 88.0,
+    "depth": 24.0,
+    "height": 163.0
+  },
+  "slack_mm": {},
+  "fit_tolerance_mm": 6.0,
+  "dimension_policy": "fixed",
+  "geometry_role": "ideal_reference"
+}
