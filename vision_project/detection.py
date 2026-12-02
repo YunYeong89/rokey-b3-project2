@@ -453,19 +453,19 @@ class GraspDetector(ObjectDetector):
             time.sleep(.1)
 
     def execute(self, payload):
-        from vision_project.planning import STEPS
+        from vision_project.planning import pick_paths
         plan = self.selected
         if not plan.terms['pick_allowed'] or not len(plan.reach) or not len(plan.leave):
             raise RuntimeError('An observation-only pose cannot be executed as a grasp')
         if abs(np.radians(self.robot.joints())-self.plan_joints).max() > .01:
             raise RuntimeError('Robot moved after grasp planning; request a fresh plan')
         self.state = 'picking'
+        paths = pick_paths(self.plan_joints, plan.pre, plan.reach, plan.leave)
         self.grip(plan.gap*1000)
-        self.robot.move_path(plan.pre)
-        self.robot.move_path(plan.reach)
+        self.robot.move_path(paths['entry'][1:])
         self.grip()
-        self.robot.move_path(plan.leave[:STEPS])  # planned lift, then the raised retreat
-        self.robot.move_path(plan.leave[STEPS:])
+        self.robot.move_path(paths['lift'][1:])
+        self.robot.move_path(paths['retreat'][1:])
         payload.update(state='picked', ready=False, robot_tcp_mm_zyz_deg=self.robot.pose(),
                        gripper_width_mm=self.rg.get_width(), grip_detected=bool(self.rg.status_word() & 2))
         if not payload['grip_detected']:

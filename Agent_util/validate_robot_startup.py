@@ -138,6 +138,47 @@ class StartupTests(unittest.TestCase):
         self.assertIs(node.calls[-1][0], srv.MoveStop)
         self.assertEqual(node.calls[-1][1].stop_mode, 2)
 
+    def test_move_path_sends_one_spline_instead_of_stopping_at_each_waypoint(self):
+        import numpy as np
+        node = Controller()
+        robot = ObservationRobot(node, None)
+        path = np.linspace(np.zeros(6), np.full(6, .2), 12)
+        robot.move_path(path)
+        moves = [(kind, request) for kind, request in node.calls if kind in (srv.MoveJoint, srv.MoveSplineJoint)]
+        self.assertEqual(len(moves), 1)
+        self.assertIs(moves[0][0], srv.MoveSplineJoint)
+        self.assertEqual(moves[0][1].pos_cnt, 12)
+        np.testing.assert_allclose(moves[0][1].pos[-1].data, np.degrees(path[-1]))
+
+    def test_single_or_repeated_target_is_one_move_without_spline(self):
+        import numpy as np
+        node = Controller()
+        robot = ObservationRobot(node, None)
+        robot.move_path(np.full((8, 6), .1))
+        moves = [(kind, request) for kind, request in node.calls if kind in (srv.MoveJoint, srv.MoveSplineJoint)]
+        self.assertEqual(len(moves), 1)
+        self.assertIs(moves[0][0], srv.MoveJoint)
+
+    def test_rejected_spline_never_falls_back_to_waypoint_moves(self):
+        import numpy as np
+        node = Controller(reject=srv.MoveSplineJoint)
+        robot = ObservationRobot(node, None)
+        with self.assertRaisesRegex(RuntimeError, 'move_spline_joint'):
+            robot.move_path(np.array([[.1]*6, [.2]*6]))
+        self.assertFalse(any(kind is srv.MoveJoint for kind, _ in node.calls))
+
+    def test_spline_timeout_stops_outstanding_motion(self):
+        import numpy as np
+        from unittest.mock import patch
+        robot = ObservationRobot.__new__(ObservationRobot)
+        stopped = []
+        robot.motion_timeout = .1
+        robot.start_spline = lambda path: SimpleNamespace(done=lambda: False)
+        robot.stop_motion = lambda: stopped.append(True)
+        with patch('vision_project.robot.time.monotonic', side_effect=[0., 1.]), self.assertRaises(TimeoutError):
+            robot.move_path(np.array([[.1]*6, [.2]*6]))
+        self.assertEqual(stopped, [True])
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -29,6 +29,7 @@ import functools
 import mujoco
 import numpy as np
 from scipy.spatial import ConvexHull, cKDTree
+from scipy.interpolate import CubicSpline
 
 from vision_project.environment import table_bounds
 from vision_project.robot import (BASE, FLANGE, GRIPPER, GRIPPER_BASE, PADS, JOINTS,
@@ -500,6 +501,30 @@ def straight(tcp, offsets):
     return poses
 
 
+def pick_paths(joints, pre, reach, leave):
+    """Continuous entry through pre-grasp; lift/extraction retain a shared height-transition anchor."""
+    transit = np.array([eased(joints, pre, fraction) for fraction in np.linspace(0, 1, PATH_SAMPLES)])
+    return dict(entry=np.vstack([transit, reach]),
+                lift=np.vstack([reach[-1], leave[:STEPS]]),
+                retreat=np.vstack([leave[STEPS-1], leave[STEPS:]]))
+
+
+def spline_samples(path, per_segment=4):
+    """Chord-length joint knots, cubic and chord samples for checking a controller spline approximation."""
+    path = np.asarray(path, float).reshape(-1, 6)
+    keep = np.r_[True, abs(np.diff(path, axis=0)).max(1) > 1e-10]
+    path = path[keep]
+    if len(path) == 1:
+        return path, np.array([0.]), np.array([0.]), keep
+    knots = np.r_[0., np.cumsum(abs(np.diff(path, axis=0)).max(1))]
+    knots /= knots[-1]
+    times = np.concatenate([np.linspace(a, b, per_segment, endpoint=False) for a, b in zip(knots[:-1], knots[1:])]
+                           +[np.array([1.])])
+    cubic = CubicSpline(knots, path, bc_type='clamped')(times)
+    chords = np.column_stack([np.interp(times, knots, path[:, j]) for j in range(6)])
+    return np.vstack([cubic, chords]), np.r_[times, times], knots, keep
+
+
 class GraspPlanner:
     """Per heatmap grasp point (best first): candidates best aligned and across the major axis first, the first
     SHORTLIST whose hand clears HAND_GAP at the grasp (certain hits dropped by PlanningScene.blocked before MuJoCo) are
@@ -968,8 +993,33 @@ class GraspPlanner:
                                scene if leave is not None else None, tcp, reach[-1])
                 self.stats['arm: leave ' + ('IK' if leave is None else 'contact')] += 1
                 continue
+            paths = pick_paths(joints, q, reach, leave)
+            margins = np.r_[np.full(PATH_SAMPLES, ARM_GAP), np.full(len(reach), HAND_GAP)]
+            scene.open(gap)
+            if not self.smooth_path(scene, paths['entry'], margins, start, owner):
+                self.stats['arm: spline entry'] += 1
+                continue
+            scene.open(width)
+            if not self.smooth_path(scene, paths['lift'], np.full(len(paths['lift']), HAND_GAP), start, owner):
+                self.stats['arm: spline lift'] += 1
+                continue
+            if not self.smooth_path(scene, paths['retreat'], np.full(len(paths['retreat']), HAND_GAP), start, owner):
+                self.stats['arm: spline retreat'] += 1
+                continue
             return q, reach, leave
         return None
+
+    def smooth_path(self, scene, path, margins, touching, owner):
+        samples, times, knots, keep = spline_samples(path)
+        margins = np.asarray(margins)[keep]
+        for q, margin in zip(samples, np.interp(times, knots, margins)):
+            if ((q < self.tf.lo) | (q > self.tf.hi)).any():
+                self.rejection('arm: spline joint limit', joints=q)
+                return False
+            if not self.clear(scene, q, margin, touching, owner):
+                self.rejection('arm: spline contact', scene, joints=q)
+                return False
+        return True
 
     @staticmethod
     def clear(scene, q, gap, start, ignore=None):

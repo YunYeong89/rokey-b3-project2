@@ -19,7 +19,7 @@ from vision_project.model_loader import load_affordance, load_completion
 from vision_project.robot import CameraGeometry, ModelKinematics, GRIPPER_BASE
 from vision_project.planning import (GraspPlanner, PlanningScene, scene_clouds, geom_points,
                                      fingers, within, PRE, LIFT, STEPS, COARSE, ARM_GAP, PATH_SAMPLES, JUMP,
-                                     grasp_centroids, voxelize, UP, local_normals)
+                                     grasp_centroids, voxelize, UP, local_normals, spline_samples)
 
 SCENE_DEPTH = 1.5
 
@@ -519,6 +519,11 @@ class GraspEngine:
                     break
                 path.append(q)
                 current = q
+            if diagnostic['status'] == 'planned':
+                samples = spline_samples(np.asarray(path))[0]
+                if ((samples < self.tf.lo) | (samples > self.tf.hi)).any() or not all(
+                        GraspPlanner.clear(scene, q, ARM_GAP, touching) for q in samples):
+                    diagnostic.update(status='skipped', reason='spline_clearance_or_joint_limit')
             diagnostic['max_joint_change_deg'] = float(np.degrees(abs(current-joints).max()))
             self.orbit_diagnostics.append(diagnostic)
             if diagnostic['status'] == 'planned':
@@ -678,6 +683,9 @@ class GraspEngine:
             for rank, grasp in enumerate(poses, 1):
                 grasp.terms.update(backend=backend, mode=grasp.terms.get('mode', 'body'), rank=rank, label=label,
                                    owner=owner, pick_allowed=not observe_only)
+                if not observe_only:
+                    grasp.terms.update(execution_motion='continuous_joint_splines',
+                                       execution_phases=['entry_through_pre_grasp', 'close', 'lift', 'retreat'])
                 plans.append(grasp)
         return plans
 

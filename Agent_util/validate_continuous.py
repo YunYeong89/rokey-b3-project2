@@ -13,13 +13,36 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT/'Agent_util')]
 from vision_project.grasp import GeometricCompletion, GraspEngine
-from vision_project.planning import GraspPlanner
+from vision_project.planning import GraspPlanner, pick_paths, spline_samples, STEPS, PATH_SAMPLES
 from vision_project.robot import CameraGeometry, JointHistory, continuous_orbit_views
 from vision_project.perception import create_parser, DetectionResult
 from validate_orbit import detector_class
 
 
 class ContinuousTests(unittest.TestCase):
+    def test_pick_paths_join_pre_grasp_and_reach_but_preserve_lift_before_retreat(self):
+        joints, pre = np.zeros(6), np.full(6, .2)
+        reach = np.linspace(pre, np.full(6, .3), STEPS+1)[1:]
+        leave = np.vstack([np.linspace(reach[-1], np.full(6, .31), STEPS+1)[1:],
+                           np.linspace(np.full(6, .31), np.full(6, .4), STEPS+1)[1:]])
+        paths = pick_paths(joints, pre, reach, leave)
+        np.testing.assert_allclose(paths['entry'][PATH_SAMPLES-1], pre)
+        np.testing.assert_allclose(paths['entry'][-1], reach[-1])
+        np.testing.assert_allclose(paths['lift'][-1], leave[STEPS-1])
+        np.testing.assert_allclose(paths['retreat'][0], paths['lift'][-1])
+        np.testing.assert_allclose(paths['retreat'][-1], leave[-1])
+
+    def test_spline_collision_check_sees_obstacles_between_clear_waypoints(self):
+        path = np.array([[0.]*6, [0.]*6, [1.]*6])
+        samples, _, _, _ = spline_samples(path)
+        self.assertTrue(np.isfinite(samples).all())
+        np.testing.assert_allclose(samples[0], path[0])
+        np.testing.assert_allclose(samples[-1], path[-1])
+        planner = GraspPlanner(SimpleNamespace(lo=np.full(6, -2.), hi=np.full(6, 2.)), 1)
+        planner.queries = []
+        with patch.object(GraspPlanner, 'clear', side_effect=lambda scene, q, *a: abs(q[0]-.5) > .05):
+            self.assertFalse(planner.smooth_path(None, path, np.full(3, .003), set(), 0))
+
     def test_individual_view_looks_down_at_center_without_requiring_a_completed_shape(self):
         cameras = []
         tf = SimpleNamespace(tcp_camera=np.eye(4), solve=lambda camera, *a, **kw:

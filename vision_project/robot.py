@@ -289,9 +289,25 @@ class ObservationRobot:
         self.call('motion/move_joint', request, timeout=self.motion_timeout)
 
     def move_path(self, radians):
-        """Execute the checked joint waypoints, converting radians to controller degrees once."""
-        for joints in np.asarray(radians).reshape(-1, 6):
-            self.move(np.degrees(joints))
+        """Execute a phase in one spline, stopping only at its final waypoint."""
+        path = np.asarray(radians, float).reshape(-1, 6)
+        if not len(path) or not np.isfinite(path).all():
+            raise ValueError('Joint path must contain finite waypoints')
+        path = path[np.r_[True, abs(np.diff(path, axis=0)).max(1) > 1e-10]]
+        if len(path) == 1:
+            return self.move(np.degrees(path[0]))
+        future = self.start_spline(path)
+        deadline = time.monotonic()+self.motion_timeout
+        try:
+            while not future.done():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('Controller joint spline timed out')
+                time.sleep(.005)
+            self.finish_spline(future)
+        except BaseException:
+            if not future.done():
+                self.stop_motion()
+            raise
 
     def start_spline(self, radians):
         """One controller spline; the service completes at the end while RGB-D processing continues."""

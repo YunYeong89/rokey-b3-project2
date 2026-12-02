@@ -61,6 +61,8 @@ class ServiceNode:
                     self.kinematics.base_tcp(np.radians(request.pos)))
             elif kind is srv.MoveJoint:
                 self.q = np.radians(request.pos)
+            elif kind is srv.MoveSplineJoint:
+                self.q = np.radians(request.pos[-1].data)
             elif kind is srv.Ikin:
                 response.conv_posj = np.degrees(self.q).tolist()
             return SimpleNamespace(done=lambda: True, result=lambda: response)
@@ -72,9 +74,10 @@ class ControllerTests(unittest.TestCase):
         node = ServiceNode()
         robot = ObservationRobot(node, None, namespace='/unit/controller/')
         robot.move_path(np.array([[np.pi/2, 0, 0, 0, 0, 0], [0., .1, 0, 0, 0, 0]]))
-        moves = [r for name, r in node.calls if name.endswith('motion/move_joint')]
-        self.assertAlmostEqual(moves[0].pos[0], 90.)
-        self.assertAlmostEqual(moves[1].pos[1], np.degrees(.1))
+        moves = [r for name, r in node.calls if name.endswith('motion/move_spline_joint')]
+        self.assertEqual(len(moves), 1)
+        self.assertAlmostEqual(moves[0].pos[0].data[0], 90.)
+        self.assertAlmostEqual(moves[0].pos[1].data[1], np.degrees(.1))
         self.assertEqual(moves[0].sync_type, 0)
         robot.validate_model(node.kinematics, node.q, robot.pose())
         robot.validate_plan(node.kinematics, SimpleNamespace(pre=node.q, reach=node.q[None], leave=node.q[None]))
@@ -265,17 +268,18 @@ class StateTests(unittest.TestCase):
         self.assertEqual(node.result['observation_quality']['spam-0']['fused_points'], 250)
         json.dumps(node.result)
 
-    def test_pick_closes_after_reach_and_splits_lift_retreat(self):
+    def test_pick_entry_is_one_path_then_closes_and_splits_lift_retreat(self):
         node, events, _ = fake_node(pick=True)
         drive(node)
         self.assertEqual(node.state, 'picked')
         paths = [value for name, value in events if name == 'path']
-        self.assertEqual(len(paths), 5)
+        self.assertEqual(len(paths), 4)  # observation, continuous entry, lift, retreat
         np.testing.assert_allclose(paths[-2], .31)
         np.testing.assert_allclose(paths[-1], .4)
         close = next(i for i, (name, value) in enumerate(events) if name == 'grip' and value is None)
         self.assertEqual(events[close-1][0], 'path')  # closes right at the planned grasp: no extra insertion
-        np.testing.assert_allclose(events[close-1][1], .3)
+        np.testing.assert_allclose(events[close-1][1][-1], .3)
+        self.assertTrue((abs(events[close-1][1]-.2) < 1e-12).all(1).any())
         self.assertEqual(events[close+1][0], 'path')
         np.testing.assert_allclose(events[close+1][1], .31)
         self.assertTrue(node.result['grip_detected'])
