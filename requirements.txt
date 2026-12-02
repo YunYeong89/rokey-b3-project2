@@ -1,0 +1,7 @@
+# Ubuntu 24.04 / Python 3.12 benchmark dependencies.
+# Full setup (system libraries + CUDA-specific PyTorch + Python packages):
+#   bash benchmark/ubuntu.sh setup
+# Install Python dependencies only:
+#   python -m pip install -r requirements.txt
+# Installation instructions: benchmark/installation.txt
+-r benchmark/requirements-ubuntu.txt

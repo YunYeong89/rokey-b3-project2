@@ -18,3 +18,8 @@
 
 - 사용자 요청에 따라 루트 `requirements.md` 추가. Ubuntu 24.04/Python 3.12 설치, PyTorch 인덱스 선택과 CPU 설치, package 모델 소스·가중치 복사, 환경 점검, native viewer, EGL/OSMesa 촬영, --step 반복 검출 및 JSON/그래프 사용법을 정리.
 - 실제 설치 목록인 benchmark/requirements-ubuntu.txt와 설치 스크립트 benchmark/ubuntu.sh를 기준으로 명령과 경로를 대조. README 및 실행 코드는 변경하지 않음. 문서 변경이므로 환경 재설치나 벤치마크는 실행하지 않음.
+
+## 2026-12-02 — requirements를 txt 형식으로 변경
+
+- 사용자 요청에 따라 requirements.md를 제거하고 루트 requirements.txt를 pip 설치 가능한 형식으로 추가. 기존 benchmark/requirements-ubuntu.txt를 참조하여 의존성 목록의 중복을 피함.
+- 기존 설치 설명은 Markdown 표시를 제거해 benchmark/installation.txt에 보관. 환경 설치나 벤치마크는 실행하지 않음.
