@@ -313,6 +313,17 @@ class ArgumentTests(unittest.TestCase):
         with patch.object(sys, 'argv', ['pick', '--no-normal']):
             self.assertFalse(parse_args(normal_default=True, order_service=True).normal)
 
+    def test_sam3_defaults_only_for_service_pick(self):
+        with patch.object(sys, 'argv', ['pick']):
+            args = parse_args(normal_default=True, order_service=True, model_default='sam3')
+        self.assertEqual(args.model, 'sam3')
+        self.assertEqual(args.sam3_checkpoint.name, 'sam3.1_multiplex.pt')
+        self.assertTrue(args.sam3_checkpoint.is_file(), args.sam3_checkpoint)
+        with patch.object(sys, 'argv', ['detection']):
+            self.assertEqual(parse_args().model, 'sam2')
+        with patch.object(sys, 'argv', ['pick', '--model', 'sam2']):
+            self.assertEqual(parse_args(normal_default=True, order_service=True, model_default='sam3').model, 'sam2')
+
 
 class RosServiceTests(unittest.TestCase):
     def test_real_service_waits_for_placement_without_blocking_other_replies(self):

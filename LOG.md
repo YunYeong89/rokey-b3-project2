@@ -1,5 +1,10 @@
 # Implementation log
 
+## 2026-12-02 — SAM3.1 as the default pick segmentation model
+
+- `pick` now defaults to `--model sam3` (SAM3.1 multiplex, `model/sam3/checkpoints/sam3.1_multiplex.pt`, the same checkpoint the benchmark uses through its `model/` link). `detection` keeps `sam2` as its default; `pick --model sam2|fastsam` still overrides. `parse_args` takes `model_default` alongside `normal_default`.
+- Added an argument check to `Agent_util/validate_orders.py` (pick → sam3 with existing checkpoint, detection → sam2, explicit override). Not executed; no model inference was run.
+
 ## 2026-12-02 — Service-driven ordered web picks at scan pose
 
 - `pick` now defaults to `--normal`, moves HOME_J → SCAN_J at startup, and waits without scanning or grasping until `/pick_keywords_srv` receives a `rokey_interfaces/srv/PickKeywords` request. `--no-normal` selects the existing backend. Manual single picks remain available through `detection --pick --normal --instruction ...`.

@@ -514,9 +514,9 @@ class GraspDetector(ObjectDetector):
         return response
 
 
-def parse_args(normal_default=False, order_service=False):
+def parse_args(normal_default=False, order_service=False, model_default='sam2'):
     parser = create_parser()
-    parser.set_defaults(normal=normal_default)
+    parser.set_defaults(normal=normal_default, model=model_default)
     if order_service:
         parser.add_argument('--pick-service', default='/pick_keywords_srv', help='Ordered web-pick service name.')
         parser.add_argument('--order-timeout', type=float, default=600.,

@@ -1,4 +1,4 @@
-"""Wait at scan pose and pick/place web orders, using frontal normal picks by default."""
+"""Wait at scan pose and pick/place web orders, using SAM3.1 and frontal normal picks by default."""
 
 
 def main():
@@ -6,7 +6,7 @@ def main():
     from vision_project.detection import parse_args
     from vision_project.order_pick import OrderPickDetector
 
-    args = parse_args(normal_default=True, order_service=True)
+    args = parse_args(normal_default=True, order_service=True, model_default='sam3')
     args.scan = args.grasp = args.pick = True
     try:
         from rokey_interfaces.srv import PickKeywords
