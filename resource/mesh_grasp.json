@@ -33,7 +33,7 @@
     "rotation_storage": "3x3_columns_are_tcp_axes_in_base",
     "transform_storage": "T_base_tcp",
     "top_tilt_reference": "angle_between_tcp_plus_z_and_base_minus_z",
-    "top_insertion_reference": "tcp_site_vertical_depth_below_registered_mesh_max_z"
+    "top_insertion_reference": "pad_center_vertical_depth_below_registered_mesh_max_z"
   },
   "registration": {
     "reference": "vision_with_ur5e configs/m0609/grasp_pose.json registration (same parameters and algorithm)",
@@ -129,7 +129,7 @@
     },
     "degenerate_front_policy": "candidate_invalid_if_front_projection_is_zero",
     "invalid_top_section_policy": "reject_without_silently_reducing_insertion",
-    "tcp_vs_pad_center": "keep_tcp_anchor_exact_and_check_actual_pad_contact_region_at_each_opening"
+    "tcp_vs_pad_center": "pad_center_at_profile_anchor_tcp_shifted_along_approach_by_rg2_pad_offset_at_contact_width"
   },
   "objects": {
     "narangd_cider": {
@@ -262,10 +262,10 @@
   ],
   "implementation_review_items": [
     "Mesh front axes define the geometric broad face; opposite textured label faces can remain ambiguous.",
-    "RG2 TCP insertion is fixed; candidates without actual pad contact are rejected.",
     "Revolution azimuths use base Z; tilted revolution objects retain this explicit policy.",
     "Native MuJoCo mesh collisions use a convex hull per asset part.",
     "IK is numerical multistart, not an exhaustive enumeration of all mathematical solutions.",
-    "The library holds only the product_scan_3d meshes; any other product is forced onto the closest of them."
+    "The library holds only the product_scan_3d meshes; any other product is forced onto the closest of them.",
+    "Profile positions are the RG2 pad center; the TCP moves by the pad offset at the contact width (deviation from vision_with_ur5e, which fixed the TCP)."
   ]
 }

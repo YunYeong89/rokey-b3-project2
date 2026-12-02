@@ -1,5 +1,11 @@
 # Implementation log
 
+## 2026-12-02 — Mesh grasp anchors the RG2 pad center instead of the TCP
+
+- `MeshGraspPlanner.opening(points, normals, anchor)`: profile positions (center/top anchors) are now the RG2 pad center. The contact width is measured in the pad band (pad length) around the anchor without iteration, and the TCP moves along the approach by the pad offset at that width (`T_base_tcp`, `pad_center_base_m`, `tcp_shift_m` in the candidate audit). The open-pad sweep check is shifted the same way. Returns `(gap, width, pad_center, tcp)`.
+- Reason: the RG2 pads sit 36-68 mm behind the TCP, so a TCP fixed at the registered mesh center left the pads in front of thin objects (both pepero candidates rejected with `no_pad_support`). This deviates from vision_with_ur5e, which fixes the TCP; recorded in `resource/mesh_grasp.json` (`top_insertion_reference`, `tcp_vs_pad_center`, review items).
+- `Agent_util/validate_mesh_grasp.py`: the ranking scenarios' `opening` stub returns the new 4-tuple. 13 unit checks pass (`~/miniconda3/envs/ur_vision/bin/python Agent_util/validate_mesh_grasp.py`). Not run on the controller emulator or the real robot.
+
 ## 2026-12-02 — `inventory_check`: shelf inventory count (vision_with_ur5e `vision/inventory.py` logic)
 
 - No inventory code existed on the package branch. New executable `ros2 run vision_project inventory_check [--model sam3] [--headless]` (`vision_project/inventory_check.py`, `InventoryCheck(GraspDetector)`; no grasp engine is loaded).

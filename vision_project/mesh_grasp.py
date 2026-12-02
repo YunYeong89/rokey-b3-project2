@@ -2,7 +2,9 @@
 
 정합(MeshPipeline), 완성 메시 충돌 장면(mesh_scene), 후보 생성·점수화(MeshGraspPlanner)는 vision_with_ur5e와 같은
 로직입니다. 차이: asset은 product_scan_3d 실측 PLY 메시(resource/mesh), 점수 기준 자세는 robot.SCAN_J,
-그리고 실기 컨트롤러가 진입·들기·후퇴를 joint spline으로 실행하므로 그 보간 경로 충돌 검사를 추가했습니다.
+실기 컨트롤러가 진입·들기·후퇴를 joint spline으로 실행하므로 그 보간 경로 충돌 검사를 추가했습니다.
+또 후보 위치(anchor)는 TCP가 아니라 RG2 패드 중심이며, TCP는 접촉 폭에서의 패드 오프셋만큼 진입 방향으로 옮깁니다
+(원본은 TCP를 메시 중심에 고정해 얇은 상자에서 패드가 물체 앞에 떴습니다).
 The matcher consumes measured geometry only, never a detection label.
 """
 from collections import Counter
@@ -353,43 +355,42 @@ class MeshGraspPlanner(GraspPlanner):
                     rotation = rotation@Rotation.from_rotvec([0, 0, np.radians(roll)]).as_matrix()
                     yield profile['name'], float(angle), float(roll), rigid(rotation, anchor)
 
-    def opening(self, points, normals, tcp):
-        """Solve width at the actual RG2 pad region, keeping the requested TCP anchor unchanged."""
-        local = (points-tcp[:3, 3])@tcp[:3, :3]
+    def opening(self, points, normals, anchor):
+        """Width at the pad band centered on the anchor; the TCP moves along the approach by the RG2 pad offset.
+
+        The RG2 pads sit (low+high)/2 behind the TCP and retract further as the gripper opens, so a fixed TCP
+        at the mesh center misses thin objects. Relative to the pad center the contact band is the pad length
+        at every opening, so the width needs no iteration; the TCP follows from the measured contact width.
+        """
+        local = (points-anchor[:3, 3])@anchor[:3, :3]
         extra = self.config['feasibility']['opening_extra_m']
-        width = min(float(np.ptp(local[:, 1])), float(self.max_gap))
-        for _ in range(12):
-            low, high = self.region(width)
-            region = (abs(local[:, 0]) <= self.half+.002)&(local[:, 2] >= low)&(local[:, 2] <= high)
-            if region.sum() < 8:
-                return None, 'no_pad_support'
-            across = local[region, 1]
-            measured_width = float(across.max()-across.min())
-            required = measured_width+extra
-            if required > self.max_gap:
-                return None, 'width_exceeds_max'
-            if abs(measured_width-width) < .0005:
-                width = measured_width
-                break
-            width = (width+measured_width)/2
-        else:
-            return None, 'width_did_not_converge'
+        region = (abs(local[:, 0]) <= self.half+.002)&(abs(local[:, 2]) <= self.length/2)
+        if region.sum() < 8:
+            return None, 'no_pad_support'
+        across = local[region, 1]
+        width = float(across.max()-across.min())
+        required = width+extra
+        if required > self.max_gap:
+            return None, 'width_exceeds_max'
         # Both pads must have surface support at opposite sides, facing the closing direction.
-        projection = normals[region]@tcp[:3, 1]
+        projection = normals[region]@anchor[:3, 1]
         left = (across < across.min()+.005)&(abs(projection) > .45)
         right = (across > across.max()-.005)&(abs(projection) > .45)
         if left.sum() < 2 or right.sum() < 2:
             return None, 'no_opposing_contacts'
         if abs((across.max()+across.min())/2) > extra/2:
             return None, 'off_center_contacts'
-        # The open pad sweep can see a wider section than the final closed contact band.
+        low, high = self.region(width)
+        shift = (low+high)/2  # pad center along the approach in the TCP frame at the contact width
+        # The open pads, (open-contact) farther back, sweep forward onto the contact band while closing.
         open_low, open_high = self.region(required)
-        sweep = (abs(local[:, 0]) <= self.half+.002)&(local[:, 2] >= min(low, open_low))&(
-            local[:, 2] <= max(high, open_high))
+        sweep = (abs(local[:, 0]) <= self.half+.002)&(local[:, 2] >= min(low, open_low)-shift)&(
+            local[:, 2] <= max(high, open_high)-shift)
         if sweep.any() and 2*abs(local[sweep, 1]).max() > required+.001:
             return None, 'finger_insertion_width'
-        pad_center = tcp[:3, 3]+tcp[:3, 2]*(low+high)/2
-        return (required, width, pad_center), None
+        tcp = anchor.copy()
+        tcp[:3, 3] -= shift*anchor[:3, 2]
+        return (required, width, anchor[:3, 3].copy(), tcp), None
 
     def __call__(self, scene, result, owner, target, camera, joints, top=False, observe_only=False):
         self.stats, self.audit = Counter(), []
@@ -426,8 +427,10 @@ class MeshGraspPlanner(GraspPlanner):
             if fitted is None:
                 reject(reason)
                 continue
-            gap, width, center = fitted
-            record.update(required_opening_m=gap, width_m=width, max_opening_m=float(self.max_gap))
+            gap, width, center, tcp = fitted
+            record.update(required_opening_m=gap, width_m=width, max_opening_m=float(self.max_gap),
+                          T_base_tcp=tcp.tolist(), pad_center_base_m=center.tolist(),
+                          tcp_shift_m=float((tcp[:3, 3]-center)@tcp[:3, 2]))
             scene.open(gap)
             reach, leave = self.moves(tcp)
             pre = tcp.copy()

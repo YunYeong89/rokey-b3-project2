@@ -147,7 +147,7 @@ class MeshGraspTests(unittest.TestCase):
         first, second = rigid(np.eye(3), [0, 0, .5]), rigid(np.eye(3), [1, 0, .5])
         planner.poses = lambda result: iter([(profiles[0], 0., 0., first), (profiles[1], 10., 0., second)])
         planner.opening = lambda points, normals, tcp: ((None, 'width_exceeds_max')
-            if front_fails and tcp[0, 3] < .5 else ((.08, .07, np.array([0., 0., .5])), None))
+            if front_fails and tcp[0, 3] < .5 else ((.08, .07, tcp[:3, 3].copy(), tcp), None))  # (gap, width, pad center, TCP)
 
         def solve(pose, joints, starts):
             if front_ik_fails and pose[0, 3] < .5:
