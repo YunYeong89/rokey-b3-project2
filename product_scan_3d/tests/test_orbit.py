@@ -784,3 +784,57 @@ def test_effort_counts_total_travel_not_only_the_largest_joint():
     one = planner.effort(zero, np.array([1.0, 0, 0, 0, 0, 0]))
     two = planner.effort(zero, np.array([1.0, 0, 0, 0, 0, 1.0]))
     assert 0 < one < two
+
+
+# --- controller limits and alarms ------------------------------------------
+
+
+def test_default_limits_stay_inside_the_controller_setting():
+    planned = np.array(orbit.OrbitSettings().joint_limit_deg)
+    assert (planned <= np.array(orbit.CONTROLLER_LIMIT_DEG) - 2.0).all()
+    assert (np.abs(orbit.HOME_DEG) <= planned).all()
+
+
+class AlarmRobot(FakeRobot):
+    """Accepts the move but raises a controller alarm and never moves."""
+
+    def __init__(self, start, **faults):
+        super().__init__(start, frozen=True, **faults)
+        self.alarm = "level 2, group 2, index 100: old alarm"
+
+    def move(self, *args):
+        super().move(*args)
+        self.alarm = "level 2, group 2, index 1207: JNT(5) POS LIMIT ERROR"
+
+    def last_alarm(self):
+        return self.alarm
+
+
+def test_a_refused_move_shows_the_new_controller_alarm(model, plan):
+    robot, clock = AlarmRobot(np.array(orbit.HOME_DEG) + 3), Clock()
+    made = Drive(robot, model, plan, DriveSettings(), clock, clock.sleep)
+    with pytest.raises(DriveError, match="did not start.*JNT\\(5\\) POS LIMIT"):
+        made.run(log=lambda t: 0)
+    assert robot.stopped == 1
+
+
+def test_an_old_alarm_is_not_reported_as_the_cause(model, plan):
+    robot, clock = AlarmRobot(np.array(orbit.HOME_DEG) + 3), Clock()
+    robot.move = lambda *a: FakeRobot.move(robot, *a)  # no new alarm
+    made = Drive(robot, model, plan, DriveSettings(), clock, clock.sleep)
+    with pytest.raises(DriveError) as caught:
+        made.run(log=lambda t: 0)
+    assert "did not start" in str(caught.value) and "alarm" not in str(caught.value)
+
+
+def test_an_unreadable_alarm_keeps_the_original_error(model, plan):
+    robot, clock = AlarmRobot(np.array(orbit.HOME_DEG) + 3), Clock()
+
+    def broken():
+        raise DriveError("no answer")
+
+    robot.last_alarm = broken
+    made = Drive(robot, model, plan, DriveSettings(), clock, clock.sleep)
+    with pytest.raises(DriveError, match="did not start"):
+        made.run(log=lambda t: 0)
+    assert robot.stopped == 1
