@@ -126,12 +126,14 @@ class GraspRecorder:
         now = datetime.now(timezone.utc)
         variant = (Path(self.args.sam3_checkpoint).name if self.args.model == 'sam3' else
                    self.args.variant or {'sam2': 'sam2.1_small', 'fastsam': 'FastSAM-s'}[self.args.model])
-        models = dict(grasp={'octmae': 'OctMAE', 'geometric': 'Measured geometric completion',
+        backend = 'normal' if getattr(self.args, 'normal', False) else self.args.grasp_backend
+        planner = 'mask center + 40mm horizontal insertion + IK (no scene collision checks)' if backend == 'normal' else 'geometric + MuJoCo IK/collision'
+        models = dict(grasp={'normal': 'Mask-center frontal heuristic', 'octmae': 'OctMAE', 'geometric': 'Measured geometric completion',
                              'superquadric': 'Superquadric fitting (nonlearned)', 'obb': 'Measured 3D OBB queries'}.get(
-                          self.args.grasp_backend, 'DINOv3'), grasp_backend=self.args.grasp_backend,
+                          backend, 'DINOv3'), grasp_backend=backend,
                       segmentation=self.args.model, segmentation_variant=variant, robot=ROBOT_MODEL,
-                      robot_collision_model=str(ROBOT), planner='geometric + MuJoCo IK/collision')
-        slug = re.sub(r'[^A-Za-z0-9_-]+', '-', f'{self.args.model}_{self.args.grasp_backend}_{ROBOT_MODEL}')
+                      robot_collision_model=str(ROBOT), planner=planner)
+        slug = re.sub(r'[^A-Za-z0-9_-]+', '-', f'{self.args.model}_{backend}_{ROBOT_MODEL}')
         stem = f'{now:%Y%m%dT%H%M%S_%fZ}_{stage}_{status}_{slug}_{uuid4().hex[:8]}'
         files = {kind: str(self.directory/(stem+suffix)) for kind, suffix in
                  (('rgb', '_rgb.png'), ('overlay', '_grasp.png'), ('metadata', '.json'),
@@ -208,8 +210,8 @@ class GraspRecorder:
                              path_base_m=paths, path_rgb_px={name: project(p, base_camera, intrinsics) for name, p in paths.items()}))
         header = [f'{stage} | feasible {kind} poses: {count}',
                   f'Instruction: {instruction}',
-                  f'Seg: {models["segmentation"]}/{variant} | Grasp: {models["grasp"]} ({self.args.grasp_backend})',
-                  f'Robot: {ROBOT_MODEL} | Planner: geometric + MuJoCo IK/collision',
+                  f'Seg: {models["segmentation"]}/{variant} | Grasp: {models["grasp"]} ({backend})',
+                  f'Robot: {ROBOT_MODEL} | Planner: {planner}',
                   'Yellow X: unverified grasp proposals | Green: grasp/reach | Cyan: transit | Purple: leave']
         if kind == 'observation':
             header.append('Observation transit only; nominal grasp sketch is NOT an executable grasp yet')

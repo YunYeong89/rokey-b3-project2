@@ -591,6 +591,75 @@ class GraspEngine:
         return lambda q: all(GraspPlanner.clear(scene, eased(joints, q, s), ARM_GAP, start)
                              for s in np.linspace(1, 0, PATH_SAMPLES))
 
+    def normal_plan(self, depth, result, intrinsics, pose, joints):
+        """Single frontal mask, horizontal entry 40 mm behind its nearest visible face.
+
+        Explicit --normal comparison mode: no completion, fine scan, contact-fit
+        scoring or scene collision rejection. IK and joint bounds remain enforced.
+        """
+        from vision_project.planning import GraspPose, UP, PRE, LIFT, STEPS, straight, pick_paths, fingers
+        self.stats, self.diagnostics, self.proposals, self.predictions = {}, {}, {}, {}
+        self.orbit_diagnostics = []
+        index = max(range(len(result.masks)), key=lambda i: (result.scores[i], result.masks[i].sum()))
+        mask, label = result.masks[index], result.labels[index]
+        camera = self.geometry.base_camera(pose)
+        valid = mask & np.isfinite(depth) & (depth > 0) & ~self.gripper(depth)
+        v, u = np.nonzero(valid)
+        if len(v) < 10:
+            raise ValueError('Normal grasp needs at least 10 valid masked depth pixels')
+        mv, mu = np.nonzero(mask)
+        pixel = np.array([mu.mean(), mv.mean()])
+        radii = (u-pixel[0])**2+(v-pixel[1])**2
+        nearby = np.argsort(radii)[:min(25, len(v))]
+        z = float(np.median(depth[v[nearby], u[nearby]]))
+        center_camera = self.geometry.pixel_to_camera(*pixel, z, intrinsics)
+        center = camera[:3, :3] @ center_camera+camera[:3, 3]
+        points = self.geometry.mask_to_base(depth, valid, intrinsics, pose)
+        direction = center-camera[:3, 3]
+        direction[2] = 0.
+        if np.linalg.norm(direction) < 1e-6:
+            raise ValueError('Normal grasp needs a frontal, nonvertical observation')
+        direction /= np.linalg.norm(direction)
+        face = float(np.percentile(points @ direction, 5))
+        tcp = np.eye(4)
+        tcp[:3, :3] = np.column_stack([UP, np.cross(direction, UP), direction])
+        tcp[:3, 3] = center+(face+.04-center @ direction)*direction
+        pre = tcp.copy()
+        pre[:3, 3] -= PRE*direction
+        reach_offsets = np.linspace(-PRE, 0, STEPS+1)[1:, None]*direction
+        leave_offsets = np.vstack([np.linspace(0, LIFT, STEPS+1)[1:, None]*UP,
+                                   LIFT*UP-np.linspace(0, PRE, STEPS+1)[1:, None]*direction])
+        solutions = self.tf.solve(pre @ self.tf.tcp_camera, joints)
+        plans = []
+        gap = float(fingers()[3].max())
+        for q in solutions:
+            reach = self.planner.chain(q, straight(tcp, reach_offsets))
+            if reach is None:
+                continue
+            leave = self.planner.chain(reach[-1], straight(tcp, leave_offsets))
+            if leave is None:
+                continue
+            paths = pick_paths(joints, q, reach, leave)
+            samples = np.concatenate([spline_samples(path)[0] for path in paths.values()])
+            if ((samples < self.tf.lo) | (samples > self.tf.hi)).any():
+                continue
+            terms = dict(backend='normal', mode='mask_center_front_40mm', rank=1, label=label, owner=0,
+                         pick_allowed=True, heat=1., width_m=gap, joint=float(abs(q-joints).max()),
+                         collision_checks=False, insertion_mm=40., face_percentile=5.,
+                         face_projection_m=face, mask_center_pixel=pixel.tolist(),
+                         observed_center_base_m=center.tolist(),
+                         execution_motion='continuous_joint_splines',
+                         execution_phases=['entry_through_pre_grasp', 'close', 'lift', 'retreat'])
+            plans.append(GraspPose(center, tcp[:3, 3].copy(), tcp, gap, 0., q, reach, leave, 1., terms))
+            break
+        self.predictions[label] = SimpleNamespace(points=points, completed=None)
+        self.proposals[label] = tcp[None, :3, 3]
+        self.diagnostics[label] = dict(mode='normal', measured_points=len(points),
+                                      failure=None if plans else 'normal_ik_or_joint_limit')
+        self.stats[label] = self.diagnostics[label]
+        self.scene = None
+        return plans
+
     def plan(self, rgb, depths, result, intrinsics, pose, joints, region=None, far=None, observe_only=False,
              views=(), complete_primary=True):
         self.stats, self.diagnostics = {}, {}

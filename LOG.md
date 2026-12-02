@@ -1,5 +1,13 @@
 # Implementation log
 
+## 2026-12-02 — Optional normal mask-center frontal pick
+
+- Added `ros2 run vision_project pick --normal --instruction "Spam can" --headless`. The existing default Superquadric flow remains available without `--normal`.
+- Normal mode keeps category selection and one individual mask at a horizontal frontal category observation. It skips centered pre-grasp refinement, multi-frame precision capture, orbit observation, TSDF fusion and every learned/nonlearned completion backend. The stamped moving-camera subscription/pairing is disabled for this mode.
+- Use the mask's pixel centroid and the median of its nearest 25 valid masked depth pixels for calibrated base-frame XYZ. Set the insertion direction to the horizontal camera-to-center vector. The nearest visible face is the 5th percentile of masked points along that direction (outlier-resistant); the final grasp TCP is 40mm farther inward, retaining the centroid's height and lateral position. The approach TCP has +X upward and horizontal +Z insertion. Use the modeled maximum RG2 opening, then close with the existing held-object check.
+- Explicit heuristic comparison: no scene/contact/collision rejection for category approach or grasp entry/extraction, no completion/contact scoring and no collision scene construction. Local reach/lift/retreat IK, joint bounds, calibrated controller FK checks and controller/RG2 error handling remain. Entry uses the existing single continuous joint spline; lift 10mm and retreat 150mm retain their continuous phases. Record `normal` as the actual backend, including the center pixel/XYZ, face projection/percentile, insertion distance and collision-check status in JSON/image diagnostics.
+- Per the user's latest instruction, stopped validation and pushed **only normal mode**. No further tests, replay, build or physical robot execution were run after that instruction. The unfinished table-placement implementation was saved locally under ignored `Agent_util/artifacts/table_placement_wip/` and is excluded from this commit; pick still ends holding after extraction.
+
 ## 2026-12-02 — Continuous grasp entry and per-phase spline execution
 
 - Physical-user report: observation motion was continuous, but motion to grasp still stopped at every waypoint. Root cause: `ObservationRobot.move_path` sent synchronous, zero-radius `MoveJoint` requests one by one, including all eight grasp-entry samples and all lift/extraction samples.

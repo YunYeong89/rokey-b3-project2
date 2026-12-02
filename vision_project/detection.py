@@ -42,7 +42,7 @@ class GraspDetector(ObjectDetector):
         self.target_label = None
         self.focus_view = None
         self.joint_history = None
-        if args.grasp and args.orbit and args.orbit_mode == 'continuous':
+        if args.grasp and args.orbit and not getattr(args, 'normal', False) and args.orbit_mode == 'continuous':
             from sensor_msgs.msg import JointState
             from rclpy.qos import qos_profile_sensor_data
             from vision_project.robot import JointHistory
@@ -112,7 +112,7 @@ class GraspDetector(ObjectDetector):
                     self.args.scan = True
                 if command == 'plan':
                     if self.state == 'grasp_ready':
-                        self.state = 'grasp_refine'
+                        self.state = 'fine' if getattr(self.args, 'normal', False) else 'grasp_refine'
                 else:
                     self.plans, self.selected = [], None
                     self.target_views, self.target_label = [], None
@@ -154,8 +154,10 @@ class GraspDetector(ObjectDetector):
                 if self.engine is not None:
                     base_camera = self.pipeline.geometry.base_camera(pose)
                     self.far = self.engine.surfaces([depth], intrinsics, pose, stride=8), base_camera[:3, 3]
-                    validator = self.engine.observation_validator([depth], intrinsics, pose, joints)
-                distance = self.robot.approach(corners, intrinsics, self.pipeline.geometry, validator)
+                    if not getattr(self.args, 'normal', False):
+                        validator = self.engine.observation_validator([depth], intrinsics, pose, joints)
+                options = {'horizontal': True} if getattr(self.args, 'normal', False) else {}
+                distance = self.robot.approach(corners, intrinsics, self.pipeline.geometry, validator, **options)
                 print(f'Category {self.pipeline.parent}: observation distance {distance:.3f} m; scores {scores}', flush=True)
                 self.settle_after_motion('fine')
                 return bgr, 'Category approach finished; waiting for a fresh frame'
@@ -185,9 +187,10 @@ class GraspDetector(ObjectDetector):
                 if self.engine is not None:
                     if not len(result.masks):
                         raise ValueError('Requested object was not segmented at this observation pose')
-                    depths = self.still_depths(depth, joints)
+                    normal = getattr(self.args, 'normal', False)
+                    depths = [depth] if normal else self.still_depths(depth, joints)
                     views = ()
-                    if not refining and self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb') and getattr(self.args, 'orbit', False):
+                    if not normal and not refining and self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb') and getattr(self.args, 'orbit', False):
                         # Observe a single physical instance; never mix same-product neighbors' views.
                         index = max(range(len(result.masks)), key=lambda i: (result.scores[i], result.masks[i].sum()))
                         result = replace(result, masks=result.masks[[index]], boxes=result.boxes[[index]],
@@ -196,7 +199,7 @@ class GraspDetector(ObjectDetector):
                         record_context['result'] = result
                         self.pipeline.focus(result.masks[0], depth, intrinsics, pose)
                         self.target_label = result.labels[0]
-                    if refining and self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb') and getattr(self.args, 'orbit', False):
+                    if not normal and refining and self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb') and getattr(self.args, 'orbit', False):
                         # Detailed motion belongs at the reached individual view, after stage-2 selection/approach.
                         if not getattr(self, 'target_views', ()):
                             self.observe_orbit(rgb, depths, result.masks[0], intrinsics, pose, joints)
@@ -208,14 +211,18 @@ class GraspDetector(ObjectDetector):
                     options = dict(region=self.pipeline.region, far=self.far, observe_only=not refining)
                     if views:
                         options.update(views=views, complete_primary=not refining)
-                    self.plans = self.engine.plan(rgb, depths, result, intrinsics, pose, joints, **options)
+                    if normal:
+                        record_context['stage'] = 'normal_grasp'
+                        self.plans = self.engine.normal_plan(depth, result, intrinsics, pose, joints)
+                    else:
+                        self.plans = self.engine.plan(rgb, depths, result, intrinsics, pose, joints, **options)
                     self.selected = self.engine.best(self.plans)
                     self.record_grasp(record_context, error=None if self.selected is not None else 'No feasible pose')
                     recorded = True
                     if self.selected is None:
                         raise ValueError(f'No feasible {"grasp" if refining else "pre-grasp observation"} pose: {self.engine.stats}')
                     self.robot.validate_plan(self.engine.tf, self.selected)
-                    if not refining:
+                    if not refining and not normal:
                         index = result.labels.index(self.selected.terms['label'])
                         self.pipeline.focus(result.masks[index], depth, intrinsics, pose)
                         if self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb') and getattr(self.args, 'orbit', False):
@@ -230,7 +237,7 @@ class GraspDetector(ObjectDetector):
                         self.settle_after_motion('grasp_refine')
                         return bgr, 'At centered pre-grasp observation; waiting for fresh RGB-D to refine the grasp'
                     self.plan_joints = joints.copy()
-                    payload.update(detection_only=False, grasp_backend=self.args.grasp_backend, grasps=self.engine.payload(self.plans),
+                    payload.update(detection_only=False, grasp_backend='normal' if normal else self.args.grasp_backend, grasps=self.engine.payload(self.plans),
                                    selected_grasp=self.engine.payload([self.selected])[0], state='grasp_ready', ready=True,
                                    observation_quality=getattr(self.engine, 'diagnostics', {}),
                                    grasp_recording=self.grasp_recording,
@@ -510,6 +517,8 @@ def parse_args():
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
     args.grasp = args.grasp or args.pick
     args.scan = args.scan or args.grasp
+    if args.normal:
+        args.orbit = False
     if min(args.top_k, args.positions, args.grasp_frames) < 1:
         parser.error('--top-k, --positions and --grasp-frames must be positive')
     if (not np.isfinite(args.observation_min_distance) or args.observation_min_distance <= 0

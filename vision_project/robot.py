@@ -353,9 +353,13 @@ class ObservationRobot:
         for joints in path:
             self.validate_model(kinematics, joints)
 
-    def approach(self, points, intrinsics, geometry, validator=None):
+    def approach(self, points, intrinsics, geometry, validator=None, horizontal=False):
         current, joints = geometry.base_camera(self.pose()), self.joints()
         desired, center = approach_view(points, current, intrinsics)
+        if horizontal:
+            direction = center-current[:3, 3]
+            direction[2] = 0.
+            desired = observation_view(points, intrinsics, (int(intrinsics[3]*2), int(intrinsics[2]*2)), direction)
         direction = desired[:3, 2]
         near = np.linalg.norm(center-desired[:3, 3])
         far = max(near, np.linalg.norm(center-current[:3, 3]))
