@@ -12,6 +12,7 @@ SCAN_J = [-90.0, -54.91, 85.55, 0.0, 90.0, 90.0]
 HOME_J = [0, 0, 90, 0, 90, 90]
 # Joint velocity (deg/s) and acceleration (deg/s^2) for initial real-robot validation.
 VELOCITY, ACC = 15, 5
+NORMAL_VELOCITY, NORMAL_ACC = 30, 20
 ORBIT_YAW, ORBIT_PITCH = 20., 15.  # degrees about the individual observation center
 
 
@@ -213,12 +214,14 @@ class JointHistory:
 
 class ObservationRobot:
     """Synchronous M0609 services: observation poses, FK checks and planned joint paths."""
-    def __init__(self, node, group, namespace='/dsr01/dsr_controller2/', motion_timeout=120.):
+    def __init__(self, node, group, namespace='/dsr01/dsr_controller2/', motion_timeout=120.,
+                 velocity=VELOCITY, acceleration=ACC):
         from dsr_msgs2 import srv
         from vision_project import calibration
         self.node, self.group, self.srv = node, group, srv
         self.namespace = namespace.rstrip('/')+'/'
         self.motion_timeout = motion_timeout
+        self.velocity, self.acceleration = float(velocity), float(acceleration)
         self.clients = {}
         for name, kind in (('aux_control/get_current_posx', srv.GetCurrentPosx),
                            ('aux_control/get_current_posj', srv.GetCurrentPosj),
@@ -284,7 +287,7 @@ class ObservationRobot:
         return np.array(self.call('aux_control/get_current_posj', self.srv.GetCurrentPosj.Request()).pos)
 
     def move(self, joints):
-        request = self.srv.MoveJoint.Request(pos=list(map(float, joints)), vel=float(VELOCITY), acc=float(ACC),
+        request = self.srv.MoveJoint.Request(pos=list(map(float, joints)), vel=self.velocity, acc=self.acceleration,
                                              mode=0, sync_type=0, radius=0.)
         self.call('motion/move_joint', request, timeout=self.motion_timeout)
 
@@ -320,7 +323,7 @@ class ObservationRobot:
             raise TimeoutError('Controller move_spline_joint service unavailable')
         request = self.srv.MoveSplineJoint.Request(
             pos=[Float64MultiArray(data=row.tolist()) for row in np.degrees(path)], pos_cnt=len(path),
-            vel=[float(VELOCITY)]*6, acc=[float(ACC)]*6, time=0., mode=0, sync_type=0)
+            vel=[self.velocity]*6, acc=[self.acceleration]*6, time=0., mode=0, sync_type=0)
         return client.call_async(request)
 
     def finish_spline(self, future):

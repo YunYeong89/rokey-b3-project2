@@ -18,7 +18,7 @@ from vision_project import calibration
 from vision_project.detect_obj import ObjectDetector
 from vision_project.perception import create_parser, empty_payload
 from vision_project.grasp_recording import GraspRecorder
-from vision_project.robot import CameraGeometry, HOME_J, SCAN_J, ObservationRobot
+from vision_project.robot import CameraGeometry, HOME_J, SCAN_J, ObservationRobot, NORMAL_VELOCITY, NORMAL_ACC
 
 
 class GraspDetector(ObjectDetector):
@@ -52,7 +52,8 @@ class GraspDetector(ObjectDetector):
             self.joint_subscription = self.node.create_subscription(JointState, topic, self.joint_history.callback,
                 qos_profile_sensor_data, callback_group=self.callback_group)
             print(f'Continuous observation joint states: {topic}', flush=True)
-        self.robot = ObservationRobot(self.node, self.callback_group, args.robot_namespace, args.motion_timeout)
+        profile = dict(velocity=NORMAL_VELOCITY, acceleration=NORMAL_ACC) if getattr(args, 'normal', False) else {}
+        self.robot = ObservationRobot(self.node, self.callback_group, args.robot_namespace, args.motion_timeout, **profile)
         self.services = [
             self.node.create_service(Trigger, 'get_detections', self.get_detections, callback_group=self.callback_group),
             self.node.create_service(Trigger, 'get_grasp_positions', self.get_positions, callback_group=self.callback_group),

@@ -592,7 +592,7 @@ class GraspEngine:
                              for s in np.linspace(1, 0, PATH_SAMPLES))
 
     def normal_plan(self, depth, result, intrinsics, pose, joints):
-        """Single frontal mask, horizontal entry 40 mm behind its nearest visible face.
+        """Single frontal mask, horizontal entry 60 mm behind its nearest visible face.
 
         Explicit --normal comparison mode: no completion, fine scan, contact-fit
         scoring or scene collision rejection. IK and joint bounds remain enforced.
@@ -623,7 +623,7 @@ class GraspEngine:
         face = float(np.percentile(points @ direction, 5))
         tcp = np.eye(4)
         tcp[:3, :3] = np.column_stack([UP, np.cross(direction, UP), direction])
-        tcp[:3, 3] = center+(face+.04-center @ direction)*direction
+        tcp[:3, 3] = center+(face+.06-center @ direction)*direction
         pre = tcp.copy()
         pre[:3, 3] -= PRE*direction
         reach_offsets = np.linspace(-PRE, 0, STEPS+1)[1:, None]*direction
@@ -643,9 +643,9 @@ class GraspEngine:
             samples = np.concatenate([spline_samples(path)[0] for path in paths.values()])
             if ((samples < self.tf.lo) | (samples > self.tf.hi)).any():
                 continue
-            terms = dict(backend='normal', mode='mask_center_front_40mm', rank=1, label=label, owner=0,
+            terms = dict(backend='normal', mode='mask_center_front_60mm', rank=1, label=label, owner=0,
                          pick_allowed=True, heat=1., width_m=gap, joint=float(abs(q-joints).max()),
-                         collision_checks=False, insertion_mm=40., face_percentile=5.,
+                         collision_checks=False, insertion_mm=60., face_percentile=5.,
                          face_projection_m=face, mask_center_pixel=pixel.tolist(),
                          observed_center_base_m=center.tolist(),
                          execution_motion='continuous_joint_splines',

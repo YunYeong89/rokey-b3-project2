@@ -1,5 +1,11 @@
 # Implementation log
 
+## 2026-12-02 — Normal pick: 60mm insertion and faster joint motion
+
+- User confirmed the requested distance is **60mm (6cm)** of insertion beyond the nearest visible face, replacing the previous 40mm. Changed the actual horizontal TCP target offset to 0.06m and updated the normal mode identifier, `insertion_mm`, CLI help and recorded planner label. Mask-center height/lateral alignment and the 5th-percentile front-face estimate remain the same.
+- Normal mode now configures its robot instance for **30deg/s joint velocity and 20deg/s² joint acceleration**, instead of 15deg/s and 5deg/s². Both MoveJoint and MoveSplineJoint use that instance profile, covering home/scan/category approach and continuous grasp entry/lift/extraction. Other modes retain 15deg/s and 5deg/s². Continuous phase execution and gripper boundaries are preserved.
+- Per the user's instruction, no tests, replay, build or physical robot execution were run for this update. Table placement remains excluded.
+
 ## 2026-12-02 — Optional normal mask-center frontal pick
 
 - Added `ros2 run vision_project pick --normal --instruction "Spam can" --headless`. The existing default Superquadric flow remains available without `--normal`.
