@@ -1,5 +1,13 @@
 # Implementation log
 
+## 2026-12-02 — Require individual frontal observation before normal grasp confirmation
+
+- User reported that `--normal` omitted moving in front of the individual object before correcting/finalizing its coordinates. The normal branch previously generated an executable grasp directly from the category-view individual mask, and `if not refining and not normal` bypassed the observation move.
+- Normal planning now has an explicit `observe_only` phase. Use the selected mask's measured depth to frame that individual object with a level frontal optical view, solve the calibrated camera-to-TCP IK, and move there first. These provisional plans have `pick_allowed=False`, `observation_only=True` and empty reach/leave paths; they cannot be executed as grasps. Use the same observation-distance/image-fill settings, with distance backoff only when IK needs it. No completion or collision-scene construction is added.
+- Both normal and existing backend paths now pass through the shared move -> settle -> fresh-frame `grasp_refine` transition. Normal stores the selected measured-mask view and label, reprojects/tracks that same physical object in the fresh frontal RGB-D, and recomputes its mask-center XYZ/front-face projection there. Only this second plan reaches `grasp_ready` and automatic pick. Record the selected mask index so identical labels do not cause the observation move to focus a different instance.
+- Keep normal's single-frame measurement at each stationary view (no precision multi-frame scan, orbit, TSDF or shape estimation), horizontal 60mm insertion, continuous entry/lift/extraction and 30deg/s / 20deg/s² motion profile. Existing non-normal planning behavior is preserved. CLI help now describes mandatory frontal remeasurement rather than claiming refinement is skipped.
+- Following the user's existing request to push without further validation, no tests, replay, build or physical robot operation were run for this change. Table placement remains excluded.
+
 ## 2026-12-02 — Normal pick: 60mm insertion and faster joint motion
 
 - User confirmed the requested distance is **60mm (6cm)** of insertion beyond the nearest visible face, replacing the previous 40mm. Changed the actual horizontal TCP target offset to 0.06m and updated the normal mode identifier, `insertion_mm`, CLI help and recorded planner label. Mask-center height/lateral alignment and the 5th-percentile front-face estimate remain the same.

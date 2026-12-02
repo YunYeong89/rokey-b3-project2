@@ -591,11 +591,12 @@ class GraspEngine:
         return lambda q: all(GraspPlanner.clear(scene, eased(joints, q, s), ARM_GAP, start)
                              for s in np.linspace(1, 0, PATH_SAMPLES))
 
-    def normal_plan(self, depth, result, intrinsics, pose, joints):
-        """Single frontal mask, horizontal entry 60 mm behind its nearest visible face.
+    def normal_plan(self, depth, result, intrinsics, pose, joints, observe_only=False):
+        """Center the individual frontal view, then remeasure before 60 mm horizontal entry.
 
-        Explicit --normal comparison mode: no completion, fine scan, contact-fit
+        Explicit --normal comparison mode: no completion, orbit scan, contact-fit
         scoring or scene collision rejection. IK and joint bounds remain enforced.
+        Observation-only plans contain no executable grasp entry/extraction.
         """
         from vision_project.planning import GraspPose, UP, PRE, LIFT, STEPS, straight, pick_paths, fingers
         self.stats, self.diagnostics, self.proposals, self.predictions = {}, {}, {}, {}
@@ -624,6 +625,34 @@ class GraspEngine:
         tcp = np.eye(4)
         tcp[:3, :3] = np.column_stack([UP, np.cross(direction, UP), direction])
         tcp[:3, 3] = center+(face+.06-center @ direction)*direction
+        self.predictions[label] = SimpleNamespace(points=points, completed=None)
+        self.proposals[label] = tcp[None, :3, 3]
+        self.scene = None
+        gap = float(fingers()[3].max())
+        if observe_only:
+            from vision_project.robot import observation_view
+            _, _, near, fill = self.planner.observation
+            plans = []
+            for back in (0., .05, .10, .15, .20):
+                desired = observation_view(points, intrinsics, depth.shape, direction, near+back, fill)
+                solutions = self.tf.solve(desired, joints, starts=16)
+                if not solutions:
+                    continue
+                q = solutions[0]
+                observation_tcp = desired @ np.linalg.inv(self.tf.tcp_camera)
+                terms = dict(backend='normal', mode='individual_frontal_observation', rank=1, label=label,
+                             owner=0, mask_index=index, pick_allowed=False, observation_only=True, heat=1., width_m=0.,
+                             joint=float(abs(q-joints).max()), collision_checks=False,
+                             observation_camera=desired.tolist(), observation_tilt_deg=0.,
+                             mask_center_pixel=pixel.tolist(), observed_center_base_m=center.tolist(),
+                             shape_source='single_mask_depth', requires_fresh_frontal_depth=True)
+                plans = [GraspPose(center, center, observation_tcp, gap, 0., q,
+                                   np.empty((0, 6)), np.empty((0, 6)), 1., terms)]
+                break
+            self.diagnostics[label] = dict(mode='normal_frontal_observation', measured_points=len(points),
+                                          failure=None if plans else 'normal_observation_ik')
+            self.stats[label] = self.diagnostics[label]
+            return plans
         pre = tcp.copy()
         pre[:3, 3] -= PRE*direction
         reach_offsets = np.linspace(-PRE, 0, STEPS+1)[1:, None]*direction
@@ -631,7 +660,6 @@ class GraspEngine:
                                    LIFT*UP-np.linspace(0, PRE, STEPS+1)[1:, None]*direction])
         solutions = self.tf.solve(pre @ self.tf.tcp_camera, joints)
         plans = []
-        gap = float(fingers()[3].max())
         for q in solutions:
             reach = self.planner.chain(q, straight(tcp, reach_offsets))
             if reach is None:
@@ -644,7 +672,7 @@ class GraspEngine:
             if ((samples < self.tf.lo) | (samples > self.tf.hi)).any():
                 continue
             terms = dict(backend='normal', mode='mask_center_front_60mm', rank=1, label=label, owner=0,
-                         pick_allowed=True, heat=1., width_m=gap, joint=float(abs(q-joints).max()),
+                         mask_index=index, pick_allowed=True, heat=1., width_m=gap, joint=float(abs(q-joints).max()),
                          collision_checks=False, insertion_mm=60., face_percentile=5.,
                          face_projection_m=face, mask_center_pixel=pixel.tolist(),
                          observed_center_base_m=center.tolist(),
@@ -652,12 +680,9 @@ class GraspEngine:
                          execution_phases=['entry_through_pre_grasp', 'close', 'lift', 'retreat'])
             plans.append(GraspPose(center, tcp[:3, 3].copy(), tcp, gap, 0., q, reach, leave, 1., terms))
             break
-        self.predictions[label] = SimpleNamespace(points=points, completed=None)
-        self.proposals[label] = tcp[None, :3, 3]
         self.diagnostics[label] = dict(mode='normal', measured_points=len(points),
                                       failure=None if plans else 'normal_ik_or_joint_limit')
         self.stats[label] = self.diagnostics[label]
-        self.scene = None
         return plans
 
     def plan(self, rgb, depths, result, intrinsics, pose, joints, region=None, far=None, observe_only=False,

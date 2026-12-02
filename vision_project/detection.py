@@ -113,7 +113,7 @@ class GraspDetector(ObjectDetector):
                     self.args.scan = True
                 if command == 'plan':
                     if self.state == 'grasp_ready':
-                        self.state = 'fine' if getattr(self.args, 'normal', False) else 'grasp_refine'
+                        self.state = 'grasp_refine'
                 else:
                     self.plans, self.selected = [], None
                     self.target_views, self.target_label = [], None
@@ -213,8 +213,9 @@ class GraspDetector(ObjectDetector):
                     if views:
                         options.update(views=views, complete_primary=not refining)
                     if normal:
-                        record_context['stage'] = 'normal_grasp'
-                        self.plans = self.engine.normal_plan(depth, result, intrinsics, pose, joints)
+                        record_context['stage'] = 'normal_grasp' if refining else 'pre_grasp_observation'
+                        self.plans = self.engine.normal_plan(depth, result, intrinsics, pose, joints,
+                                                             observe_only=not refining)
                     else:
                         self.plans = self.engine.plan(rgb, depths, result, intrinsics, pose, joints, **options)
                     self.selected = self.engine.best(self.plans)
@@ -223,10 +224,10 @@ class GraspDetector(ObjectDetector):
                     if self.selected is None:
                         raise ValueError(f'No feasible {"grasp" if refining else "pre-grasp observation"} pose: {self.engine.stats}')
                     self.robot.validate_plan(self.engine.tf, self.selected)
-                    if not refining and not normal:
-                        index = result.labels.index(self.selected.terms['label'])
+                    if not refining:
+                        index = self.selected.terms['mask_index'] if normal else result.labels.index(self.selected.terms['label'])
                         self.pipeline.focus(result.masks[index], depth, intrinsics, pose)
-                        if self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb') and getattr(self.args, 'orbit', False):
+                        if normal or (self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb') and getattr(self.args, 'orbit', False)):
                             from vision_project.grasp import View
                             target = result.masks[index]
                             core = cv2.erode(target.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
