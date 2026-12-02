@@ -9,7 +9,7 @@
   newpop  새 상품 후보 중 item_new_pop (첫 주문이 아닌 주문에서 처음 산 비율)
   lgbm    새 상품 후보 중 model_newitem.txt 점수 (lightgbm 을 못 불러오면 newpop, 경고 한 줄)
 새 상품 후보: 손님이 산 적 없고, 장바구니에 없고, 재고 있고, 칸1 · 칸2 에 나오지 않은 상품 중 점수를 낼 수 있는 것
-  (모델 27개 상품군 + proxy 상품 cider → cola, pepero → choco_box. pineapple · new_item 은 데이터가 없어 빠짐)
+  (모델 27개 상품군 + proxy 상품 cider · pepsi → cola, pepero → choco_box. pineapple · new_item 은 데이터가 없어 빠짐)
 동점: 인기도(상품군 popularity) → 재고 많은 쪽 → 상품 id
 
 특징 22개 (newitem_features.json 순서, 노트북 score_table 과 같은 정의). 상품은 모두 모델 상품군으로 바꿔서 계산 (proxy)

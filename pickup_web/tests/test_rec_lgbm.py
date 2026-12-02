@@ -229,7 +229,7 @@ class ModelTest(unittest.TestCase):
 
     def test_cold_model_runs(self):
         sc = self.lg.score([(T0, {"cola"})], T0 + D, model="cold")
-        self.assertEqual(len(sc), 27 + 2)                                 # + proxy 상품 cider, pepero
+        self.assertEqual(len(sc), 27 + 3)                                 # + proxy 상품 cider, pepsi, pepero
         self.assertTrue(math.isnan(sc["cola"][1]["last_gap"]))
 
     def test_service_logs_algo_l(self):
@@ -312,11 +312,12 @@ class ProxyTest(unittest.TestCase):
     @unittest.skipUnless(HAS_LGBM, "lightgbm 없음")
     def test_proxy_features_group_from_proxy_history_from_self(self):
         lg = LGBMHome.load()
-        self.assertEqual(lg.proxy, {"cider": "cola", "pepero": "choco_box"})
+        self.assertEqual(lg.proxy, {"cider": "cola", "pepsi": "cola", "pepero": "choco_box"})
         orders = [(T0, {"cider", "bread"}), (T0 + 4 * D, {"cola"}), (T0 + 9 * D, {"cider"})]
         f = lg.rows(orders, T0 + 12 * D)
         self.assertEqual(f["cider"]["item"], f["cola"]["item"])           # 상품군 특징은 proxy 것
         self.assertEqual(f["cider"]["popularity"], f["cola"]["popularity"])
+        self.assertEqual(f["pepsi"]["item"], f["cola"]["item"])           # 펩시도 콜라 상품군 (이력은 없음)
         self.assertEqual((f["cider"]["cnt"], f["cider"]["last_gap"], f["cider"]["days_since"]), (2.0, 1.0, 3.0))  # 이력은 자기 것
         self.assertEqual((f["cola"]["cnt"], f["cola"]["last_gap"], f["cola"]["days_since"]), (1.0, 2.0, 8.0))
         self.assertEqual(f["cola"]["user_mapped_per_order"], (2 + 1 + 1) / 3)   # 상품군 단위 (사이다 = 콜라 상품군)
