@@ -1,4 +1,4 @@
-"""ROS robot flow: scan 1 -> scan 2 -> centered pre-grasp RGB-D -> checked DINOv3 grasp.
+"""ROS robot flow: scan 1 -> scan 2 -> centered pre-grasp RGB-D -> checked OctMAE (default) or DINOv3 grasp.
 
 --scan keeps detection-only observation; --grasp plans and re-observes; --pick executes once.
 """
@@ -173,7 +173,7 @@ class GraspDetector(ObjectDetector):
                         self.settle_after_motion('grasp_refine')
                         return bgr, 'At centered pre-grasp observation; waiting for fresh RGB-D to refine the grasp'
                     self.plan_joints = joints.copy()
-                    payload.update(detection_only=False, grasp_backend='dino', grasps=self.engine.payload(self.plans),
+                    payload.update(detection_only=False, grasp_backend=self.args.grasp_backend, grasps=self.engine.payload(self.plans),
                                    selected_grasp=self.engine.payload([self.selected])[0], state='grasp_ready', ready=True,
                                    observation_quality=getattr(self.engine, 'diagnostics', {}),
                                    execution_depth_offset_mm=PICK_EXTRA_DEPTH_MM,

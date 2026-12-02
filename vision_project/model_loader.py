@@ -51,6 +51,17 @@ def load_sam3():
 
 
 @lru_cache(maxsize=1)
+def load_completion():
+    """Load the OctMAE completion grasp backend (vendored ocnn; checkpoint downloaded on first use)."""
+    path = MODEL_DIR / 'octmae' / 'completion.py'
+    spec = importlib.util.spec_from_file_location('_vision_project_completion', path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@lru_cache(maxsize=1)
 def load_affordance():
     """Load the DINOv3 grasp heatmap without OrbitGrasp or simulator imports."""
     path = MODEL_DIR / 'DINOv3' / 'affordance.py'

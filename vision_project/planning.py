@@ -12,6 +12,14 @@ uses the installed hand-eye calibration. Observation-only plans check the pre-gr
 transit and cannot be executed as final grasps. Internal lengths are meters and
 joint angles radians; robot.py converts to controller mm/ZYZ degrees.
 
+OctMAE completion (grasp.py --grasp-backend octmae) supplies explicit query points instead: the completed
+cloud's 3D center and top center, with the completed surface/volume as the target's contact geometry (obstacles
+stay measured). The hand is placed at each over the whole approach cone (inward shelf normal, or straight down for
+the top with its insertion; TILTS x AZIMUTHS) and every roll, never rising (the straight retreat along -approach
+would lower the carried object onto the shelf), without the MIN_ACROSS rule (a squat can's PCA axis is arbitrary);
+candidates are tried nearest to the current TCP first and, of up to NEAREST poses per point passing the hand, path
+and IK checks, the one with the smallest joint change from the current joints is kept.
+
 Ported from vision_with_ur5e/vision/planning.py; no simulator runtime is imported.
 """
 from collections import Counter
@@ -69,6 +77,8 @@ SHORTLIST = 40      # candidates per grasp point (best aligned first) that clear
 IK_TRIES = 6        # scored candidates per grasp point given to IK, best first
 JUMP = 0.3          # rad, largest joint step between IK samples of a straight move
 PATH_SAMPLES = 30   # joint samples checked along the move to the pre-grasp pose
+NEAREST = 3         # nearest-joint selection (OctMAE): feasible poses compared per query point
+TURN = 0.5          # m of pre-grasp TCP travel ordered like 1 rad of TCP rotation (nearness to the current TCP)
 W_ALIGN, W_AXIS, W_CLEAR, W_JOINT = 0.3, 0.3, 0.3, 0.2
 # score = heat + W_ALIGN cos(a, cone axis) + W_AXIS (1 - |closing . major axis|) + W_CLEAR clear / SOFT - W_JOINT dq / pi
 
@@ -485,6 +495,8 @@ class GraspPlanner:
         self.top_pinch = False
         self.observe_only = False
         self.observation = None  # intrinsics, image shape, minimum object depth, image fill
+        self.explicit = None  # the current OctMAE query point (its height sets the top insertion)
+        self.nearest, self.current, self.frontal = False, None, cone == 'shelf'
         self.section = None
         _, _, _, gaps, (self.half, low, high) = fingers()
         order = np.argsort(gaps)
@@ -517,15 +529,25 @@ class GraspPlanner:
         observe_only returns a collision-checked observation transit, without executable reach/leave paths."""
         self.top_pinch = top
         self.observe_only = observe_only
+        self.explicit = None
         surface = target, local_normals(target, camera)  # visible points with their own normals
         modeled = scene.targets[owner][0]  # the target the hand is checked against (with its own measured surface)
         rays = (modeled - camera) / np.linalg.norm(modeled - camera, axis=1)[:, None]
         solid = voxelize(np.concatenate([modeled + rays * t for t in np.linspace(0, EXTRUDE, 6)]), 0.004)  # hidden back
+        explicit = getattr(result, 'centroids', None)
+        self.nearest = explicit is not None and result.fit.get('selection') == 'nearest'
+        if explicit is not None:  # completion: the target's contact geometry only; obstacles stay measured
+            surface, solid = (result.model_points, result.model_normals), result.solid_points
         start = scene.arm(joints, HAND_GAP, ignore=owner)[1]
         major = np.linalg.svd(target - target.mean(0), full_matrices=False)[2][0]
+        if self.nearest:  # the completed volume, not the one-sided measured cloud, gives the major axis
+            major = np.linalg.svd(solid - solid.mean(0), full_matrices=False)[2][0]
+            self.current = self.tf.base_tcp(joints)
         self.stats, poses = Counter(), []
         heat = 1 / (1 + np.exp(-result.affordance.astype(float)))
-        if top:
+        if explicit is not None:
+            centroids = explicit
+        elif top:
             # GEAL is run on the full object. Restrict its output geometrically afterwards,
             # so a hot body region cannot override the requested upper-seam policy.
             low, high = np.percentile(target[:, 2], (1, 99))
@@ -552,12 +574,14 @@ class GraspPlanner:
             centroids = sorted((c for c in centroids if np.any(np.abs(levels - c.point @ section_axis) <= SPACING / 2)),
                                key=lambda c: -c.heat)
         for centroid in centroids:
+            if explicit is not None:
+                self.explicit, self.top_pinch = centroid, centroid.mode == 'top'
             if self.cone != 'shelf' and centroid.heat < MIN_HEAT * centroids[0].heat:
                 self.stats['heat: low'] += 1
                 continue
             point = centroid.point
             self.section = centroid
-            if top:
+            if self.top_pinch:
                 axis = -UP  # pre-grasp is above the seam, followed by a vertical descent
             elif self.cone == 'shelf':
                 axis = -self.shelf_normal
@@ -568,9 +592,13 @@ class GraspPlanner:
             self.stats['centroid: ' + centroid.shape] += 1
             pose = self.best(scene, owner, solid, surface, point, axis / np.linalg.norm(axis), centroid.heat, major,
                              joints, start)
-            if pose is not None and all(np.linalg.norm(pose.center - other.center) >= SPACING for other in poses):
+            if pose is not None and (explicit is not None or
+                                     all(np.linalg.norm(pose.center - other.center) >= SPACING for other in poses)):
                 pose.terms.update(section_shape=centroid.shape, section_size_m=centroid.size,
                                   section_axis=centroid.axis.tolist())
+                if explicit is not None:
+                    pose.terms.update(mode=centroid.mode, completion=result.fit,
+                                      top_insertion_m=self.insertion() if self.top_pinch else 0.)
                 poses.append(pose)
                 if len(poses) == self.top_k:
                     break
@@ -583,11 +611,12 @@ class GraspPlanner:
         surface: visible points (N, 3) and their normals."""
         e1, e2 = basis(a0)
         azimuth = np.arange(AZIMUTHS) * 2 * np.pi / AZIMUTHS
-        frontal = self.cone == 'shelf' and not self.top_pinch
-        dirs = a0[None] if self.top_pinch or frontal else np.vstack(
+        frontal = self.cone == 'shelf' and not self.top_pinch and not self.nearest
+        self.frontal = frontal
+        dirs = a0[None] if (self.top_pinch and not self.nearest) or frontal else np.vstack(
             [a0] + [np.cos(t) * a0 + np.sin(t) * (np.cos(azimuth)[:, None] * e1
                                                 + np.sin(azimuth)[:, None] * e2) for t in TILTS])
-        dirs = dirs[dirs @ UP <= UP_LIMIT]
+        dirs = dirs[dirs @ UP <= (1e-9 if self.nearest else UP_LIMIT)]  # nearest mode: never a rising approach
         local = solid[np.linalg.norm(solid - point, axis=1) < REACH] - point
         near = np.linalg.norm(surface[0] - point, axis=1) < REACH
         seen, normals = surface[0][near] - point, surface[1][near]
@@ -604,7 +633,8 @@ class GraspPlanner:
             x, y = cos * pu + sin * pv, cos * pv - sin * pu  # (roll, point): camera side and closing coordinates
             sx, sy = cos * (seen @ u) + sin * (seen @ v), cos * (seen @ v) - sin * (seen @ u)  # (roll, seen point)
             facing = np.abs(normals @ (cos * v - sin * u).T).T  # (roll, seen point): |normal . closing axis|
-            for offset in OFFSETS:  # pads' middle `offset` toward the camera: coordinates along a from there
+            offsets = OFFSETS if self.explicit is None else (-self.insertion(),) if self.top_pinch else (0.,)
+            for offset in offsets:  # pads' middle `offset` toward the camera (negative: below the top point)
                 out += self.fit(point, a, a0, u, v, offset, major, x, y, pz + offset, sx, sy, seen @ a + offset,
                                 facing)
         return out
@@ -623,7 +653,7 @@ class GraspPlanner:
         band = np.abs(x) <= half
         inside = band & (np.abs(pz) <= length)  # between the pads
         top, bottom = np.where(inside, y, -np.inf).max(-1), np.where(inside, y, np.inf).min(-1)
-        frontal = self.cone == 'shelf' and not self.top_pinch
+        frontal = self.frontal
         if frontal:
             # Measure the segmented surface, not the extruded collision voxels.
             # Use the full visible left/right silhouette across the pad's height.
@@ -645,7 +675,10 @@ class GraspPlanner:
         for side in (sy >= top[:, None] - CONTACT, sy <= bottom[:, None] + CONTACT):
             hit = touch & side
             count = hit.sum(-1)
-            antipodal &= (count == 0) | ((facing * hit).sum(-1) >= ANTIPODAL * count)
+            if self.explicit is not None:  # completed faces: both pads need supported faces along the closing axis
+                antipodal &= (hit & (facing >= ANTIPODAL)).sum(-1) >= MIN_COVER
+            else:
+                antipodal &= (count == 0) | ((facing * hit).sum(-1) >= ANTIPODAL * count)
         if round_section:
             antipodal[:] = True  # antipodal radial normals of the fitted circle
         if frontal and self.section is not None and self.section.shape == 'flat':
@@ -676,7 +709,7 @@ class GraspPlanner:
         for j in np.flatnonzero(fits):
             side = u * cos[j, 0] + v * sin[j, 0]
             closing = np.cross(a, side)
-            if not frontal and 1 - abs(closing @ major) < MIN_ACROSS:
+            if not frontal and not self.nearest and 1 - abs(closing @ major) < MIN_ACROSS:
                 self.stats['geom: across'] += 1
                 continue
             center = point - offset * a + closing * (top[j] + bottom[j]) / 2
@@ -694,6 +727,8 @@ class GraspPlanner:
         """The best GraspPose at one grasp point (approach cone axis a0), or None."""
         candidates = self.candidates(point, a0, solid, surface, major)
         self.stats['candidates'] += len(candidates)
+        if self.nearest:  # nearest to the current TCP first: IK and path checks then run in that order
+            candidates.sort(key=lambda row: self.nearness(row[0]))
         if self.observe_only:
             # Center the selected individual object using the camera extrinsics. Its final horizontal
             # entry pose is planned only after fresh RGB-D at this checked observation configuration.
@@ -734,7 +769,7 @@ class GraspPlanner:
         ranked = []
         prior = [W_ALIGN * align + W_AXIS * (1 - abs(tcp[:3, 1] @ major)) - W_OFFSET * offset / OFFSETS[-1]
                  for tcp, _, _, align, _, offset in candidates]
-        for order in np.argsort(prior)[::-1]:
+        for order in (range(len(candidates)) if self.nearest else np.argsort(prior)[::-1]):
             tcp, gap, width, align, center, offset = candidates[order]
             scene.open(gap)
             self.stats['hand checked'] += 1
@@ -748,8 +783,8 @@ class GraspPlanner:
                                     lift_m=LIFT, retreat_m=RETREAT), center))
                 if len(ranked) == SHORTLIST:
                     break
-        tries = 0
-        for score, tcp, gap, width, terms, center in sorted(ranked, key=lambda row: -row[0]):
+        tries, found = 0, []
+        for score, tcp, gap, width, terms, center in (ranked if self.nearest else sorted(ranked, key=lambda row: -row[0])):
             reach, leave = self.moves(tcp)
             scene.open(gap)
             if any(scene.hand(T, ignore=owner).min() < HAND_GAP for T in reach[::2]):
@@ -763,12 +798,29 @@ class GraspPlanner:
             if plan is not None:
                 self.stats['pose'] += 1
                 joint = float(np.abs(plan[0] - joints).max())
-                return GraspPose(point, center, tcp, gap, scene.open(gap), *plan, score - W_JOINT * joint / np.pi,
+                pose = GraspPose(point, center, tcp, gap, scene.open(gap), *plan, score - W_JOINT * joint / np.pi,
                                  dict(terms, joint=joint))
+                if not self.nearest:
+                    return pose
+                found.append(pose)  # the next nearest by TCP may still need less joint motion
+                if len(found) == NEAREST:
+                    break
+                continue
             tries += 1
             if tries == IK_TRIES:
-                return None
-        return None
+                break
+        return min(found, key=lambda pose: pose.terms['joint']) if found else None
+
+    def insertion(self):
+        """m the pads' middle goes below an explicit top point: half the completed height, at most 40 % of a pad."""
+        return min(self.explicit.height / 2, .4 * self.length)
+
+    def nearness(self, tcp):
+        """Rotation (rad) plus travel (per TURN m) from the current TCP to the candidate's pre-grasp TCP: the order
+        in which nearest-joint selection tries candidates (the joints are only known after IK)."""
+        rotation = np.arccos(np.clip((np.trace(self.current[:3, :3].T @ tcp[:3, :3]) - 1) / 2, -1.0, 1.0))
+        travel = np.linalg.norm(tcp[:3, 3] - PRE * tcp[:3, 2] - self.current[:3, 3])
+        return rotation + travel / TURN
 
     @staticmethod
     def moves(tcp):

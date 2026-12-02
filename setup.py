@@ -9,7 +9,7 @@ package_name = 'vision_project'
 def model_data():
     """Keep source and installed-space model loading identical, including optional local checkpoints."""
     result = []
-    for component in ('CLIP', 'DINOv3', 'fastsam', 'sam2', 'sam3'):
+    for component in ('CLIP', 'DINOv3', 'fastsam', 'octmae', 'sam2', 'sam3'):
         for folder, directories, files in os.walk(os.path.join('model', component)):
             directories[:] = [name for name in directories if name not in ('.git', '__pycache__', 'build', 'dist')]
             paths = [os.path.join(folder, name) for name in files if not name.endswith(('.pyc', '.DS_Store'))]
@@ -43,7 +43,7 @@ setup(
     zip_safe=False,
     maintainer='ms-07',
     maintainer_email='ms-07@todo.todo',
-    description='Calibrated M0609/RG2 RGB-D detection and DINOv3 geometric grasp planning and execution',
+    description='Calibrated M0609/RG2 RGB-D detection and OctMAE / DINOv3 grasp planning and execution',
     license='Apache-2.0',
     extras_require={
         'test': [

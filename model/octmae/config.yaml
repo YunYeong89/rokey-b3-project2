@@ -1,0 +1,20 @@
+# OctMAE inference configuration: the model section of TRI-ML/OctMAE configs/default.yaml (matches the released
+# checkpoint: 3 + 3 MAE layers, 3 heads, dim 192, rotary dim 21, feed-forward x8) plus the parse_config defaults it
+# relies on (image size, voxel occlusion tester scale) and update_octree as demo.py sets it for prediction.
+num_enc_layers: 3
+num_dec_layers: 3
+grid_size: 40.0        # mm, coarse cell (min_lod): 32^3 cells = 1.28 m; leaves (max_lod 9) are 2.5 mm
+max_lod: 9
+min_lod: 5
+num_heads: 3
+dim_model: 32
+dim_mae: 192
+pos_emb_dim: 21
+resid_dropout: 0.0
+ff_dropout: 0.0
+ff_activation: gelu
+ff_hidden_layer_multiplier: 8
+img_height: 480
+img_width: 640
+vot_scale_factor: 2
+update_octree: true    # grow the output octree from the predicted occupancy (demo.py)

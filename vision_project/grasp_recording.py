@@ -61,7 +61,7 @@ class GraspRecorder:
         now = datetime.now(timezone.utc)
         variant = (Path(self.args.sam3_checkpoint).name if self.args.model == 'sam3' else
                    self.args.variant or {'sam2': 'sam2.1_small', 'fastsam': 'FastSAM-s'}[self.args.model])
-        models = dict(grasp='DINOv3', grasp_backend=self.args.grasp_backend,
+        models = dict(grasp={'octmae': 'OctMAE'}.get(self.args.grasp_backend, 'DINOv3'), grasp_backend=self.args.grasp_backend,
                       segmentation=self.args.model, segmentation_variant=variant, robot=ROBOT_MODEL,
                       robot_collision_model=str(ROBOT), planner='geometric + MuJoCo IK/collision')
         slug = re.sub(r'[^A-Za-z0-9_-]+', '-', f'{self.args.model}_{self.args.grasp_backend}_{ROBOT_MODEL}')
@@ -128,10 +128,10 @@ class GraspRecorder:
                              path_base_m=paths, path_rgb_px={name: project(p, base_camera, intrinsics) for name, p in paths.items()}))
         header = [f'{stage} | feasible {kind} poses: {count}',
                   f'Instruction: {instruction}',
-                  f'Seg: {models["segmentation"]}/{variant} | Grasp: DINOv3 ({self.args.grasp_backend})',
+                  f'Seg: {models["segmentation"]}/{variant} | Grasp: {models["grasp"]} ({self.args.grasp_backend})',
                   f'Robot: {ROBOT_MODEL} | Planner: geometric + MuJoCo IK/collision',
                   f'Nominal planning; execution-only +{PICK_EXTRA_DEPTH_MM:.0f}mm is NOT included',
-                  'Yellow X: unverified DINO proposals | Green: grasp/reach | Cyan: transit | Purple: leave']
+                  'Yellow X: unverified grasp proposals | Green: grasp/reach | Cyan: transit | Purple: leave']
         if kind == 'observation':
             header.append('Observation transit only; nominal grasp sketch is NOT an executable grasp yet')
         if error:

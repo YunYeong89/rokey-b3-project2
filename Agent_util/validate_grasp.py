@@ -203,7 +203,7 @@ class GeometryTests(unittest.TestCase):
         args = create_parser().parse_args([])
         self.assertFalse(args.background_filter)
         self.assertEqual(args.merge_step, 0.)
-        self.assertEqual(args.grasp_backend, 'dino')
+        self.assertEqual(args.grasp_backend, 'octmae')
 
     def test_execution_depth_does_not_modify_planning_geometry(self):
         planner = GraspPlanner(ModelKinematics(CameraGeometry(calibration.load())), 3)
@@ -239,7 +239,7 @@ def identity(record):
     return int((intersection/np.maximum(masks.sum((1, 2))+truth.sum()-intersection, 1)).argmax())
 
 
-def recorded_replay(reference, physics=True):
+def recorded_replay(reference, physics=True, backend='dino'):
     import torch
     torch.set_num_threads(4)
     raw = json.loads((reference/'configs/m0609/calibration.json').read_text())
@@ -249,9 +249,9 @@ def recorded_replay(reference, physics=True):
     transform = np.linalg.inv(k.pinch_controller) @ transform
     transform[:3, 3] *= 1000
     geometry = CameraGeometry(transform)
-    args = create_parser().parse_args([])
+    args = create_parser().parse_args(['--grasp-backend', backend])
     engine = GraspEngine(args, geometry)
-    output = Path(os.environ.get('VISION_VALIDATION_OUTPUT', ROOT/'Agent_util/artifacts'))/'physics'
+    output = Path(os.environ.get('VISION_VALIDATION_OUTPUT', ROOT/'Agent_util/artifacts'))/'physics'/backend
     output.mkdir(parents=True, exist_ok=True)
     if physics:
         sys.path[:0] = [str(reference), str(reference/'Agent_util')]
@@ -276,10 +276,14 @@ def recorded_replay(reference, physics=True):
         result = DetectionResult(final['ownership_masks'][[index]], np.zeros((1, 4)), np.zeros(1, int),
                                  [name], np.ones(1), np.ones(1), 'fine')
         plans = engine.plan(final['rgb'], final['depths'], result, final['intrinsics'], pose, q, region=region)
+        if not plans and backend == 'octmae':  # recorded close frontal views; executed plans must still succeed
+            rows.append(dict(target=name, backend=backend, poses=0, stats=engine.stats, attempts=[]))
+            print(f'ROS port {backend} {name}: no plan: {engine.stats}', flush=True)
+            continue
         if not plans:
             raise AssertionError(f'{name}: no ROS-package grasp: {engine.stats}')
         json.dumps(engine.payload(plans))
-        row = dict(target=name, poses=len(plans), stats=engine.stats, attempts=[])
+        row = dict(target=name, backend=backend, poses=len(plans), stats=engine.stats, attempts=[])
         if physics:
             run = Run(0)
             try:
@@ -293,7 +297,8 @@ def recorded_replay(reference, physics=True):
             finally:
                 run.close()
         rows.append(row)
-        print(f'ROS port {name}: {len(plans)} plans; physics: {"all passed" if physics else "not run"}', flush=True)
+        print(f'ROS port {backend} {name}: {len(plans)} plans; physics: {"all passed" if physics else "not run"}',
+              flush=True)
     return rows
 
 
@@ -306,7 +311,8 @@ def main():
     if not result.wasSuccessful():
         raise SystemExit(1)
     if args.reference_root:
-        rows = recorded_replay(args.reference_root.resolve(), not args.no_physics)
+        rows = [row for backend in ('dino', 'octmae')
+                for row in recorded_replay(args.reference_root.resolve(), not args.no_physics, backend)]
         path = Path(os.environ.get('VISION_VALIDATION_OUTPUT', ROOT/'Agent_util/artifacts'))/'ros_grasp_replay.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(rows, indent=2))

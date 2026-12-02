@@ -1,4 +1,4 @@
-"""DINOv3 heatmaps, RGB-D fusion and collision-checked M0609/RG2 grasp plans."""
+"""OctMAE completion (default) or DINOv3 heatmaps, RGB-D fusion and collision-checked M0609/RG2 grasp plans."""
 from argparse import Namespace
 from dataclasses import dataclass
 import json
@@ -9,7 +9,7 @@ import numpy as np
 import open3d as o3d
 import open3d.core as o3c
 
-from vision_project.model_loader import load_affordance
+from vision_project.model_loader import load_affordance, load_completion
 from vision_project.robot import CameraGeometry, ModelKinematics, GRIPPER_BASE
 from vision_project.planning import (GraspPlanner, PlanningScene, scene_clouds, geom_points,
                                      fingers, within, PRE, LIFT, STEPS, COARSE, ARM_GAP, PATH_SAMPLES)
@@ -183,7 +183,10 @@ class GraspEngine:
     def plan(self, rgb, depths, result, intrinsics, pose, joints, region=None, far=None, observe_only=False):
         self.stats, self.diagnostics = {}, {}
         self.proposals = {}
-        if self.pipeline is None:
+        backend = self.args.grasp_backend
+        if self.pipeline is None and backend == 'octmae':
+            self.pipeline = load_completion().CompletionPipeline(Namespace(device=self.args.device, camera=np.zeros(3)))
+        elif self.pipeline is None:
             self.pipeline = load_affordance().AffordancePipeline(Namespace(
                 device=self.args.device, voxel=.0055, camera=np.zeros(3), top_k=self.args.positions, spacing=.02))
         base_camera = self.geometry.base_camera(pose)
@@ -213,10 +216,12 @@ class GraspEngine:
                 continue
             print('Observation quality: '+json.dumps({label: diagnostic}), flush=True)
             self.pipeline.view = rgb, mask, intrinsics, base_camera
+            if hasattr(self.pipeline, 'depths'):  # OctMAE: the still frames and the target's full mask
+                self.pipeline.depths, self.pipeline.ownership = depths, ownership
             try:
                 prediction = self.pipeline(np.asarray(cloud.points))
             except ValueError as error:
-                diagnostic.update(failure='affordance', error=str(error))
+                diagnostic.update(failure=backend, error=str(error))
                 print('Observation quality: '+json.dumps({label: diagnostic}), flush=True)
                 continue
             objects.append((label, cloud, prediction, ownership))
@@ -234,9 +239,11 @@ class GraspEngine:
             target = np.asarray(cloud.points)
             poses = self.planner(self.scene, prediction, owner, target, camera, joints, observe_only=observe_only)
             self.stats[label] = dict(self.planner.stats)
+            if backend == 'octmae':  # rank 1 (picked) = the smallest joint change from the current pose
+                poses.sort(key=lambda grasp: grasp.terms['joint'])
             for rank, grasp in enumerate(poses, 1):
-                grasp.terms.update(backend='dino', mode='body', rank=rank, label=label, owner=owner,
-                                   pick_allowed=not observe_only)
+                grasp.terms.update(backend=backend, mode=grasp.terms.get('mode', 'body'), rank=rank, label=label,
+                                   owner=owner, pick_allowed=not observe_only)
                 plans.append(grasp)
         return plans
 
@@ -251,7 +258,7 @@ class GraspEngine:
             pre[:3, 3] -= PRE*plan.tcp[:3, 2]
             if plan.terms.get('observation_only'):
                 pre = self.tf.base_tcp(plan.pre)
-            rows.append(dict(label=plan.terms['label'], rank=plan.terms['rank'], backend='dino',
+            rows.append(dict(label=plan.terms['label'], rank=plan.terms['rank'], backend=plan.terms.get('backend', 'dino'),
                 tcp_mm_zyz_deg=self.tf.controller_pose(plan.tcp), pre_mm_zyz_deg=self.tf.controller_pose(pre),
                 center_mm=(plan.center*1000).tolist(), width_mm=plan.terms['width_m']*1000,
                 opening_mm=plan.gap*1000, approach_base=plan.tcp[:3, 2].tolist(),

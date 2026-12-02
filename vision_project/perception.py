@@ -408,7 +408,10 @@ def create_parser():
     parser.add_argument('--settle', type=float, default=.5)
     parser.add_argument('--grasp', action='store_true', help='Scan -> scan 2 -> centered pre-grasp RGB-D -> final grasp plans.')
     parser.add_argument('--pick', action='store_true', help='Execute the final grasp, lift 10 mm and retreat 150 mm; implies --grasp/--scan.')
-    parser.add_argument('--grasp-backend', choices=('dino',), default='dino')
+    parser.add_argument('--grasp-backend', choices=('octmae', 'dino'), default='octmae',
+                        help='octmae: OctMAE completion of the target alone, 3D center and top center over all '
+                             'orientations, the collision-free pose nearest the current joints; dino: DINOv3 '
+                             'heatmap sections with frontal entry.')
     parser.add_argument('--top-k', type=int, default=3)
     parser.add_argument('--positions', type=int, default=30)
     parser.add_argument('--grasp-frames', type=int, default=5)
