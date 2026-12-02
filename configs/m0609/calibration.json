@@ -1,0 +1,10 @@
+{
+  "parent": "rg2_pinch (TCP)",
+  "child": "wrist_color optical frame (x right, y down, z forward)",
+  "translation": [0.0625, -0.0225, -0.2139],
+  "rotation": [
+    [0.0, -1.0, -4e-06],
+    [1.0, -0.0, 4e-06],
+    [-4e-06, -4e-06, 1.0]
+  ]
+}

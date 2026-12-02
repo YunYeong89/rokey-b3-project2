@@ -1,0 +1,25 @@
+<mujoco model="dongwon_tuna">
+  <!-- Dongwon Tuna Light Standard can, 84 x 84 x 38 mm. Converted from an Objaverse (Sketchfab) GLB; source in ../LICENSE, original in source.glb.
+       Body frame: Z-up, meters, origin at the bottom center of the bounding box; the body sits at the origin.
+       Use: <model name="dongwon_tuna" file=".../dongwon_tuna.mjcf" content_type="text/xml"/> in <asset>, then
+            <frame pos="..."><attach model="dongwon_tuna" body="dongwon_tuna" prefix=""/></frame> (unique prefix per extra copy).
+       Collision uses each mesh's convex hull (maxhullvert 32); inertia is the whole-object hull with an approximate product mass. -->
+  <compiler angle="radian"/>
+
+  <asset>
+    <mesh name="dongwon_tuna_0" file="dongwon_tuna_0.obj" maxhullvert="32"/>
+    <texture name="dongwon_tuna_0" type="2d" file="dongwon_tuna_0.png"/>
+    <material name="dongwon_tuna_0" texture="dongwon_tuna_0" specular="0.2" shininess="0.2"/>
+    <mesh name="dongwon_tuna_1" file="dongwon_tuna_1.obj" maxhullvert="32"/>
+    <material name="dongwon_tuna_1" rgba="0.75 0.75 0.77 1" specular="0.5" shininess="0.5"/>
+  </asset>
+
+  <worldbody>
+    <body name="dongwon_tuna">
+      <freejoint name="dongwon_tuna"/>
+      <inertial pos="-0.0006 0.0000 0.0185" mass="0.18" fullinertia="9.676e-05 9.709e-05 0.0001531 -3.352e-07 7.242e-08 8.895e-08"/>
+      <geom name="dongwon_tuna_0" type="mesh" mesh="dongwon_tuna_0" material="dongwon_tuna_0"/>
+      <geom name="dongwon_tuna_1" type="mesh" mesh="dongwon_tuna_1" material="dongwon_tuna_1"/>
+    </body>
+  </worldbody>
+</mujoco>

@@ -212,3 +212,11 @@ primary status는 서로 배타적입니다. merged/fragmented는 별도 진단�
 검증 범위
 
 Linux ARM64·Python 3.12.3·MuJoCo 4.0.1·OSMesa에서 현재 scene의 RGB/GT 렌더링, 16개체 확인, 시뮬레이터 상태 초기화와 물리 1스텝을 검증했습니다. 반복 채점·JSON 집계·그래프 생성은 합성 검증 7개를 통과했습니다. 실제 실험 PC의 NVIDIA CUDA 추론과 GUI 실행은 해당 PC에서 확인해야 합니다.
+
+검출·집기·담기 파이프라인 (launch/launch.sh --detect)
+
+bash launch/launch.sh --detect --place --model sam3 --instruction "coke, pepero, cup noodle"
+
+옵션 설명은 launch/launch.sh 주석에 있습니다. 기본 grasp 백엔드(dino)는 시뮬레이션용 model/DINOv3/affordance.py와
+model/orbitgrasp/가 필요합니다(Mac vision_with_ur5e의 model/에 있음; package의 DINOv3/affordance.py는 ROS 패키지를
+import하고 package에는 orbitgrasp가 없습니다). 터미널에 포커스를 두고 teleop i 키로 instruction을 입력할 수 있습니다.

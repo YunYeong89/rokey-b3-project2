@@ -1,0 +1,25 @@
+<mujoco model="sprite">
+  <!-- Sprite can (taken from the 4-can 'Soda Cans' set), 68 x 68 x 122 mm. Converted from an Objaverse (Sketchfab) GLB; source in ../LICENSE, original in source.glb.
+       Body frame: Z-up, meters, origin at the bottom center of the bounding box; the body sits at the origin.
+       Use: <model name="sprite" file=".../sprite.mjcf" content_type="text/xml"/> in <asset>, then
+            <frame pos="..."><attach model="sprite" body="sprite" prefix=""/></frame> (unique prefix per extra copy).
+       Collision uses each mesh's convex hull (maxhullvert 32); inertia is the whole-object hull with an approximate product mass. -->
+  <compiler angle="radian"/>
+
+  <asset>
+    <mesh name="sprite_0" file="sprite_0.obj" maxhullvert="32"/>
+    <material name="sprite_0" rgba="0.188 0.188 0.188 1" specular="0.5" shininess="0.5"/>
+    <mesh name="sprite_1" file="sprite_1.obj" maxhullvert="32"/>
+    <texture name="sprite_1" type="2d" file="sprite_1.png"/>
+    <material name="sprite_1" texture="sprite_1" specular="0.2" shininess="0.2"/>
+  </asset>
+
+  <worldbody>
+    <body name="sprite">
+      <freejoint name="sprite"/>
+      <inertial pos="0.0000 0.0000 0.0600" mass="0.37" fullinertia="0.0005371 0.0005371 0.0002052 1.77e-13 -6.268e-13 -2.434e-12"/>
+      <geom name="sprite_0" type="mesh" mesh="sprite_0" material="sprite_0"/>
+      <geom name="sprite_1" type="mesh" mesh="sprite_1" material="sprite_1"/>
+    </body>
+  </worldbody>
+</mujoco>

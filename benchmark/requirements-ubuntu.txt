@@ -19,3 +19,7 @@ einops
 pycocotools
 huggingface_hub
 psutil
+# launch/launch.sh --detect pipeline: vision/ point clouds (open3d); e3nn for the OrbitGrasp utilities that the
+# default dino grasp backend in the separately copied model/ imports
+open3d>=0.19
+e3nn>=0.5.4

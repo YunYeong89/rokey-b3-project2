@@ -8,6 +8,7 @@
 # bash benchmark/ubuntu.sh run --step 100 --device cuda
 # bash benchmark/ubuntu.sh graphs --input benchmark/results
 # bash benchmark/ubuntu.sh view --pose scan_pose
+# bash launch/launch.sh --detect --place --model sam3 --instruction "coke, pepero, cup noodle"   (options: launch.sh)
 #
 # all = capture + run (new dataset directory required).
 # Override BENCHMARK_VENV for the venv directory; BENCHMARK_PYTHON for its interpreter.
@@ -41,7 +42,7 @@ if [[ "$BENCHMARK_ACTION" == setup ]]; then
 fi
 
 if [[ "$BENCHMARK_ACTION" == help || "$BENCHMARK_ACTION" == --help || "$BENCHMARK_ACTION" == -h ]]; then
-    sed -n '2,19p' "$0"
+    sed -n '2,20p' "$0"
     exit 0
 fi
 BENCHMARK_PYTHON="${BENCHMARK_PYTHON:-$BENCHMARK_VENV/bin/python}"
@@ -81,12 +82,14 @@ for name in ('model/sam2/checkpoints/sam2.1_hiera_tiny.pt',
              'model/fastsam/checkpoints/FastSAM-s.pt', 'model/CLIP/checkpoints/ViT-B-32.pt'):
     if not Path(name).is_file():
         print('Will download on first use:', name)
-for name in ('torch', 'torchvision', 'mujoco', 'numpy', 'cv2', 'matplotlib', 'ultralytics', 'timm', 'hydra'):
+for name in ('torch', 'torchvision', 'mujoco', 'numpy', 'cv2', 'matplotlib', 'ultralytics', 'timm', 'hydra',
+             'open3d'):
     module = importlib.import_module(name)
     print(name, getattr(module, '__version__', 'OK'))
 sys.path.insert(0, str(Path('model/DINOv3').resolve()))
 import group
 from model.sam3.runtime import Sam3Detector
+from vision.bridge import create_sim_parser  # launch.sh --detect pipeline
 import torch
 import mujoco
 model = mujoco.MjModel.from_xml_path(str(Path('assets/scene/scene.mjcf').resolve()))

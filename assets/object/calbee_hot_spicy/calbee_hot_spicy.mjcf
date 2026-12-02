@@ -1,0 +1,22 @@
+<mujoco model="calbee_hot_spicy">
+  <!-- Calbee Potato Chips Hot & Spicy bag, 245 x 218 x 87 mm. Converted from an Objaverse (Sketchfab) GLB; source in ../LICENSE, original in source.glb.
+       Body frame: Z-up, meters, origin at the bottom center of the bounding box; the body sits at the origin.
+       Use: <model name="calbee_hot_spicy" file=".../calbee_hot_spicy.mjcf" content_type="text/xml"/> in <asset>, then
+            <frame pos="..."><attach model="calbee_hot_spicy" body="calbee_hot_spicy" prefix=""/></frame> (unique prefix per extra copy).
+       Collision uses each mesh's convex hull (maxhullvert 32); inertia is the whole-object hull with an approximate product mass. -->
+  <compiler angle="radian"/>
+
+  <asset>
+    <mesh name="calbee_hot_spicy" file="calbee_hot_spicy.obj" maxhullvert="32"/>
+    <texture name="calbee_hot_spicy" type="2d" file="calbee_hot_spicy.png"/>
+    <material name="calbee_hot_spicy" texture="calbee_hot_spicy" specular="0.2" shininess="0.2"/>
+  </asset>
+
+  <worldbody>
+    <body name="calbee_hot_spicy">
+      <freejoint name="calbee_hot_spicy"/>
+      <inertial pos="0.0054 -0.0013 0.0434" mass="0.085" fullinertia="0.0002801 0.0003413 0.000556 -8.012e-06 -2.406e-06 7.848e-07"/>
+      <geom name="calbee_hot_spicy" type="mesh" mesh="calbee_hot_spicy" material="calbee_hot_spicy"/>
+    </body>
+  </worldbody>
+</mujoco>

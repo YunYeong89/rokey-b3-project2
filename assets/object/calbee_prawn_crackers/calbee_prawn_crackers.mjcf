@@ -1,0 +1,22 @@
+<mujoco model="calbee_prawn_crackers">
+  <!-- Calbee Prawn Crackers bag, 259 x 174 x 70 mm. Converted from an Objaverse (Sketchfab) GLB; source in ../LICENSE, original in source.glb.
+       Body frame: Z-up, meters, origin at the bottom center of the bounding box; the body sits at the origin.
+       Use: <model name="calbee_prawn_crackers" file=".../calbee_prawn_crackers.mjcf" content_type="text/xml"/> in <asset>, then
+            <frame pos="..."><attach model="calbee_prawn_crackers" body="calbee_prawn_crackers" prefix=""/></frame> (unique prefix per extra copy).
+       Collision uses each mesh's convex hull (maxhullvert 32); inertia is the whole-object hull with an approximate product mass. -->
+  <compiler angle="radian"/>
+
+  <asset>
+    <mesh name="calbee_prawn_crackers" file="calbee_prawn_crackers.obj" maxhullvert="32"/>
+    <texture name="calbee_prawn_crackers" type="2d" file="calbee_prawn_crackers.png"/>
+    <material name="calbee_prawn_crackers" texture="calbee_prawn_crackers" specular="0.2" shininess="0.2"/>
+  </asset>
+
+  <worldbody>
+    <body name="calbee_prawn_crackers">
+      <freejoint name="calbee_prawn_crackers"/>
+      <inertial pos="-0.0069 -0.0015 0.0364" mass="0.095" fullinertia="0.0001986 0.0004127 0.0005709 5.545e-07 -1.293e-06 1.538e-07"/>
+      <geom name="calbee_prawn_crackers" type="mesh" mesh="calbee_prawn_crackers" material="calbee_prawn_crackers"/>
+    </body>
+  </worldbody>
+</mujoco>

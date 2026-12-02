@@ -2,11 +2,18 @@
 
   bash benchmark/ubuntu.sh view --pose scan_pose
   python -m sim.simulation --pose scan_pose --no-camera --no-teleop
+  bash launch/launch.sh --detect --place --model sam3 --instruction "coke, pepero, cup noodle"
 
-Use launch/launch.sh on macOS, where the viewer requires mjpython.
+--detect shows only the vision/detect_obj.py window instead of the color/depth windows; the other arguments go to it
+(--grasp / --pick / --place move the arm through sim.teleop.ArmShm). Use launch/launch.sh, which picks the venv
+interpreter (mjpython on macOS).
 """
 import argparse
 from contextlib import ExitStack
+from pathlib import Path
+import signal
+import subprocess
+import sys
 import time
 
 import mujoco
@@ -15,6 +22,8 @@ import mujoco.viewer
 from sim import robot
 from sim.camera import CameraWindows
 from sim.teleop import ARM, JOINTS, Teleop, load_pose
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class Simulation:
@@ -43,20 +52,61 @@ class Simulation:
                 time.sleep(max(0., 1 / 60 - (time.perf_counter() - anchor - now)))
 
 
+class Detector:
+    """vision/detect_obj.py in its own process (it reads the camera through shared memory).
+    The terminal belongs to teleop, so instructions reach the detector's stdin through a pipe."""
+
+    def __init__(self, args):
+        self.process = subprocess.Popen([sys.executable, '-m', 'vision.detect_obj', *args], cwd=ROOT,
+                                        stdin=subprocess.PIPE, text=True)
+
+    def instruct(self, text):
+        if self.process.poll() is not None:
+            print('detect_obj is not running.')
+            return
+        self.process.stdin.write(text + '\n')
+        self.process.stdin.flush()
+
+    def close(self):
+        self.process.send_signal(signal.SIGINT)
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    robot.add_argument(parser)
-    parser.add_argument('--pose', default='scan_pose')
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    robot.add_argument(parser)  # the detector process gets the robot through UR_VISION_ROBOT
+    parser.add_argument('--pose', help='Start pose in configs/<robot>/pose.json (default: scan_pose, homepose with '
+                                       '--detect).')
     parser.add_argument('--no-camera', action='store_true')
     parser.add_argument('--no-teleop', action='store_true')
-    args = parser.parse_args()
+    parser.add_argument('--detect', '--launch', dest='detect', action='store_true',
+                        help='Show only the vision/detect_obj.py window instead of the color/depth windows; '
+                             'other arguments go to it.')
+    parser.add_argument('--inventory', action='store_true',
+                        help='Inventory check (implies --detect): visit every observed upper category and count the '
+                             'items of configs/inventory.json (vision/inventory.py).')
+    args, detect_args = parser.parse_known_args()
+    if args.inventory:
+        args.detect = True
+        detect_args.append('--inventory')
+    if detect_args and not args.detect:
+        parser.error(f'unrecognized arguments: {" ".join(detect_args)}')
+    if args.detect and (args.no_camera or args.no_teleop):
+        parser.error('--detect needs the camera (shared memory) and teleop (arm moves, key i).')
     try:
         with ExitStack() as cleanup:
-            simulation = Simulation(args.pose)
-            camera = None if args.no_camera else CameraWindows(robot.SCENE)
+            simulation = Simulation(args.pose or ('homepose' if args.detect else 'scan_pose'))
+            camera = None if args.no_camera else CameraWindows(robot.SCENE, windows=not args.detect)
             if camera is not None:
                 cleanup.callback(camera.close)
-            teleop = None if args.no_teleop else Teleop(simulation.model, simulation.data)
+            detector = Detector(detect_args) if args.detect else None
+            if detector is not None:
+                cleanup.callback(detector.close)
+            teleop = None if args.no_teleop else Teleop(simulation.model, simulation.data,
+                                                        instruct=detector.instruct if detector else None)
             if teleop is not None:
                 cleanup.callback(teleop.close)
             simulation.run(camera, teleop)

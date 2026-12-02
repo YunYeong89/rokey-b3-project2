@@ -1,0 +1,22 @@
+<mujoco model="pepero">
+  <!-- Lotte Pepero Original box, 88 x 22 x 165 mm. Converted from an Objaverse (Sketchfab) GLB; source in ../LICENSE, original in source.glb.
+       Body frame: Z-up, meters, origin at the bottom center of the bounding box; the body sits at the origin.
+       Use: <model name="pepero" file=".../pepero.mjcf" content_type="text/xml"/> in <asset>, then
+            <frame pos="..."><attach model="pepero" body="pepero" prefix=""/></frame> (unique prefix per extra copy).
+       Collision uses each mesh's convex hull (maxhullvert 32); inertia is the whole-object hull with an approximate product mass. -->
+  <compiler angle="radian"/>
+
+  <asset>
+    <mesh name="pepero" file="pepero.obj" maxhullvert="32"/>
+    <texture name="pepero" type="2d" file="pepero.png"/>
+    <material name="pepero" texture="pepero" specular="0.2" shininess="0.2"/>
+  </asset>
+
+  <worldbody>
+    <body name="pepero">
+      <freejoint name="pepero"/>
+      <inertial pos="-0.0000 -0.0000 0.0825" mass="0.06" fullinertia="0.0001385 0.0001748 4.114e-05 -5.94e-13 -2.888e-11 -1.774e-11"/>
+      <geom name="pepero" type="mesh" mesh="pepero" material="pepero"/>
+    </body>
+  </worldbody>
+</mujoco>

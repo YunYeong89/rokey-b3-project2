@@ -38,3 +38,19 @@
 ## 2026-12-02 — Sprite 프롬프트를 cider로 변경
 
 - 사용자 요청에 따라 configs/inventory.json의 sprite 품목 CLIP prompts를 cider can / green cider lemon lime soda can으로, sam3_prompts를 cider can으로 변경. 품목 key, scene instance 및 다른 품목 설정은 유지. JSON 파싱과 변경 범위 확인. 실제 추론은 실행하지 않음.
+
+## 2026-12-02 — launch.sh 검출·집기·담기 파이프라인 반영 (vision_with_ur5e 동기화)
+
+- 사용자 요청: Mac vision_with_ur5e에서 구현한 모델 로직과 launch.sh 옵션을 실험 PC에서도 확인할 수 있도록 benchmark 브랜치에 반영.
+- 추가: `vision/` 전체(원본과 동일), `configs/upper_categories.json`, `configs/m0609/{calibration.json, gripper_mask.json, gripper_mask.png, grasp_pose.json}`, `Agent_util/run_live_headless.py`(viewer 없이 같은 물리·카메라 공유메모리·ArmShm으로 파이프라인 구동, 최종 물체 위치 저장), `Agent_util/check_sam3_prompts.py`(scan RGB에서 프롬프트별 SAM3 원본 점수).
+- `sim/simulation.py`: 기존 `--pose/--no-camera/--no-teleop`을 유지하고 `--detect`(=`--launch`, 나머지 인자는 vision/detect_obj.py로)와 `--inventory` 추가. teleop `i`로 detector에 instruction 전달. `--detect`의 기본 시작 자세는 homepose. ROS가 필요한 `--dual_shock/--real`은 제외.
+- `assets/scene/scene.mjcf`: 테이블 위 위가 뚫린 박스 `place_box`(내부 300×240 mm, 높이 80 mm, 중심 (0, 0.55)) 추가 — Mac scene과 동일.
+- `launch/launch.sh`: 실행부는 그대로(venv python, MUJOCO_GL=glfw), 옵션 설명 추가. 예: `bash launch/launch.sh --detect --place --model sam3 --instruction "coke, pepero, cup noodle"`.
+  - `--model sam3`: 상위 범주 없이 scan_pose에서 instruction을 SAM3 텍스트 프롬프트로 직접 검출 → 해당 물품 위치로 접근 → 2차 재검출 → pre-grasp 재관측 → 파지. configs/inventory.json 품목명은 그 sam3_prompts 사용.
+  - `--place`: `--grasp --pick` 포함, 집은 뒤 박스 위로 운반해 테두리 30 mm 위에서 놓고 scan_pose 복귀. `--place-at X Y Z`로 박스 개구부 상단 중심 변경.
+  - instruction 리스트(`"a, b, c"` 또는 `"[a, b]"`, 실행 인자·teleop `i` 모두)는 순서대로, 항목마다 scan_pose 재검출부터 실행.
+- `benchmark/requirements-ubuntu.txt`: open3d(vision 점군), e3nn(기본 dino grasp 백엔드가 import하는 OrbitGrasp 유틸리티). `ubuntu.sh check`는 open3d와 `vision.bridge` import도 확인, help에 launch 예시 추가.
+- model/은 이 브랜치에 포함하지 않음(기존 원칙). 기본 `--grasp-backend dino`는 시뮬레이션용 `model/DINOv3/affordance.py`와 `model/orbitgrasp/`(vision_with_ur5e의 model/)가 필요 — package의 DINOv3/affordance.py는 ROS 패키지를 import하고 package에는 orbitgrasp가 없음.
+- `assets/object/<품목>/<품목>.mjcf` 8개 추가: `--grasp-backend mesh`가 configs/m0609/grasp_pose.json의 asset으로 로드(8개 모두 로드 확인).
+- 박스 안 배치: 놓을 때마다 박스(300×240 mm) 사분면 중심을 차례로 사용(`bridge.SLOTS`). 모두 중심에 놓던 첫 시험에서 컵이 선 콜라 위에 얹혀 테두리보다 높게 멈춘 문제 수정.
+- 검증(Mac, ur_vision 환경, 이 브랜치 파일 + 별도 model/(vision_with_ur5e)로 구성한 임시 복사본, headless 실제 물리): `--place --model sam3 --instruction "coke, cup noodle"` → coca_cola_1이 사분면 1 바닥에 선 채로(-0.074, 0.494), nongshim_claypot_cup_1이 사분면 2(0.063, 0.481)에 들어감, 다른 물체 불변. `python -m sim.simulation --help` 확인. Ubuntu/CUDA·GUI 실행은 하지 않음.

@@ -1,0 +1,25 @@
+<mujoco model="spam">
+  <!-- CJ SPAM Classic 120 g can, 88 x 50 x 31 mm. Converted from an Objaverse (Sketchfab) GLB; source in ../LICENSE, original in source.glb.
+       Body frame: Z-up, meters, origin at the bottom center of the bounding box; the body sits at the origin.
+       Use: <model name="spam" file=".../spam.mjcf" content_type="text/xml"/> in <asset>, then
+            <frame pos="..."><attach model="spam" body="spam" prefix=""/></frame> (unique prefix per extra copy).
+       Collision uses each mesh's convex hull (maxhullvert 32); inertia is the whole-object hull with an approximate product mass. -->
+  <compiler angle="radian"/>
+
+  <asset>
+    <mesh name="spam_0" file="spam_0.obj" maxhullvert="32"/>
+    <texture name="spam_0" type="2d" file="spam_0.png"/>
+    <material name="spam_0" texture="spam_0" specular="0.2" shininess="0.2"/>
+    <mesh name="spam_1" file="spam_1.obj" maxhullvert="32"/>
+    <material name="spam_1" rgba="0.66 0.66 0.68 1" specular="0.5" shininess="0.5"/>
+  </asset>
+
+  <worldbody>
+    <body name="spam">
+      <freejoint name="spam"/>
+      <inertial pos="0.0001 0.0001 0.0162" mass="0.145" fullinertia="3.686e-05 9.171e-05 0.0001056 -1.113e-07 1.069e-07 -1.844e-08"/>
+      <geom name="spam_0" type="mesh" mesh="spam_0" material="spam_0"/>
+      <geom name="spam_1" type="mesh" mesh="spam_1" material="spam_1"/>
+    </body>
+  </worldbody>
+</mujoco>

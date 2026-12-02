@@ -1,0 +1,29 @@
+<mujoco model="coca_cola">
+  <!-- Coca-Cola 355 mL can, 67 x 68 x 122 mm. Converted from an Objaverse (Sketchfab) GLB; source in ../LICENSE, original in source.glb.
+       Body frame: Z-up, meters, origin at the bottom center of the bounding box; the body sits at the origin.
+       Use: <model name="coca_cola" file=".../coca_cola.mjcf" content_type="text/xml"/> in <asset>, then
+            <frame pos="..."><attach model="coca_cola" body="coca_cola" prefix=""/></frame> (unique prefix per extra copy).
+       Collision uses each mesh's convex hull (maxhullvert 32); inertia is the whole-object hull with an approximate product mass. -->
+  <compiler angle="radian"/>
+
+  <asset>
+    <mesh name="coca_cola_0" file="coca_cola_0.obj" maxhullvert="32"/>
+    <texture name="coca_cola_0" type="2d" file="coca_cola_0.png"/>
+    <material name="coca_cola_0" texture="coca_cola_0" specular="0.2" shininess="0.2"/>
+    <mesh name="coca_cola_1" file="coca_cola_1.obj" maxhullvert="32"/>
+    <texture name="coca_cola_1" type="2d" file="coca_cola_1.png"/>
+    <material name="coca_cola_1" texture="coca_cola_1" specular="0.2" shininess="0.2"/>
+    <mesh name="coca_cola_2" file="coca_cola_2.obj" maxhullvert="32"/>
+    <material name="coca_cola_2" rgba="0.502 0.502 0.502 1" specular="0.5" shininess="0.5"/>
+  </asset>
+
+  <worldbody>
+    <body name="coca_cola">
+      <freejoint name="coca_cola"/>
+      <inertial pos="0.0000 0.0001 0.0606" mass="0.37" fullinertia="0.000531 0.000531 0.0001995 -5.785e-09 -1.321e-08 -4.192e-06"/>
+      <geom name="coca_cola_0" type="mesh" mesh="coca_cola_0" material="coca_cola_0"/>
+      <geom name="coca_cola_1" type="mesh" mesh="coca_cola_1" material="coca_cola_1"/>
+      <geom name="coca_cola_2" type="mesh" mesh="coca_cola_2" material="coca_cola_2"/>
+    </body>
+  </worldbody>
+</mujoco>

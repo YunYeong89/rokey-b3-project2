@@ -1,0 +1,25 @@
+<mujoco model="nongshim_claypot_cup">
+  <!-- Nongshim Claypot cup ramyun, 103 x 103 x 111 mm. Converted from an Objaverse (Sketchfab) GLB; source in ../LICENSE, original in source.glb.
+       Body frame: Z-up, meters, origin at the bottom center of the bounding box; the body sits at the origin.
+       Use: <model name="nongshim_claypot_cup" file=".../nongshim_claypot_cup.mjcf" content_type="text/xml"/> in <asset>, then
+            <frame pos="..."><attach model="nongshim_claypot_cup" body="nongshim_claypot_cup" prefix=""/></frame> (unique prefix per extra copy).
+       Collision uses each mesh's convex hull (maxhullvert 32); inertia is the whole-object hull with an approximate product mass. -->
+  <compiler angle="radian"/>
+
+  <asset>
+    <mesh name="nongshim_claypot_cup_0" file="nongshim_claypot_cup_0.obj" maxhullvert="32"/>
+    <texture name="nongshim_claypot_cup_0" type="2d" file="nongshim_claypot_cup_0.png"/>
+    <material name="nongshim_claypot_cup_0" texture="nongshim_claypot_cup_0" specular="0.2" shininess="0.2"/>
+    <mesh name="nongshim_claypot_cup_1" file="nongshim_claypot_cup_1.obj" maxhullvert="32"/>
+    <material name="nongshim_claypot_cup_1" rgba="0.86 0.86 0.84 1" specular="0.5" shininess="0.5"/>
+  </asset>
+
+  <worldbody>
+    <body name="nongshim_claypot_cup">
+      <freejoint name="nongshim_claypot_cup"/>
+      <inertial pos="-0.0006 -0.0025 0.0612" mass="0.086" fullinertia="0.0001261 0.0001258 8.655e-05 -6.095e-08 5.854e-07 -2.732e-06"/>
+      <geom name="nongshim_claypot_cup_0" type="mesh" mesh="nongshim_claypot_cup_0" material="nongshim_claypot_cup_0"/>
+      <geom name="nongshim_claypot_cup_1" type="mesh" mesh="nongshim_claypot_cup_1" material="nongshim_claypot_cup_1"/>
+    </body>
+  </worldbody>
+</mujoco>
