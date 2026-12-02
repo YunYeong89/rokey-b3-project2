@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import isolate_env  # noqa: E402,F401  (맨 먼저 — 실제 data/runtime · plan_log.jsonl 을 건드리지 않게)
 TMP = tempfile.mkdtemp(prefix="pickup_newitem_test_")
 os.environ.setdefault("PICKUP_RUNTIME_DIR", TMP)
 os.environ.setdefault("PACKING_RESULTS_DIR", str(Path(TMP) / "no_packing_results"))

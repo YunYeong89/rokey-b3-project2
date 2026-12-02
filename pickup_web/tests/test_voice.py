@@ -2,14 +2,12 @@
 
 실행: cd pickup_web && python3 -m pytest tests -q
 """
-import os
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
 
-os.environ.setdefault("PICKUP_RUNTIME_DIR", tempfile.mkdtemp(prefix="pickup_voice_test_"))   # pickup import 전에
+import isolate_env  # noqa: E402,F401  (맨 먼저 — 실제 data/runtime · plan_log.jsonl 을 건드리지 않게)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pickup.config import RUNTIME  # noqa: E402

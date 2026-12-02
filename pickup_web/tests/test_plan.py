@@ -5,12 +5,11 @@
 import json
 import os
 import sys
-import tempfile
 import types
 import unittest
 from pathlib import Path
 
-os.environ.setdefault("PICKUP_RUNTIME_DIR", tempfile.mkdtemp(prefix="pickup_plan_test_"))   # pickup import 전에
+import isolate_env  # noqa: E402,F401  (맨 먼저 — 실제 data/runtime · plan_log.jsonl 을 건드리지 않게)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pickup import planner  # noqa: E402

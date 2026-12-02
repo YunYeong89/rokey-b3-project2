@@ -13,6 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
+import isolate_env  # noqa: E402,F401  (맨 먼저 — 실제 data/runtime · plan_log.jsonl 을 건드리지 않게)
 TMP = tempfile.mkdtemp(prefix="pickup_seed_test_")
 os.environ["PICKUP_RUNTIME_DIR"] = str(Path(TMP) / "default")   # pickup 패키지를 import 하기 전에 정해야 함
 os.environ.setdefault("PACKING_RESULTS_DIR", str(Path(TMP) / "no_packing_results"))
