@@ -14,6 +14,7 @@ M0609 + RealSense D435로 상품을 여러 방향에서 촬영해 Point Cloud와
 | Mesh (병합) | `surface_merge.py`(관측 표면), `merge.py`(회전체), `product_model.py`(실측 기준 모델) | 같은 문서 |
 | RGB-D | `rgbd*.py`, `image_fusion.py` | [docs/rgbd-scan.md](docs/rgbd-scan.md) |
 | 카메라 TF 임시 보정 | `calibration.py`, `correction.py` | [docs/scan-and-mesh.md](docs/scan-and-mesh.md) |
+| 그립 포인트(잡는 위치) | `grip_point.py` | [docs/grip-point.md](docs/grip-point.md) |
 | 무게중심 | `mass_center.py` | [docs/mass-center.md](docs/mass-center.md) |
 | 상품 치수·DB·파지 후보 | `catalog.py`, `database.py`, `grasp.py` | [docs/front-view-grasp.md](docs/front-view-grasp.md) |
 | test04 실측값과 결과 | `results/test04/` | [results/test04/README.md](results/test04/README.md) |

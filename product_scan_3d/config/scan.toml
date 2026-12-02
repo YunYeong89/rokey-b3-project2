@@ -18,15 +18,18 @@ min_points_per_view = 100
 min_views = 5
 
 [gripper]
-# Example only; measure installed fingers and check the model datasheet.
+# OnRobot RG2 datasheet v1.8 with the standard fingertips. Margins are our choice.
 model = "rg2"
-max_open_m = 0.100
+max_open_m = 0.110        # total stroke 0-110 mm
 min_open_m = 0.000
+# The datasheet limits the workpiece height from the fingertip by the width
+# (about 64 mm at 10 mm wide, 50 mm at 25 mm, 36.5 mm at 100 mm). grip_point.py
+# applies that curve; this single value is the limit for narrow parts.
 finger_reach_m = 0.050
-pad_length_m = 0.018
-pad_width_m = 0.012
+pad_length_m = 0.0298     # standard fingertip, along the finger
+pad_width_m = 0.0202      # standard fingertip, across the finger
 open_margin_m = 0.005
-palm_margin_m = 0.005
+palm_margin_m = 0.002     # below the datasheet height limit; the graph reads to about 1 mm
 contact_gap_m = 0.003
 floor_margin_m = 0.005
 grip_force_n = 15.0
