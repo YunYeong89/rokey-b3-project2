@@ -1,0 +1,63 @@
+Object meshes in this directory were converted (re-oriented, rescaled, cropped, holes capped) from the
+Sketchfab models below via the Objaverse 1.0 mirror. The original files are kept as <object>/source.glb.
+CC BY-NC-SA models: non-commercial use only; derivatives must keep the same license.
+
+coca_cola/
+  "Coca Cola can 3d model" by kayozz
+  https://sketchfab.com/3d-models/0acc9d323119494d97ec03fff828706f
+  License: CC BY 4.0
+  Mirror: Objaverse 1.0 (huggingface.co/datasets/allenai/objaverse)
+
+sprite/
+  "Soda Cans" by Yanez-Designs
+  https://sketchfab.com/3d-models/4e0be610db9646929d8be84491f1a72f
+  License: CC BY 4.0
+  Mirror: Objaverse 1.0 (huggingface.co/datasets/allenai/objaverse)
+
+nongshim_kimchi_cup/
+  "Nongshim Kimchi (S) - Instant Noodle" by mr.mushi
+  https://sketchfab.com/3d-models/2a36a8b83c1c4eaa885c2f7bc497840b
+  License: CC BY-NC-SA 4.0
+  Mirror: Objaverse 1.0 (huggingface.co/datasets/allenai/objaverse)
+
+nongshim_claypot_cup/
+  "Nongshim Claypot Ramyun - Instant Noodle" by mr.mushi
+  https://sketchfab.com/3d-models/e5feff18311844a7a7f10d83b493f521
+  License: CC BY-NC-SA 4.0
+  Mirror: Objaverse 1.0 (huggingface.co/datasets/allenai/objaverse)
+
+pepero/
+  "Pepero Box" by ahzkwid
+  https://sketchfab.com/3d-models/8b80d047c12c4be7891d7a86fa2243e9
+  License: CC BY 4.0
+  Mirror: Objaverse 1.0 (huggingface.co/datasets/allenai/objaverse)
+
+spam/
+  "스팸 햄" by chansik0704
+  https://sketchfab.com/3d-models/f8313d7a7de642e4a285635b90abdfc5
+  License: CC BY 4.0
+  Mirror: Objaverse 1.0 (huggingface.co/datasets/allenai/objaverse)
+
+dongwon_tuna/
+  "TUNA CAN" by Hwoong
+  https://sketchfab.com/3d-models/ee48890ee3454b15ac52cd8b84693603
+  License: CC BY 4.0
+  Mirror: Objaverse 1.0 (huggingface.co/datasets/allenai/objaverse)
+
+calbee_hot_spicy/
+  "Calbee Hot & Spicy Potato Chips" by mr.mushi
+  https://sketchfab.com/3d-models/95e4c4f98b604e1c9fa7cd0a1779dfbc
+  License: CC BY-NC-SA 4.0
+  Mirror: Objaverse 1.0 (huggingface.co/datasets/allenai/objaverse)
+
+calbee_seaweed/
+  "Calbee Seaweed Potato Chips" by mr.mushi
+  https://sketchfab.com/3d-models/d384a1861d1a4e8593ed6bd7bb1a9241
+  License: CC BY-NC-SA 4.0
+  Mirror: Objaverse 1.0 (huggingface.co/datasets/allenai/objaverse)
+
+calbee_prawn_crackers/
+  "Calbee Prawn Crackers" by mr.mushi
+  https://sketchfab.com/3d-models/66b4fe511ade44a8886232f07608358c
+  License: CC BY-NC-SA 4.0
+  Mirror: Objaverse 1.0 (huggingface.co/datasets/allenai/objaverse)

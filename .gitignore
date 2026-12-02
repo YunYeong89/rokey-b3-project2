@@ -1,13 +1,15 @@
-# 모델 가중치는 push하지 않습니다 (model/*/checkpoints).
+/model
+/.venv/
+/benchmark/data/
+/benchmark/results/
+/benchmark/graphs/
+/Agent_util/artifacts/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.DS_Store
+MUJOCO_LOG.TXT
 *.pt
 *.pth
 *.ckpt
-__pycache__/
-.pytest_cache/
-*.egg-info/
-/build/
-/dist/
-/Agent_util/artifacts/
-/MUJOCO_LOG.TXT
-/images/grasp/*
-!/images/grasp/.gitkeep

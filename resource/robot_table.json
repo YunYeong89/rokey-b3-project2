@@ -1,7 +1,0 @@
-{
-  "frame": "robot_base",
-  "units": "mm",
-  "axes": "+x forward from home, +y left, +z up",
-  "bounds_base_mm": [[-275, -325, -500], [925, 325, 0]],
-  "description": "1200 x 650 table, base center 275 forward and 325 right of rear-left corner; top at base z=0, 500 thick"
-}
