@@ -1,4 +1,4 @@
-"""ROS robot flow: scan 1 -> scan 2 -> centered pre-grasp RGB-D -> checked OctMAE (default) or DINOv3 grasp.
+"""ROS flow: category -> individual selection -> elevated centered view -> continuous RGB-D fusion -> checked grasp.
 
 --scan keeps detection-only observation; --grasp plans and re-observes; --pick executes once.
 """
@@ -40,6 +40,18 @@ class GraspDetector(ObjectDetector):
         self.plan_joints = None
         self.target_views = []
         self.target_label = None
+        self.focus_view = None
+        self.joint_history = None
+        if args.grasp and args.orbit and args.orbit_mode == 'continuous':
+            from sensor_msgs.msg import JointState
+            from rclpy.qos import qos_profile_sensor_data
+            from vision_project.robot import JointHistory
+            self.joint_history = JointHistory()
+            namespace = args.robot_namespace.rstrip('/').rsplit('/', 1)[0]
+            topic = args.joint_state_topic or namespace+'/joint_states'
+            self.joint_subscription = self.node.create_subscription(JointState, topic, self.joint_history.callback,
+                qos_profile_sensor_data, callback_group=self.callback_group)
+            print(f'Continuous observation joint states: {topic}', flush=True)
         self.robot = ObservationRobot(self.node, self.callback_group, args.robot_namespace, args.motion_timeout)
         self.services = [
             self.node.create_service(Trigger, 'get_detections', self.get_detections, callback_group=self.callback_group),
@@ -66,6 +78,7 @@ class GraspDetector(ObjectDetector):
         if self.args.scan:
             self.far, self.plans, self.selected, self.plan_joints = None, [], None, None
             self.target_views, self.target_label = [], None
+            self.focus_view = None
             if self.state == 'waiting' and self.pipeline.map_recorded:
                 self.state = 'select' if text else 'waiting'
             elif self.state not in ('start', 'scan'):
@@ -103,6 +116,7 @@ class GraspDetector(ObjectDetector):
                 else:
                     self.plans, self.selected = [], None
                     self.target_views, self.target_label = [], None
+                    self.focus_view = None
                     self.state = 'start' if command == 'scan' else 'home'
             if self.state in ('start', 'home', 'rescan'):
                 home_only = self.state == 'home'
@@ -149,15 +163,16 @@ class GraspDetector(ObjectDetector):
                 refining = self.state == 'grasp_refine'
                 if not refining:
                     self.target_views, self.target_label = [], None
+                    self.focus_view = None
                 if self.engine is not None:
                     self.plans, self.selected, self.grasp_recording = [], None, None
                     record_context = dict(bgr=bgr, depth=depth, result=None, intrinsics=intrinsics, pose=pose,
                                           joints=joints.copy(), stamp_ns=self.source.stamp_ns,
                                           stage='final_grasp' if refining else 'pre_grasp_observation',
                                           instruction=self.pipeline.instruction, planning_attempted=False)
-                if refining and getattr(self, 'target_views', ()):
+                if refining and getattr(self, 'focus_view', None) is not None:
                     from vision_project.perception import DetectionResult, boxes_of
-                    anchor = self.target_views[0]
+                    anchor = self.focus_view
                     points = self.view_points(anchor)
                     mask, _ = self.pipeline.track_target(rgb, depth, intrinsics, pose, points)
                     result = DetectionResult(mask[None], boxes_of(mask[None]), np.zeros(1, int),
@@ -171,8 +186,8 @@ class GraspDetector(ObjectDetector):
                     if not len(result.masks):
                         raise ValueError('Requested object was not segmented at this observation pose')
                     depths = self.still_depths(depth, joints)
-                    views = getattr(self, 'target_views', ())
-                    if not refining and self.args.grasp_backend == 'octmae' and getattr(self.args, 'orbit', False):
+                    views = ()
+                    if not refining and self.args.grasp_backend in ('octmae', 'geometric') and getattr(self.args, 'orbit', False):
                         # Observe a single physical instance; never mix same-product neighbors' views.
                         index = max(range(len(result.masks)), key=lambda i: (result.scores[i], result.masks[i].sum()))
                         result = replace(result, masks=result.masks[[index]], boxes=result.boxes[[index]],
@@ -181,7 +196,10 @@ class GraspDetector(ObjectDetector):
                         record_context['result'] = result
                         self.pipeline.focus(result.masks[0], depth, intrinsics, pose)
                         self.target_label = result.labels[0]
-                        self.observe_orbit(rgb, depths, result.masks[0], intrinsics, pose, joints)
+                    if refining and self.args.grasp_backend in ('octmae', 'geometric') and getattr(self.args, 'orbit', False):
+                        # Detailed motion belongs at the reached individual view, after stage-2 selection/approach.
+                        if not getattr(self, 'target_views', ()):
+                            self.observe_orbit(rgb, depths, result.masks[0], intrinsics, pose, joints)
                         views = self.target_views[1:]
                     record_context.update(depths=depths, views=views,
                                           orbit_diagnostics=getattr(self.engine, 'orbit_diagnostics', []))
@@ -200,6 +218,13 @@ class GraspDetector(ObjectDetector):
                     if not refining:
                         index = result.labels.index(self.selected.terms['label'])
                         self.pipeline.focus(result.masks[index], depth, intrinsics, pose)
+                        if self.args.grasp_backend in ('octmae', 'geometric') and getattr(self.args, 'orbit', False):
+                            from vision_project.grasp import View
+                            target = result.masks[index]
+                            core = cv2.erode(target.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+                            self.focus_view = View(rgb.copy(), depths, core, target.copy(), intrinsics,
+                                self.pipeline.geometry.base_camera(pose), 'selected_stage2')
+                            self.target_label = result.labels[index]
                         self.grip(self.selected.gap*1000)
                         self.robot.move_path(self.selected.pre)
                         self.settle_after_motion('grasp_refine')
@@ -264,6 +289,102 @@ class GraspDetector(ObjectDetector):
                         stride=1, region=view.mask)
 
     def observe_orbit(self, rgb, depths, mask, intrinsics, pose, joints):
+        if getattr(self.args, 'orbit_mode', 'stopped') == 'stopped':
+            return self.observe_orbit_stopped(rgb, depths, mask, intrinsics, pose, joints)
+        return self.observe_orbit_continuous(rgb, depths, mask, intrinsics, pose, joints)
+
+    def observe_orbit_continuous(self, rgb, depths, mask, intrinsics, pose, joints):
+        """One controller motion; infer masks and integrate depth while the robot keeps moving."""
+        from types import SimpleNamespace
+        from vision_project.grasp import Fusion, View
+        from vision_project.planning import GraspPlanner, ARM_GAP
+        if self.joint_history is None:
+            raise ValueError('Continuous observation requires stamped actual joint states')
+        anchor_q, _ = self.joint_history.at(self.source.stamp_ns, timeout=1.)
+        if abs(anchor_q-joints).max() > .01:
+            raise ValueError('Stamped joint states disagree with the stationary controller pose')
+        core = cv2.erode(mask.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+        anchor = View(rgb.copy(), depths, core, mask.copy(), intrinsics,
+            self.pipeline.geometry.base_camera(pose), 'scan2', self.source.stamp_ns,
+            getattr(self.source, 'depth_stamp_ns', self.source.stamp_ns), joints.copy())
+        self.target_views = [anchor]
+        points = self.view_points(anchor)
+        if not len(points):
+            raise ValueError('Continuous observation target has no measured depth')
+        path, scene, touching = self.engine.continuous_orbit(
+            np.percentile(points, (2, 98), axis=0).mean(0), depths, intrinsics, pose, joints)
+        self.robot.validate_plan(self.engine.tf, SimpleNamespace(pre=path[0], reach=path[1:], leave=np.empty((0, 6))))
+        diagnostic = self.engine.orbit_diagnostics[0]
+        diagnostic.update(status='moving', frames=[], rejected_frames=0, accepted_frames=0, rejected_by={})
+        def rejected(reason):
+            diagnostic['rejected_frames'] += 1
+            diagnostic['rejected_by'][reason] = diagnostic['rejected_by'].get(reason, 0)+1
+        fusion = Fusion(views=2)
+        fusion.add(anchor, self.engine.gripper)
+        # Both clocks are ROS header times; no service-receipt timestamps or desired joints are used.
+        motion = self.robot.start_spline(path[1:])
+        deadline = time.monotonic()+self.args.motion_timeout
+        last_camera = anchor.base_camera
+        try:
+            while not motion.done():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('Continuous observation spline timed out')
+                try:
+                    _, stamp, (bgr, depth) = self.source.read(timeout=.1)
+                except TimeoutError:
+                    continue
+                depth_stamp = self.source.depth_stamp_ns
+                frame_info = dict(rgb_stamp_ns=int(stamp), depth_stamp_ns=int(depth_stamp))
+                if abs(stamp-depth_stamp) > 10_000_000:
+                    rejected('rgb_depth_skew')
+                    continue
+                try:
+                    q, bracket = self.joint_history.at(depth_stamp)
+                except ValueError:
+                    rejected('joint_time_bracket')
+                    continue
+                if not GraspPlanner.clear(scene, q, ARM_GAP, touching):
+                    raise RuntimeError('Measured spline motion violates the checked observation clearance')
+                camera = self.engine.tf.base_camera(q)
+                rotation = np.arccos(np.clip((np.trace(last_camera[:3, :3].T @ camera[:3, :3])-1)/2, -1., 1.))
+                if (np.linalg.norm(camera[:3, 3]-last_camera[:3, 3]) < .015 and rotation < np.radians(5)):
+                    continue
+                live_pose = self.engine.tf.controller_pose(self.engine.tf.base_tcp(q))
+                K = self.camera_intrinsics()
+                color = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                try:
+                    target, tracking = self.pipeline.track_target(color, depth, K, live_pose, points)
+                except ValueError:
+                    rejected('target_support')
+                    continue
+                core = cv2.erode(target.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+                view = View(color, [depth.copy()], core, target, K, camera, f'moving_{len(self.target_views):03d}',
+                            int(stamp), int(depth_stamp), q.copy())
+                fusion.add(view, self.engine.gripper)
+                self.target_views.append(view)
+                last_camera = camera.copy()
+                frame_info.update(joint_bracket_ms=bracket/1e6, **tracking)
+                diagnostic['frames'].append(frame_info)
+                diagnostic['accepted_frames'] += 1
+                payload = empty_payload('observing_orbit')
+                payload.update(observation_mode='continuous', captured_views=len(self.target_views),
+                               fused_target_points=len(fusion.cloud().points))
+                self.publish(bgr, payload)
+            self.robot.finish_spline(motion)
+        except BaseException:
+            # A sensor/model failure must never leave a controller motion running in the background.
+            if not motion.done():
+                self.robot.stop_motion()
+            raise
+        self.settle_after_motion('fine')
+        if abs(np.radians(self.robot.joints())-joints).max() > .01:
+            raise RuntimeError('Continuous observation did not return to its anchor')
+        diagnostic['status'] = 'completed'
+        if len(self.target_views) < 2:
+            raise ValueError('Continuous observation captured no matched, synchronized moving RGB-D views')
+        print('Continuous observation: '+json.dumps(diagnostic), flush=True)
+
+    def observe_orbit_stopped(self, rgb, depths, mask, intrinsics, pose, joints):
         """Collect four local, reversible excursions before planning the pre-grasp observation."""
         from types import SimpleNamespace
         from vision_project.grasp import View

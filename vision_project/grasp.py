@@ -1,18 +1,22 @@
-"""OctMAE completion (default) or DINOv3 heatmaps, RGB-D fusion and collision-checked M0609/RG2 grasp plans."""
+"""Measured-only geometric completion (default), moving RGB-D fusion and checked M0609/RG2 grasps."""
 from argparse import Namespace
 from dataclasses import dataclass
 import json
+from types import SimpleNamespace
+import time
 
 import cv2
 import mujoco
 import numpy as np
 import open3d as o3d
 import open3d.core as o3c
+from scipy.spatial import ConvexHull, Delaunay, QhullError, cKDTree
 
 from vision_project.model_loader import load_affordance, load_completion
 from vision_project.robot import CameraGeometry, ModelKinematics, GRIPPER_BASE
 from vision_project.planning import (GraspPlanner, PlanningScene, scene_clouds, geom_points,
-                                     fingers, within, PRE, LIFT, STEPS, COARSE, ARM_GAP, PATH_SAMPLES, JUMP)
+                                     fingers, within, PRE, LIFT, STEPS, COARSE, ARM_GAP, PATH_SAMPLES, JUMP,
+                                     grasp_centroids, voxelize, UP, local_normals)
 
 SCENE_DEPTH = 1.5
 
@@ -26,6 +30,85 @@ class View:
     intrinsics: tuple
     base_camera: np.ndarray
     name: str = 'view'
+    stamp_ns: int = 0
+    depth_stamp_ns: int = 0
+    joints: np.ndarray = None
+
+
+class GeometricCompletion:
+    """Close only measured geometry: supported circular sections, otherwise a measured convex hull.
+
+    No learned completion, product labels, assumed package depth or hidden-back priors.
+    Unseen concavities and depth outside the observed support remain unknown.
+    """
+    def __init__(self):
+        self.processor = SimpleNamespace(camera=np.zeros(3))
+        self.view = self.depths = self.ownership = None
+        self.views, self.complete_primary = (), True
+
+    def __call__(self, points):
+        start = time.perf_counter()
+        points = voxelize(np.asarray(points, float), .002)
+        if len(points) < 30:
+            raise ValueError('Too few measured points for geometric reconstruction')
+        distances = cKDTree(points).query(points, k=min(12, len(points)))[0][:, 1:].mean(1)
+        median = np.median(distances)
+        noise = max(float(1.4826*np.median(abs(distances-median))), .001)
+        points = points[distances <= median+4.5*noise]
+        sections = grasp_centroids(points, self.processor.camera, points, np.ones(len(points)), axis=UP)
+        rounds = sorted((s for s in sections if s.shape == 'round'), key=lambda s: s.point[2])
+        low, high = np.percentile(points, (1, 99), axis=0)
+        method = 'measured_convex_hull'
+        if rounds and len(rounds) >= max(1, len(sections)/2):
+            z = np.linspace(low[2], high[2], max(2, int(np.ceil((high[2]-low[2])/.003))+1))
+            levels = np.array([s.point[2] for s in rounds])
+            centers = np.column_stack([np.interp(z, levels, [s.point[i] for s in rounds]) for i in (0, 1)])
+            radii = np.interp(z, levels, [s.size/2 for s in rounds])
+            angles = np.linspace(0, 2*np.pi, max(24, int(np.ceil(2*np.pi*radii.max()/.003))), endpoint=False)
+            xy = centers[:, None]+radii[:, None, None]*np.column_stack([np.cos(angles), np.sin(angles)])[None]
+            support = np.column_stack([xy.reshape(-1, 2), np.repeat(z, len(angles))])
+            method = 'supported_round_sections'
+        else:
+            support = points
+        centered = support-support.mean(0)
+        singular = np.linalg.svd(centered, compute_uv=False)
+        if singular[-1]/np.sqrt(len(support)) < .001:
+            raise ValueError('No observed target thickness: side views are needed for geometric completion')
+        try:
+            hull = ConvexHull(support)
+            triangles = support[hull.simplices]
+            area = np.linalg.norm(np.cross(triangles[:, 1]-triangles[:, 0], triangles[:, 2]-triangles[:, 0]), axis=1)/2
+            count = np.maximum(1, np.ceil(area/.003**2).astype(int))
+            faces = np.repeat(triangles, count, axis=0)
+            rng = np.random.default_rng(0)
+            uv = rng.random((len(faces), 2))
+            uv[uv.sum(1) > 1] = 1-uv[uv.sum(1) > 1]
+            surface = voxelize(np.vstack([support, faces[:, 0]+uv[:, :1]*(faces[:, 1]-faces[:, 0])
+                                         +uv[:, 1:]*(faces[:, 2]-faces[:, 0])]), .0025)
+            axes = [np.arange(a+.002, b, .004) for a, b in zip(support.min(0), support.max(0))]
+            grid = np.stack(np.meshgrid(*axes, indexing='ij'), -1).reshape(-1, 3)
+            solid = np.vstack([surface, grid[Delaunay(support[hull.vertices]).find_simplex(grid) >= 0]])
+        except QhullError as error:
+            raise ValueError('Measured geometry does not support a closed volume') from error
+        low, high = np.percentile(surface, (1, 99), axis=0)
+        center, size = (low+high)/2, high-low
+        band = surface[surface[:, 2] >= high[2]-.005, :2]
+        top = np.r_[np.percentile(band, (1, 99), axis=0).mean(0), high[2]]
+        normals = local_normals(surface, self.processor.camera)
+        normals *= np.where(((surface-center)*normals).sum(1) >= 0, 1., -1.)[:, None]
+        measured_normals = local_normals(points, self.processor.camera)
+        fit = dict(shape='geometric', method=method, selection='nearest', size_m=size.tolist(),
+                   center=center.tolist(), top=top.tolist(), measured_points=len(points), completed_points=len(surface),
+                   views=1+len(self.views), depth_supported=True,
+                   uncertainty='Circle only where measured arcs support it; convex closure cannot recover unseen concavities')
+        centroids = [SimpleNamespace(point=p, mode=mode, size=float(min(size[:2])), height=float(size[2]),
+                                    shape='geometric', heat=.5, axis=UP.copy()) for p, mode in ((center, 'center'), (top, 'top'))]
+        return SimpleNamespace(points=np.vstack([points, center, top]),
+            normals=np.vstack([measured_normals, -UP, UP]), affordance=np.zeros(len(points)+2),
+            grasps=np.array([len(points), len(points)+1]), centroids=centroids,
+            model_points=np.vstack([surface, points]), model_normals=np.vstack([normals, measured_normals]),
+            solid_points=solid, completed=surface, fit=fit, regions=0,
+            latency=dict(geometry_ms=(time.perf_counter()-start)*1000))
 
 
 @dataclass
@@ -59,41 +142,48 @@ class PointCloudProcessor:
         return np.asarray(pcd.points, dtype=np.float32), normals.astype(np.float32)
 
 
-def fuse(rgb, depths, mask, gripper, intrinsics, base_camera, voxel, views=()):
-    """TSDF-fuse the masked RGB-D frames (gripper pixels removed per frame) in a voxel block grid and return the
-    colored isosurface points (base frame) seen in at least half of the frames, sorted by position rounded to
-    1 um: the grid's output order (and sub-um float noise) changes between runs, and OrbitGrasp's normal
-    orientation and FPS start depend on the order.
-    The tensor VoxelBlockGrid is used because the legacy ScalableTSDFVolume of Open3D 0.20 extracts no points."""
-    grid = o3d.t.geometry.VoxelBlockGrid(attr_names=('tsdf', 'weight', 'color'), attr_dtypes=(o3c.float32,) * 3,
-                                         attr_channels=(1, 1, 3), voxel_size=voxel, block_resolution=8,
-                                         block_count=4000*(1+len(views)))
-    counts = []
-    for view in (View(rgb, depths, mask, mask, intrinsics, base_camera), *views):
+class Fusion:
+    """Incremental measured TSDF; every moving frame has its own optical transform."""
+    def __init__(self, voxel=.002, views=1):
+        self.grid = o3d.t.geometry.VoxelBlockGrid(
+            attr_names=('tsdf', 'weight', 'color'), attr_dtypes=(o3c.float32,)*3,
+            attr_channels=(1, 1, 3), voxel_size=voxel, block_resolution=8, block_count=4000*min(views, 2))
+        self.counts = []
+
+    def add(self, view, gripper):
         fx, fy, cx, cy = view.intrinsics
         K = o3c.Tensor([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], o3c.float64)
         E = o3c.Tensor(np.linalg.inv(view.base_camera), o3c.float64)
-        color = o3d.t.geometry.Image(o3c.Tensor(view.rgb.astype(np.float32) / 255))
-        integrated = 0
+        color = o3d.t.geometry.Image(o3c.Tensor(view.rgb.astype(np.float32)/255))
+        count = 0
         for depth in view.depths:
             valid = view.mask & np.isfinite(depth) & (depth > 0) & ~gripper(depth)
             if not valid.any():
                 continue
             image = o3d.t.geometry.Image(o3c.Tensor(np.where(valid, depth, 0).astype(np.float32)))
-            blocks = grid.compute_unique_block_coordinates(image, K, E, depth_scale=1.0, depth_max=3.0,
-                                                           trunc_voxel_multiplier=5.0)
-            grid.integrate(blocks, image, color, K, E, depth_scale=1.0, depth_max=3.0, trunc_voxel_multiplier=5.0)
-            integrated += 1
-        if integrated:
-            counts.append(integrated)
-    if not counts:
-        return o3d.geometry.PointCloud()
-    cloud = grid.extract_point_cloud(weight_threshold=0.5 * min(counts)).to_legacy()
-    points, colors = np.asarray(cloud.points), np.asarray(cloud.colors)
-    order = np.lexsort(points.round(6).T)  # select_by_index would keep the original order
-    cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points[order]))
-    cloud.colors = o3d.utility.Vector3dVector(colors[order])
-    return cloud
+            blocks = self.grid.compute_unique_block_coordinates(image, K, E, depth_scale=1., depth_max=3.,
+                                                                trunc_voxel_multiplier=5.)
+            self.grid.integrate(blocks, image, color, K, E, depth_scale=1., depth_max=3., trunc_voxel_multiplier=5.)
+            count += 1
+        if count:
+            self.counts.append(count)
+
+    def cloud(self):
+        if not self.counts:
+            return o3d.geometry.PointCloud()
+        result = self.grid.extract_point_cloud(weight_threshold=.5*min(self.counts)).to_legacy()
+        points, colors = np.asarray(result.points), np.asarray(result.colors)
+        order = np.lexsort(points.round(6).T)
+        cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points[order]))
+        cloud.colors = o3d.utility.Vector3dVector(colors[order])
+        return cloud
+
+
+def fuse(rgb, depths, mask, gripper, intrinsics, base_camera, voxel, views=()):
+    fusion = Fusion(voxel, 1+len(views))
+    for view in (View(rgb, depths, mask, mask, intrinsics, base_camera), *views):
+        fusion.add(view, gripper)
+    return fusion.cloud()
 
 
 def measured(depths, gripper, intrinsics, base_camera, stride=2, region=None):
@@ -218,6 +308,49 @@ class GraspEngine:
         near = max(self.args.observation_min_distance, self.args.minimum_depth+.05, self.gripper.near+.05)
         self.planner.observation = intrinsics, shape, near, self.args.observation_fill
 
+    def continuous_orbit(self, center, depths, intrinsics, pose, joints):
+        """Plan one closed, locally connected path; try partial loops if the full orbit is unreachable."""
+        from scipy.interpolate import CubicSpline
+        from vision_project.robot import continuous_orbit_views
+        camera = self.geometry.base_camera(pose)
+        scene = PlanningScene([(self.surfaces(depths, intrinsics, pose), camera[:3, 3], COARSE, -1)],
+                              self.tf.tcp_camera)
+        touching = scene.arm(joints, ARM_GAP)[1]
+        attempts = []
+        routes = ('full', 'right_up', 'left_up', 'right_down', 'left_down')
+        for scale, route in ((scale, route) for scale in (1., .75, .5) for route in routes):
+            path, current = [np.asarray(joints).copy()], np.asarray(joints)
+            reason = None
+            for desired in list(continuous_orbit_views(center, camera, route, scale=scale))[1:-1]:
+                solutions = self.tf.solve(desired, current, starts=1)
+                if not solutions or abs(solutions[0]-current).max() > JUMP:
+                    reason = 'local_ik_or_joint_jump'
+                    break
+                path.append(solutions[0])
+                current = solutions[0]
+            if reason is None and abs(current-joints).max() > JUMP:
+                reason = 'loop_does_not_close_locally'
+            if reason is None:
+                path = np.asarray([*path, joints])
+                knots = np.linspace(0, 1, len(path))
+                times = np.linspace(0, 1, 4*(len(path)-1)+1)
+                # Inspect both the waypoint chords and a smooth joint interpolant.
+                # The controller owns its spline interpolation; measured motion is monitored too.
+                curve = CubicSpline(knots, path, bc_type='clamped')
+                samples = np.vstack([curve(times), np.column_stack([np.interp(times, knots, path[:, j])
+                                                                   for j in range(6)])])
+                if ((samples < self.tf.lo) | (samples > self.tf.hi)).any() or not all(
+                        GraspPlanner.clear(scene, q, ARM_GAP, touching) for q in samples):
+                    reason = 'interpolated_path_collision_or_joint_limit'
+            attempts.append(dict(route=route, status='skipped' if reason else 'planned', reason=reason,
+                                 reached_waypoints=len(path), angle_scale=scale))
+            if reason is None:
+                self.orbit_diagnostics = [dict(mode='continuous', route=route, attempts=attempts,
+                    angle_scale=scale, waypoint_count=len(path), accepted_frames=0, rejected_frames=0)]
+                return path, scene, touching
+        self.orbit_diagnostics = [dict(mode='continuous', attempts=attempts)]
+        raise ValueError('No collision-free locally connected continuous observation loop: '+json.dumps(attempts))
+
     def surfaces(self, depths, intrinsics, pose, stride=2):
         return measured(depths, self.gripper, intrinsics, self.geometry.base_camera(pose), stride=stride)
 
@@ -235,14 +368,17 @@ class GraspEngine:
         self.proposals = {}
         self.predictions = {}
         backend = self.args.grasp_backend
-        if self.pipeline is None and backend == 'octmae':
+        if not observe_only and self.pipeline is None and backend == 'geometric':
+            self.pipeline = GeometricCompletion()
+        elif not observe_only and self.pipeline is None and backend == 'octmae':
             self.pipeline = load_completion().CompletionPipeline(Namespace(device=self.args.device, camera=np.zeros(3)))
-        elif self.pipeline is None:
+        elif not observe_only and self.pipeline is None:
             self.pipeline = load_affordance().AffordancePipeline(Namespace(
                 device=self.args.device, voxel=.0055, camera=np.zeros(3), top_k=self.args.positions, spacing=.02))
         base_camera = self.geometry.base_camera(pose)
         camera = base_camera[:3, 3]
-        self.pipeline.processor.camera = camera
+        if not observe_only:
+            self.pipeline.processor.camera = camera
         objects = []
         for label, ownership in zip(result.labels, result.masks):
             diagnostic = self.diagnostics[label] = observation_quality(depths, ownership, self.gripper, intrinsics)
@@ -266,6 +402,11 @@ class GraspEngine:
                 print('Observation quality: '+json.dumps({label: diagnostic}), flush=True)
                 continue
             print('Observation quality: '+json.dumps({label: diagnostic}), flush=True)
+            if observe_only:
+                objects.append((label, cloud, None, ownership))
+                self.predictions[label] = SimpleNamespace(points=np.asarray(cloud.points), completed=None)
+                self.proposals[label] = np.percentile(np.asarray(cloud.points), (2, 98), axis=0).mean(0)[None]
+                continue
             self.pipeline.view = rgb, mask, intrinsics, base_camera
             if hasattr(self.pipeline, 'depths'):  # OctMAE: the still frames and the target's full mask
                 self.pipeline.depths, self.pipeline.ownership = depths, ownership
@@ -298,12 +439,13 @@ class GraspEngine:
         self.stats = {}
         for owner, (label, cloud, prediction, ownership) in enumerate(objects):
             target = np.asarray(cloud.points)
-            poses = self.planner(self.scene, prediction, owner, target, camera, joints, observe_only=observe_only)
+            poses = (self.planner.observe_target(self.scene, target, joints) if observe_only else
+                     self.planner(self.scene, prediction, owner, target, camera, joints))
             self.stats[label] = dict(self.planner.stats)
             diagnostic = self.diagnostics[label]
             diagnostic['queries'] = self.planner.queries
             diagnostic['failure'] = None if poses else 'no_feasible_pose'
-            if backend == 'octmae':  # rank 1 (picked) = the smallest joint change from the current pose
+            if backend in ('octmae', 'geometric'):  # rank 1 (picked) = the smallest joint change from the current pose
                 poses.sort(key=lambda grasp: grasp.terms['joint'])
             for rank, grasp in enumerate(poses, 1):
                 grasp.terms.update(backend=backend, mode=grasp.terms.get('mode', 'body'), rank=rank, label=label,

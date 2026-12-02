@@ -55,14 +55,14 @@ class ImgNode(Node):
         stamp, color = self.colors[-1]
         depth_stamp, depth = min(self.depths, key=lambda item: abs(item[0]-stamp))
         if stamp and abs(stamp-depth_stamp) <= self.max_skew_ns and color.shape[:2] == depth.shape:
-            self.latest = stamp, color, depth
+            self.latest = stamp, color, depth, depth_stamp
             self.condition.notify_all()
 
 
 class RosCamera:
     """Keep subscriptions alive during inference and synchronous robot moves."""
-    def __init__(self):
-        self.node = ImgNode()
+    def __init__(self, max_skew=.05):
+        self.node = ImgNode(max_skew=max_skew)
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.node)
         self.thread = Thread(target=self.executor.spin, name='rgbd-subscriptions', daemon=True)
@@ -83,8 +83,9 @@ class RosCamera:
                 raise TimeoutError('RGB-D source closed')
             if not ready:
                 raise TimeoutError('No synchronized RGB-D frame available')
-            stamp, color, depth = self.node.latest
+            stamp, color, depth, depth_stamp = self.node.latest
             self.last = self.stamp_ns = stamp
+            self.depth_stamp_ns = depth_stamp
             self.intrinsics = self.node.intrinsics.copy()
             return stamp, stamp, (color.copy(), depth.copy())
 

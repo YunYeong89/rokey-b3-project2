@@ -168,17 +168,22 @@ class OrbitTests(unittest.TestCase):
         detector.engine.plan = plan
         detector.view_points = lambda view: np.ones((30, 3))
         def observe(rgb, depths, mask, K, pose, joints):
-            detector.target_views = [View(rgb, depths, mask, mask, K, np.eye(4), 'scan2')]
+            events.append(('detailed_orbit', None))
+            detector.target_views = [View(rgb, depths, mask, mask, K, np.eye(4), name)
+                                     for name in ('individual_anchor', 'moving_001')]
         detector.observe_orbit = observe
         scope['drive'](detector)
         self.assertEqual(detector.state, 'grasp_ready')
         self.assertEqual(len(captured), 2)
         self.assertTrue(captured[0]['observe_only'])
         self.assertFalse(captured[1]['complete_primary'])
-        self.assertEqual(captured[1]['views'][0].name, 'scan2')
+        self.assertEqual(captured[1]['views'][0].name, 'moving_001')
+        names = [e[0] for e in events]
+        self.assertLess(names.index('path'), names.index('detailed_orbit'))
+        self.assertLess(names.index('detailed_orbit'), max(i for i, n in enumerate(names) if n == 'plan'))
 
 
-def replay(reference, names):
+def replay(reference, names, continuous=False):
     import torch
     torch.set_num_threads(4)
     from validate_grasp import ModelKinematics
@@ -214,9 +219,30 @@ def replay(reference, names):
         core = cv2.erode(mask.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
         anchor = View(scan['rgb'], scan['depths'], core, mask, K, geometry.base_camera(pose), 'scan2')
         points = measured(anchor.depths, engine.gripper, K, anchor.base_camera, stride=1, region=core)
+        if continuous:
+            selected = DetectionResult(mask[None], np.zeros((1, 4)), np.zeros(1, int), [name],
+                                       np.ones(1), np.ones(1), 'fine')
+            observation = engine.plan(scan['rgb'], scan['depths'], selected, K, pose, q, observe_only=True)
+            if not observation:
+                raise AssertionError(f'{name}: individual observation unavailable: {engine.stats}')
+            q = observation[0].pre
+            color, frames, ids, _ = render(model, q, 5)
+            pose = task_pose(engine.tf.base_tcp(q) @ engine.tf.pinch_controller)
+            mask, _ = pipeline.track_target(color, frames[0], K, pose, points)
+            core = cv2.erode(mask.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+            anchor = View(color, frames, core, mask, K, geometry.base_camera(pose), 'individual_anchor')
+            points = measured(frames, engine.gripper, K, anchor.base_camera, stride=1, region=core)
+            final = dict(rgb=color, depths=np.array(frames), joints=q, ownership_masks=mask[None],
+                         truth=ids == model.body(name).id)
         views = [anchor]
-        for label, path, diagnostic in engine.orbit(np.percentile(points, (2, 98), axis=0).mean(0), anchor.depths, K, pose, q):
-            rgb, depths, ids, _ = render(model, path[-1], 5)
+        center = np.percentile(points, (2, 98), axis=0).mean(0)
+        if continuous:
+            path, _, _ = engine.continuous_orbit(center, anchor.depths, K, pose, q)
+            planned = [(f'moving_{i:03d}', path[:i+1], {}) for i in range(4, len(path)-1, 4)]
+        else:
+            planned = engine.orbit(center, anchor.depths, K, pose, q)
+        for label, path, diagnostic in planned:
+            rgb, depths, ids, _ = render(model, path[-1], 1 if continuous else 5)
             view_pose = task_pose(engine.tf.base_tcp(path[-1]) @ engine.tf.pinch_controller)
             try:
                 target, tracking = pipeline.track_target(rgb, depths[0], K, view_pose, points)
@@ -233,7 +259,7 @@ def replay(reference, names):
         result = DetectionResult(final['ownership_masks'][[index]], np.zeros((1, 4)), np.zeros(1, int),
                                  [name], np.ones(1), np.ones(1), 'fine')
         plans = engine.plan(final['rgb'], final['depths'], result, K, pose, q,
-                            views=views, complete_primary=False)
+                            views=views[1:] if continuous else views, complete_primary=continuous)
         row = dict(target=name, views=len(views), poses=len(plans), orbit=engine.orbit_diagnostics,
                    quality=engine.diagnostics, stats=engine.stats)
         rows.append(row)
@@ -242,7 +268,8 @@ def replay(reference, names):
         GraspRecorder(options, geometry, ROOT/'Agent_util/artifacts/orbit').save(
             bgr=cv2.cvtColor(final['rgb'], cv2.COLOR_RGB2BGR), depth=final['depths'][0], depths=final['depths'],
             result=result, intrinsics=K, pose=pose, joints=q, plans=plans, selected=engine.best(plans), engine=engine,
-            stage='final_grasp', stamp_ns=0, views=views, orbit_diagnostics=engine.orbit_diagnostics)
+            stage='final_grasp', stamp_ns=0, views=views[1:] if continuous else views,
+            orbit_diagnostics=engine.orbit_diagnostics)
     output = ROOT/'Agent_util/artifacts/orbit/report.json'
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(rows, indent=2))
@@ -252,9 +279,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--reference-root', type=Path)
     parser.add_argument('--target', nargs='+', default=['sprite_1', 'pepero_1', 'spam_2'])
+    parser.add_argument('--continuous', action='store_true')
     args = parser.parse_args()
     outcome = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(OrbitTests))
     if not outcome.wasSuccessful():
         raise SystemExit(1)
     if args.reference_root:
-        replay(args.reference_root.resolve(), args.target)
+        replay(args.reference_root.resolve(), args.target, args.continuous)

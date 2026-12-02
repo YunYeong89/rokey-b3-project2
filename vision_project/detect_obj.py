@@ -43,7 +43,8 @@ class ObjectDetector(InstructionStream):
 
     def open_source(self):
         print('Source: aligned ROS RGB-D topics.', flush=True)
-        return RosCamera()
+        continuous = self.args.grasp and self.args.orbit and self.args.orbit_mode == 'continuous'
+        return RosCamera(max_skew=.01 if continuous else .05)
 
     def set_instruction(self, text):
         self.pipeline.set_instruction(text)

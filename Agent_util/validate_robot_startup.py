@@ -119,6 +119,25 @@ class StartupTests(unittest.TestCase):
         self.assertIs(kind, srv.MoveJoint)
         self.assertEqual((request.vel, request.acc, request.sync_type, request.radius), (15., 5., 0, 0.))
 
+    def test_spline_is_one_controller_request_with_joint_units_and_synchronous_completion(self):
+        import numpy as np
+        node = Controller()
+        robot = ObservationRobot(node, None)
+        path = np.array([[.01]*6, [.02]*6, [0.]*6])
+        future = robot.start_spline(path)
+        robot.finish_spline(future)
+        kind, request = node.calls[-1]
+        self.assertIs(kind, srv.MoveSplineJoint)
+        self.assertEqual(request.pos_cnt, 3)
+        np.testing.assert_allclose([row.data for row in request.pos], np.degrees(path))
+        self.assertEqual(list(request.vel), [15.]*6)
+        self.assertEqual(list(request.acc), [5.]*6)
+        self.assertEqual((request.sync_type, request.time, request.mode), (0, 0., 0))
+        self.assertFalse(any(kind is srv.MoveJoint for kind, _ in node.calls))
+        robot.stop_motion()
+        self.assertIs(node.calls[-1][0], srv.MoveStop)
+        self.assertEqual(node.calls[-1][1].stop_mode, 2)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -12,7 +12,7 @@ uses the installed hand-eye calibration. Observation-only plans check the pre-gr
 transit and cannot be executed as final grasps. Internal lengths are meters and
 joint angles radians; robot.py converts to controller mm/ZYZ degrees.
 
-OctMAE completion (grasp.py --grasp-backend octmae) supplies explicit query points instead: the completed
+Measured geometric completion (default), or optional OctMAE, supplies explicit query points instead: the completed
 cloud's 3D center and top center, with the completed surface/volume as the target's contact geometry (obstacles
 stay measured). The hand is placed at each over the whole approach cone (inward shelf normal, or straight down for
 the top with its insertion; TILTS x AZIMUTHS) and every roll, never rising (the straight retreat along -approach
@@ -43,6 +43,7 @@ EXTRUDE = 0.05     # m a surface voxel is stretched behind itself along its came
 SOFT = 0.02        # m, clearance of a shortlisted grasp is measured up to this
 HAND_GAP = 0.003   # m clearance from other objects and measured surroundings, excluding the active target
 ARM_GAP = 0.01     # m the arm keeps on its way to the pre-grasp pose
+OBSERVATION_TILTS = np.radians((15, 20, 30))  # look down at the individual target center
 TILTS = np.radians((15, 30, 45))  # approach tilts from the cone axis, besides the axis itself
 AZIMUTHS = 8       # tilt directions around the cone axis
 ROLLS = 16         # roll steps about the approach (full turn)
@@ -631,6 +632,48 @@ class GraspPlanner:
                     break
         return poses
 
+    def observe_target(self, scene, target, joints):
+        """Reach an individual centered view using measurements only, before detailed shape reconstruction."""
+        self.stats = Counter()
+        query = dict(mode='individual_observation', point_base_m=np.percentile(target, (2, 98), axis=0).mean(0).tolist(),
+                     rejections=[], geometry=[], feasible=False, counters={})
+        self.queries = [query]
+        if self.observation is None:
+            raise ValueError('Individual observation needs camera intrinsics and image shape')
+        intrinsics, shape, near, fill = self.observation
+        scene.open(self.max_gap)
+        touching = scene.arm(joints, ARM_GAP)[1]
+        for back in np.arange(0., .201, .05):
+            for tilt in OBSERVATION_TILTS:
+                direction = -np.cos(tilt)*self.shelf_normal-np.sin(tilt)*UP
+                camera = observation_view(target, intrinsics, shape, direction, near+back, fill)
+                tcp = camera @ np.linalg.inv(self.tf.tcp_camera)
+                if scene.hand(tcp).min() < HAND_GAP:
+                    self.stats['observation: hand'] += 1
+                    self.rejection('observation: hand', scene, tcp)
+                    continue
+                solutions = self.tf.solve(camera, joints, starts=16)[:3]
+                if not solutions:
+                    self.stats['observation: IK'] += 1
+                    self.rejection('observation: IK', tcp=tcp)
+                for q in solutions:
+                    if not all(self.clear(scene, eased(joints, q, s), ARM_GAP, touching)
+                               for s in np.linspace(1, 0, PATH_SAMPLES)):
+                        self.stats['observation: transit'] += 1
+                        self.rejection('observation: transit', scene, tcp, q)
+                        continue
+                    self.stats['observation: pose'] += 1
+                    query.update(feasible=True, counters=dict(self.stats))
+                    center = np.asarray(query['point_base_m'])
+                    return [GraspPose(center, center, tcp, self.max_gap, scene.open(self.max_gap), q,
+                        np.empty((0, 6)), np.empty((0, 6)), .5,
+                        dict(heat=.5, joint=float(abs(q-joints).max()), width_m=0.,
+                             opening_extra_m=float(self.max_gap), observation_only=True,
+                             observation_camera=camera.tolist(), observation_tilt_deg=float(np.degrees(tilt)),
+                             shape_source='measured_target_only'))]
+        query['counters'] = dict(self.stats)
+        return []
+
     def candidates(self, point, a0, solid, surface, major):
         """[(4x4 TCP pose, opening, target width, cos to the cone axis a0, grasp center, offset)] per approach in the
         cone, roll and offset (fit): the pads' middle `offset` (OFFSETS) toward the camera from the point (the
@@ -793,7 +836,7 @@ class GraspPlanner:
             for tcp, gap, width, align, center, offset in candidates[:1]:
                 scene.open(gap)
                 for back in np.arange(0., .201, .05):
-                    for tilt in np.radians((0, 10, 20, 30)):
+                    for tilt in OBSERVATION_TILTS:
                         direction = np.cos(tilt)*front-np.sin(tilt)*UP
                         camera = observation_view(surface[0], intrinsics, shape, direction, near+back, fill)
                         observation_tcp = camera @ np.linalg.inv(self.tf.tcp_camera)

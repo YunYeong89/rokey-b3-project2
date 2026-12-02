@@ -267,7 +267,26 @@ class DetectionPipeline:
         # Dice penalizes a proposal that includes the identical object behind it.
         scores = 2*overlap/np.maximum(masks.sum((1, 2))+support.sum(), 1)
         index = int(scores.argmax())
-        return masks[index], dict(support_pixels=int(support.sum()), overlap_pixels=int(overlap[index]),
+        mask = masks[index]
+        # A SAM box can include the identical package behind the tracked instance.
+        # Keep its depth-connected surface seeded by the reprojected instance.
+        valid = mask & np.isfinite(depth) & (depth > 0)
+        edges = np.zeros(depth.shape, bool)
+        jump = valid[:, 1:] & valid[:, :-1] & (abs(depth[:, 1:]-depth[:, :-1]) > .015)
+        edges[:, 1:] |= jump
+        edges[:, :-1] |= jump
+        jump = valid[1:] & valid[:-1] & (abs(depth[1:]-depth[:-1]) > .015)
+        edges[1:] |= jump
+        edges[:-1] |= jump
+        _, components = cv2.connectedComponents((valid & ~edges).astype(np.uint8), connectivity=4)
+        votes = np.bincount(components[support & valid].ravel())
+        if len(votes) > 1:
+            votes[0] = 0
+            chosen = int(votes.argmax())
+            connected = components == chosen
+            if votes[chosen] >= .5*support.sum():
+                mask = cv2.morphologyEx(connected.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)).astype(bool) & mask
+        return mask, dict(support_pixels=int(support.sum()), overlap_pixels=int((mask & support).sum()),
                                   support_dice=float(scores[index]))
 
 
@@ -395,7 +414,7 @@ class DetectionPipeline:
 
 
 def create_parser():
-    parser = argparse.ArgumentParser(description='Calibrated ROS RGB-D detection and DINOv3 geometric grasp planning for M0609/RG2.',
+    parser = argparse.ArgumentParser(description='Calibrated ROS detection, continuous RGB-D fusion and measured-only geometric grasps for M0609/RG2.',
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument('--model', choices=('sam2', 'fastsam', 'sam3'), default='sam2')
     parser.add_argument('--variant', help='Default: sam2.1_small or FastSAM-s.')
@@ -429,16 +448,20 @@ def create_parser():
     parser.add_argument('--settle', type=float, default=.5)
     parser.add_argument('--grasp', action='store_true', help='Scan -> scan 2 -> centered pre-grasp RGB-D -> final grasp plans.')
     parser.add_argument('--pick', action='store_true', help='Execute the final grasp, lift 10 mm and retreat 150 mm; implies --grasp/--scan.')
-    parser.add_argument('--grasp-backend', choices=('octmae', 'dino'), default='octmae',
-                        help='octmae: OctMAE completion of the target alone, 3D center and top center over all '
+    parser.add_argument('--grasp-backend', choices=('geometric', 'octmae', 'dino'), default='geometric',
+                        help='geometric: measured point cloud only, supported circles or convex closure; octmae: OctMAE completion of the target alone, 3D center and top center over all '
                              'orientations, the collision-free pose nearest the current joints; dino: DINOv3 '
                              'heatmap sections with frontal entry.')
     parser.add_argument('--top-k', type=int, default=3)
     parser.add_argument('--positions', type=int, default=30)
     parser.add_argument('--grasp-frames', type=int, default=5)
     parser.add_argument('--orbit', action=argparse.BooleanOptionalAction, default=True,
-                        help='OctMAE: collect target-centered yaw +/-15 and pitch +/-10 degree RGB-D views '
+                        help='Geometric/OctMAE: collect target-centered yaw +/-20 and pitch +/-15 degree RGB-D views '
                              'before pre-grasp; skip unreachable/colliding views using local IK.')
+    parser.add_argument('--orbit-mode', choices=('continuous', 'stopped'), default='continuous',
+                        help='continuous: one joint spline with timestamped moving RGB-D fusion; '
+                             'stopped: stop at separate observation poses.')
+    parser.add_argument('--joint-state-topic', help='Stamped actual JointState topic; default <robot namespace>/joint_states.')
     parser.add_argument('--observation-min-distance', type=float, default=.35,
                         help='Minimum depth in meters of the selected object during centered pre-grasp observation.')
     parser.add_argument('--observation-fill', type=float, default=.7,

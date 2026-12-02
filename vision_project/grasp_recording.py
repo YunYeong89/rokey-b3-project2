@@ -51,7 +51,7 @@ def diagnostic_lines(stats, quality):
         if fit.get('size_m') is not None:
             size = np.round(np.asarray(fit['size_m'])*1000, 1).tolist()
             lines.append(f'Completed XYZ size {size} mm; views {fit.get("views", 1)}; '
-                         f'close-view completion included={fit.get("primary_completed", True)}')
+                         f'method={fit.get("method", "OctMAE")}')
         for query in details.get('queries', []):
             counters = query['counters']
             failed = {k: v for k, v in counters.items() if v and
@@ -121,7 +121,8 @@ class GraspRecorder:
         now = datetime.now(timezone.utc)
         variant = (Path(self.args.sam3_checkpoint).name if self.args.model == 'sam3' else
                    self.args.variant or {'sam2': 'sam2.1_small', 'fastsam': 'FastSAM-s'}[self.args.model])
-        models = dict(grasp={'octmae': 'OctMAE'}.get(self.args.grasp_backend, 'DINOv3'), grasp_backend=self.args.grasp_backend,
+        models = dict(grasp={'octmae': 'OctMAE', 'geometric': 'Measured geometric completion'}.get(
+                          self.args.grasp_backend, 'DINOv3'), grasp_backend=self.args.grasp_backend,
                       segmentation=self.args.model, segmentation_variant=variant, robot=ROBOT_MODEL,
                       robot_collision_model=str(ROBOT), planner='geometric + MuJoCo IK/collision')
         slug = re.sub(r'[^A-Za-z0-9_-]+', '-', f'{self.args.model}_{self.args.grasp_backend}_{ROBOT_MODEL}')
@@ -235,9 +236,13 @@ class GraspRecorder:
             measured.append(cloud)
         metadata['target_cloud_labels'] = list(predictions)
         metadata['view_names'] = [view.name for view in views]
+        metadata['view_timestamps'] = [dict(rgb_stamp_ns=view.stamp_ns, depth_stamp_ns=view.depth_stamp_ns)
+                                       for view in views]
         for index, view in enumerate(views):
             for key in ('rgb', 'depths', 'mask', 'ownership', 'intrinsics', 'base_camera'):
                 data[f'view_{index}_{key}'] = np.asarray(getattr(view, key))
+            if view.joints is not None:
+                data[f'view_{index}_joints_rad'] = view.joints
         np.savez_compressed(files['data'], **data)
         geometry = cloud_panel(predictions, np.concatenate(measured) if measured else np.empty((0, 3)), rejections)
         if not cv2.imwrite(files['geometry'], geometry):

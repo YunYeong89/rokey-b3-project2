@@ -1,5 +1,7 @@
 """Package-local poses, calibrated RGB-D geometry and Doosan observation motion."""
 import time
+from collections import deque
+from threading import Condition
 
 from vision_project.model_loader import package_resource
 
@@ -10,6 +12,7 @@ SCAN_J = [-90.0, -54.91, 85.55, 0.0, 90.0, 90.0]
 HOME_J = [0, 0, 90, 0, 90, 90]
 # Joint velocity (deg/s) and acceleration (deg/s^2) for initial real-robot validation.
 VELOCITY, ACC = 15, 5
+ORBIT_YAW, ORBIT_PITCH = 20., 15.  # degrees about the individual observation center
 
 
 def pose_matrix(x, y, z, rx, ry, rz):
@@ -115,8 +118,8 @@ def orbit_views(center, camera, steps=8):
     if np.linalg.norm(across) < 1e-6:
         across = camera[:3, 0].copy()
     across /= np.linalg.norm(across)
-    for name, axis, angle in (('yaw+15', up, 15), ('pitch+10', across, 10),
-                              ('yaw-15', up, -15), ('pitch-10', across, -10)):
+    for name, axis, angle in ((f'yaw+{ORBIT_YAW:g}', up, ORBIT_YAW), (f'pitch+{ORBIT_PITCH:g}', across, ORBIT_PITCH),
+                              (f'yaw-{ORBIT_YAW:g}', up, -ORBIT_YAW), (f'pitch-{ORBIT_PITCH:g}', across, -ORBIT_PITCH)):
         poses = []
         for fraction in np.linspace(0, 1, steps+1)[1:]:
             moved = Rotation.from_rotvec(axis*np.radians(angle)*fraction).apply(offset)
@@ -131,6 +134,81 @@ def orbit_views(center, camera, steps=8):
             pose[:3, :3], pose[:3, 3] = rotation, center+moved
             poses.append(pose)
         yield name, poses
+
+
+def continuous_orbit_views(center, camera, route='full', steps=48, scale=1.):
+    """A smooth closed optical path; keep the target at its original image position."""
+    from scipy.interpolate import CubicSpline
+    from scipy.spatial.transform import Rotation
+    yaw, pitch = ORBIT_YAW*scale, ORBIT_PITCH*scale
+    routes = {
+        'full': [(0, 0), (yaw, 0), (0, pitch), (-yaw, 0), (0, -pitch), (yaw, 0), (0, 0)],
+        'right_up': [(0, 0), (yaw, 0), (yaw, pitch), (0, pitch), (0, 0)],
+        'left_up': [(0, 0), (-yaw, 0), (-yaw, pitch), (0, pitch), (0, 0)],
+        'right_down': [(0, 0), (yaw, 0), (yaw, -pitch), (0, -pitch), (0, 0)],
+        'left_down': [(0, 0), (-yaw, 0), (-yaw, -pitch), (0, -pitch), (0, 0)]}
+    angles = np.radians(routes[route])
+    curve = CubicSpline(np.linspace(0, 1, len(angles)), angles, bc_type='clamped')
+    up = np.array([0., 0., 1.])
+    offset = camera[:3, 3]-center
+    across = np.cross(offset, up)
+    if np.linalg.norm(across) < 1e-6:
+        across = camera[:3, 0].copy()
+    across /= np.linalg.norm(across)
+    for yaw, pitch in curve(np.linspace(0, 1, steps+1)):
+        rotate = Rotation.from_rotvec(up*yaw)*Rotation.from_rotvec(across*pitch)
+        pose = np.eye(4)
+        pose[:3, :3] = rotate.as_matrix() @ camera[:3, :3]
+        pose[:3, 3] = center+rotate.apply(offset)
+        yield pose
+
+
+class JointHistory:
+    """Stamped actual joint positions in radians; interpolate only between nearby measurements."""
+    def __init__(self, max_gap=.05):
+        self.samples = deque(maxlen=4000)
+        self.condition = Condition()
+        self.max_gap_ns = int(max_gap*1e9)
+
+    def add(self, stamp_ns, joints):
+        q = np.asarray(joints, float)
+        if stamp_ns <= 0 or q.shape != (6,) or not np.isfinite(q).all():
+            return
+        with self.condition:
+            if self.samples and stamp_ns < self.samples[-1][0]:
+                self.samples.clear()  # a ROS clock reset must not mix epochs
+            if self.samples and stamp_ns == self.samples[-1][0]:
+                return
+            self.samples.append((int(stamp_ns), q.copy()))
+            self.condition.notify_all()
+
+    def callback(self, message):
+        indices = []
+        for name in JOINTS:
+            found = [i for i, value in enumerate(message.name) if value == name or value.endswith('_'+name)]
+            if len(found) != 1 or found[0] >= len(message.position):
+                return
+            indices.append(found[0])
+        stamp = int(message.header.stamp.sec)*1_000_000_000+int(message.header.stamp.nanosec)
+        self.add(stamp, np.asarray(message.position)[indices])
+
+    def at(self, stamp_ns, timeout=.1):
+        deadline = time.monotonic()+timeout
+        with self.condition:
+            while not self.samples or self.samples[-1][0] < stamp_ns:
+                remaining = deadline-time.monotonic()
+                if remaining <= 0:
+                    raise ValueError('No joint-state sample after RGB-D exposure; frame omitted')
+                self.condition.wait(remaining)
+            times = [item[0] for item in self.samples]
+            index = int(np.searchsorted(times, stamp_ns))
+            if index < len(times) and times[index] == stamp_ns:
+                return self.samples[index][1].copy(), 0
+            if index == 0 or times[index]-times[index-1] > self.max_gap_ns:
+                raise ValueError('RGB-D exposure has no close bracketing joint states; frame omitted')
+            first, last = self.samples[index-1], self.samples[index]
+            fraction = (stamp_ns-first[0])/(last[0]-first[0])
+            return first[1]+fraction*(last[1]-first[1]), last[0]-first[0]
 
 
 class ObservationRobot:
@@ -148,6 +226,7 @@ class ObservationRobot:
                            ('motion/check_motion', srv.CheckMotion),
                            ('motion/fkin', srv.Fkin),
                            ('motion/ikin', srv.Ikin), ('motion/move_joint', srv.MoveJoint),
+                           ('motion/move_spline_joint', srv.MoveSplineJoint), ('motion/move_stop', srv.MoveStop),
                            ('tool/get_current_tool', srv.GetCurrentTool), ('tool/set_current_tool', srv.SetCurrentTool),
                            ('tcp/get_current_tcp', srv.GetCurrentTcp), ('tcp/set_current_tcp', srv.SetCurrentTcp)):
             self.clients[name] = node.create_client(kind, self.namespace+name, callback_group=group)
@@ -213,6 +292,28 @@ class ObservationRobot:
         """Execute the checked joint waypoints, converting radians to controller degrees once."""
         for joints in np.asarray(radians).reshape(-1, 6):
             self.move(np.degrees(joints))
+
+    def start_spline(self, radians):
+        """One controller spline; the service completes at the end while RGB-D processing continues."""
+        from std_msgs.msg import Float64MultiArray
+        path = np.asarray(radians, float).reshape(-1, 6)
+        if not 2 <= len(path) <= 100 or not np.isfinite(path).all():
+            raise ValueError('Joint spline requires 2-100 finite waypoints')
+        client = self.clients['motion/move_spline_joint']
+        if not client.wait_for_service(timeout_sec=3.):
+            raise TimeoutError('Controller move_spline_joint service unavailable')
+        request = self.srv.MoveSplineJoint.Request(
+            pos=[Float64MultiArray(data=row.tolist()) for row in np.degrees(path)], pos_cnt=len(path),
+            vel=[float(VELOCITY)]*6, acc=[float(ACC)]*6, time=0., mode=0, sync_type=0)
+        return client.call_async(request)
+
+    def finish_spline(self, future):
+        response = future.result()
+        if response is None or not response.success:
+            raise RuntimeError('Controller rejected motion/move_spline_joint')
+
+    def stop_motion(self):
+        self.call('motion/move_stop', self.srv.MoveStop.Request(stop_mode=2))
 
     def forward(self, radians):
         response = self.call('motion/fkin', self.srv.Fkin.Request(pos=np.degrees(radians).tolist(), ref=0))
