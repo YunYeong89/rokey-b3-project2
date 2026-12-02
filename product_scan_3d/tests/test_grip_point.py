@@ -402,3 +402,52 @@ def test_rg2_curve_limits_the_top_grasp_as_well():
     reason, found, _ = gp.check_top(triangles, 0.15, DATASHEET, Search(top_edge_mm=3.0))
     assert found is None and reason == "fingers too short for a top grasp"
     assert gp.check_top(triangles, 0.15, DATASHEET, Search(top_edge_mm=0.0))[1]
+
+
+# --- asking for one kind of grasp -------------------------------------------
+
+
+def test_top_only_holds_a_can_from_above_across_its_diameter():
+    r = run(product("can", diameter=53.0, height=134.0), allow_front=False)
+    assert r["grasp"] == "top_vertical" and r["reason"] == "top grasp requested"
+    assert r["closing_axis"] == [1, 0, 0] and r["approach"] == [0, 0, -1]
+    assert r["grip_width"] == pytest.approx(53.0, abs=0.05)
+    assert r["grip_height"] == pytest.approx(134 - 3 - 9, abs=0.01)
+    assert r["grip_point"] == pytest.approx([0, 0, 122.0], abs=0.01)
+    assert r["insertion"] == pytest.approx(3 + 18, abs=0.01)
+
+
+def test_top_only_gives_the_same_top_grasp_as_the_fallback():
+    wide = product("box", width=120.0, depth=25.0, height=150.0)
+    auto, top = run(wide), run(wide, allow_front=False)
+    assert auto["grasp"] == top["grasp"] == "top_vertical"
+    for key in ("grip_point", "grip_width", "opening", "insertion", "cm"):
+        assert auto[key] == top[key]
+
+
+def test_top_only_failure_names_only_the_top_reason():
+    r = run(product("can", diameter=53.0, height=20.0), allow_front=False)
+    assert r["grasp"] == "none" and "rejected_heights" not in r
+    assert r["reason"] == "top grasp: product too short for a top grasp"
+
+
+def test_some_grasp_must_be_allowed():
+    with pytest.raises(ValueError, match="front or a top"):
+        run(
+            product("can", diameter=53.0, height=134.0),
+            allow_front=False,
+            allow_top=False,
+        )
+
+
+def test_command_top_only(files, capsys):
+    common = [
+        "--catalog",
+        str(files / "products.toml"),
+        "--config",
+        str(files / "scan.toml"),
+    ]
+    assert gp.main(["--product", "cider", "--top-only", *common]) == 0
+    assert json.loads(capsys.readouterr().out)["grasp"] == "top_vertical"
+    with pytest.raises(SystemExit):
+        gp.main(["--product", "cider", "--top-only", "--front-only", *common])

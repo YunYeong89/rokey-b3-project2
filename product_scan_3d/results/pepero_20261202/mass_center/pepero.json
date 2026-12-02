@@ -1,0 +1,29 @@
+{
+  "mesh": "results/pepero_20261202/merge/mesh.ply",
+  "model": "solid",
+  "centre_of_mass_m": [
+    0.3953649560838134,
+    0.0009424284359102744,
+    0.08208364515997985
+  ],
+  "height_above_bottom_m": 0.08150002300581163,
+  "height_ratio": 0.4999999988956647,
+  "offset_from_box_centre_m": [
+    8.381340066421217e-11,
+    1.359102752215846e-10,
+    -3.4002015092404747e-10
+  ],
+  "volume_m3": 0.00034425599875118366,
+  "size_m": [
+    0.032156448000000004,
+    0.0899418798,
+    0.164167291
+  ],
+  "up": [
+    0.025800009053469863,
+    0.005791002032117984,
+    0.9996503507868663
+  ],
+  "notes": [],
+  "assumption": "Uniform density inside the exterior mesh. The real contents, air and packaging are unknown."
+}

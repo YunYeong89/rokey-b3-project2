@@ -13,9 +13,10 @@
 계획 `6cc122ad`, 고도 60/50/40도에서 32/36곳. 로봇 반대편(방위 0도 근처) 4곳은 충돌·도달 불가로 빠졌다.
 계획은 만들 때의 URDF에 묶여 있어 다른 컴퓨터에서는 거부되므로 **기록용**이다.
 
-## 회전체 병합 (`round_merge/`)
+## 병합 (`merge/`)
 
-두 스캔의 높이가 4.0 mm 달라 병합이 거부되어, `--allow-mismatch`로 만든 결과다.
+회전체 병합(`--method round`)이다. 두 스캔의 높이가 4.0 mm 달라 병합이 거부되어, `--allow-mismatch`로 만들었다.
+파일: `mesh.ply`(닫힌 회전체), `cloud.ply`(두 스캔의 관측점), `profile.csv`(높이별 반지름), `summary.json`.
 
 | 항목 | 결과 | 실측 |
 |---|---|---|
@@ -33,6 +34,26 @@
 - **지름 +1.8 mm는 대부분 회전체 병합의 추정 방식 때문이다.** 이 방식은 반지름을 바깥쪽 점으로 잡는다.
   같은 점에 원통을 맞춰 지름을 자유롭게 구하면(별도 분석, 코드는 미포함) 53.5 / 54.0 mm, test04 두 세션은 51.9 / 53.6 mm로 평균 +0.25 mm다.
 
+## 무게중심 (`mass_center/`)
+
+`merge/mesh.ply` 안을 균일 밀도로 보면 바닥에서 **67.4 mm**(높이 134.6 mm의 50.1%), 축 위다.
+부피 315.8 cm³. 끝면을 평평하게 처리한 메시라 실제 캔(뚜껑 홈, 오목한 바닥)과는 약 0.3 mm 다를 수 있다.
+`can_marker.ply`는 무게중심의 5 mm 구다.
+
+## 그립 포인트 (`grip_point/`)
+
+RG2 데이터시트(v1.8) 값과 `config/scan.toml`의 `[gripper]`로 계산했다. 상품 좌표(바닥 중심, z 위), mm.
+그립 포인트는 패드 중심이다.
+
+| 파일 | 방식 | 그립 포인트 | CM 대비 | 잡는 폭 | 벌림 | 손가락 들어가는 깊이 |
+|---|---|---|---|---|---|---|
+| `front.json` | 정면 수평 (−x로 접근, y로 닫음) | (0, 0, **72.4**) | +5.0 | 55.0 | 65.1 | 42.4 |
+| `top.json` | 위에서 수직 (−z로 접근, x로 닫음) | (0, 0, **116.7**) | +49.3 | 55.0 | 65.0 | 32.8 |
+
+- 둘 다 가능하다. 기본 탐색(정면 우선)은 정면 수평을 고른다.
+- 정면 수평의 깊이 42.4 mm는 데이터시트 한계(폭 55 mm에서 약 44.5 mm)에 가깝다.
+- 메시 지름이 실측보다 약 2 mm 커서 폭·벌림도 그만큼 크게 나온다. 벌리는 쪽이라 안전한 방향이다.
+
 ## 카메라 보정
 
 `config/camera_correction_can.json`: 테이블 평면으로 추정한 카메라 TF 임시 보정(`product-scan-correct`).
@@ -47,6 +68,10 @@
 .venv/bin/product-scan merge --method round --allow-mismatch --config config/scan.toml \
   --up results/can_20261202/raw/can_up --down results/can_20261202/raw/can_down --output data/can_round \
   --camera-correction-up config/camera_correction_can.json --camera-correction-down config/camera_correction_can.json
+
+.venv/bin/python -m product_scan.mass_center --mesh results/can_20261202/merge/mesh.ply --output data/can_cm.json
+.venv/bin/python -m product_scan.grip_point --mesh results/can_20261202/merge/mesh.ply --id narangd_cider --front-only --output data/can_front.json
+.venv/bin/python -m product_scan.grip_point --mesh results/can_20261202/merge/mesh.ply --id narangd_cider --top-only --output data/can_top.json
 ```
 
 **파지·로봇 이동에 사용하지 않는다.** 카메라 보정은 임시이며 hand-eye 캘리브레이션을 대신하지 않는다.

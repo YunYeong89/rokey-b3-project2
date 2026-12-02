@@ -1,0 +1,76 @@
+{
+  "product_id": "pepero",
+  "unit": "mm",
+  "frame": "product: origin bottom centre, x front, y across, z up",
+  "cm": [
+    0.0,
+    0.0,
+    81.5
+  ],
+  "height": 163.0,
+  "size": [
+    24.0,
+    88.0,
+    163.0
+  ],
+  "grasp": "top_vertical",
+  "grip_point": [
+    0.0,
+    0.0,
+    145.1
+  ],
+  "grip_height": 145.1,
+  "offset_from_cm": 63.6,
+  "side_of_cm": "above",
+  "grip_width": 24.0,
+  "opening": 34.0,
+  "insertion": 32.8,
+  "unevenness": 0.0,
+  "approach": [
+    0,
+    0,
+    -1
+  ],
+  "closing_axis": [
+    1,
+    0,
+    0
+  ],
+  "reason": "top grasp requested",
+  "product_frame_in_mesh": {
+    "origin_m": [
+      0.39326225466255676,
+      0.00047046149870749905,
+      0.0006121185762029916
+    ],
+    "x": [
+      0.9986416448058537,
+      -0.045431982418243345,
+      -0.025510786601117368
+    ],
+    "y": [
+      0.0452683641442917,
+      0.9989506490658147,
+      -0.0069552813521361065
+    ],
+    "z": [
+      0.025800009053469863,
+      0.005791002032117984,
+      0.9996503507868663
+    ]
+  },
+  "assumption": "Uniform density, product upright at rest. Grip point is the pad centre. Shelf, neighbours and robot reach are not checked.",
+  "source": "results/pepero_20261202/merge/mesh.ply",
+  "gripper": {
+    "max_open_m": 0.11,
+    "min_open_m": 0.0,
+    "finger_reach_m": 0.05,
+    "pad_length_m": 0.0298,
+    "pad_width_m": 0.0202,
+    "open_margin_m": 0.005,
+    "palm_margin_m": 0.002,
+    "contact_gap_m": 0.003,
+    "floor_margin_m": 0.005,
+    "model": "rg2"
+  }
+}

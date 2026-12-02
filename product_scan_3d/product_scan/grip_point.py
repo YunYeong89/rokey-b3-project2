@@ -6,6 +6,7 @@ along y. A top grasp comes down along -z and closes along x (front to back).
 
 Search for a front grasp: from the centre of mass plus a margin upwards, then a short
 way below. A product that cannot be held from the front is tried from the top.
+Either kind can also be asked for alone (`--front-only`, `--top-only`).
 Nothing here moves a robot; the result is a plain dictionary in millimetres.
 """
 
@@ -244,8 +245,11 @@ def grip_point(
     up=(0, 0, 1),
     product_id=None,
     allow_top=True,
+    allow_front=True,
 ):
     """Result dictionary in millimetres in the product frame."""
+    if not (allow_front or allow_top):
+        raise ValueError("Allow a front or a top grasp")
     rows, origin = frame(mesh, front, up)
     vertices = (mesh.vertices - origin) @ rows.T
     triangles = vertices[mesh.faces]
@@ -258,7 +262,7 @@ def grip_point(
     below = np.arange(start - step, cm - search.below_cm_mm / 1000 - 1e-9, -step)
     tried = {}
     result = None
-    for side, heights in (("above", above), ("below", below)):
+    for side, heights in (("above", above), ("below", below)) if allow_front else ():
         for height in heights:
             reason, found = check_front(triangles, height, top, gripper)
             if reason:
@@ -284,12 +288,12 @@ def grip_point(
     }
     if result is None:
         reasons = sorted(tried.items(), key=lambda item: -item[1])
-        out.update(
-            grasp="none",
-            reason="no stable front grasp near the CM"
-            + (f"; top grasp: {top_reason}" if allow_top else ""),
-            rejected_heights=dict(reasons),
-        )
+        parts = ["no stable front grasp near the CM"] if allow_front else []
+        if allow_top:
+            parts.append(f"top grasp: {top_reason}")
+        out.update(grasp="none", reason="; ".join(parts))
+        if allow_front:
+            out["rejected_heights"] = dict(reasons)
     else:
         kind, side, height, found = result
         point = np.array([0.0, 0.0, height])
@@ -315,7 +319,11 @@ def grip_point(
                 "front grasp found "
                 + ("above the CM" if side == "above" else "only below the CM")
                 if kind == "front_horizontal"
-                else f"front grasp impossible, top grasp ({top_reason or 'ok'})"
+                else (
+                    "front grasp impossible, top grasp"
+                    if allow_front
+                    else "top grasp requested"
+                )
             ),
         )
     out["product_frame_in_mesh"] = {
@@ -380,7 +388,9 @@ def parse(argv=None):
     parser.add_argument("--up", type=float, nargs=3, default=(0, 0, 1))
     parser.add_argument("--above-mm", type=float, default=Search.above_cm_mm)
     parser.add_argument("--below-mm", type=float, default=Search.below_cm_mm)
-    parser.add_argument("--front-only", action="store_true", help="Never a top grasp")
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument("--front-only", action="store_true", help="Never a top grasp")
+    only.add_argument("--top-only", action="store_true", help="Only a top grasp")
     parser.add_argument("--output", help="New result file (.json)")
     return parser.parse_args(argv)
 
@@ -410,6 +420,7 @@ def main(argv=None):
             args.up,
             args.id or args.product,
             allow_top=not args.front_only,
+            allow_front=not args.top_only,
         )
         result["source"] = source
         result["gripper"] = {k: v for k, v in vars(gripper).items()}
