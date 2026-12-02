@@ -424,15 +424,22 @@ function readMy(){try{const o=JSON.parse(localStorage.getItem(MY_KEY)||"null");r
 function updateMyBtn(){$("#myPickup").hidden=!my}
 function forgetMy(){my=null;saveMy();updateMyBtn()}
 
+let ordering=false;                              // 주문을 보내는 중 (두 번 눌러 주문이 두 개 생기지 않게)
 $("#orderBtn").addEventListener("click",async()=>{
+  const btn=$("#orderBtn");
+  if(ordering) return;
   const items=Object.fromEntries(Object.entries(cart).filter(([,v])=>v>0));
   const ra=Object.fromEntries(Object.entries(attrib).filter(([k])=>items[k]));  // 추천을 눌러 담은 상품만
+  ordering=true;btn.disabled=true;
+  $("#ov").classList.add("on");                  // 누르자마자 진행 창 (서버 응답 · 담는 순서 계획을 기다리지 않음)
+  renderStatus({state:"checking",message:"주문을 보내고 있어요"});
   try{const r=await API.order(items,ra);
     attrib={};
     my={order_id:r.order_id,client_secret:r.client_secret};
     if(API===Server) saveMy();  // 브라우저 데모는 새로고침하면 사라지므로 저장 안 함
     updateMyBtn();openMy();
-  }catch(e){toast(e.message)}
+  }catch(e){$("#ov").classList.remove("on");toast(e.message)}
+  finally{ordering=false;btn.disabled=!Object.values(cart).some(v=>v>0)}   // 버튼은 장바구니대로 (342행 규칙)
 });
 $("#myPickup").addEventListener("click",()=>my?openMy():toast("저장된 주문이 없어요"));
 
@@ -477,7 +484,7 @@ function startCountdown(exp){
 function renderOrder(o){
   const st=o.status, prev=seenStatus;seenStatus=st;
   clearInterval(countdown);
-  if(st==="in_progress"){renderStatus(o.robot||{state:"checking",message:"주문을 로봇에게 보냈어요"});return}
+  if(st==="in_progress"){renderStatus(o.robot||{state:"checking",message:"주문을 로봇에게 보냈어요"},o.plan);return}
   if(prev==="in_progress"){cart={};loadProducts()}  // 이번에 막 끝난 주문이면 장바구니 비우기
   const lists=itemList("🤖 로봇이 담은 상품 (바구니)",o.picked)+itemList("🧑‍💼 직원이 준비할 상품",o.staff_items);
   const closeBtn=t=>`<button class="btn" style="width:100%;margin-top:12px" id="closeOv">${t}</button>`, ok=closeBtn("확인");
@@ -518,9 +525,19 @@ async function restoreMy(){  // 새로고침: 진행 중이거나 수령 대기 
   catch(e){if(e.status===404||e.status===403) forgetMy()}
 }
 
+/* 담는 순서 (웹이 주문 때 정한 계획 — pack_ids: 로봇이 담는 전체 순서) */
+const planText=p=>{const ids=(p&&(p.pack_ids||p.sequence_ids))||[];const m=pmap();
+  return ids.length?"담는 순서: "+ids.map(id=>(m[id]&&m[id].name)||id).join(" → "):""};
+const KC_TXT={ok:"보냄 ✓",failed:"실패",no_service:"연결 안 됨",timeout:"응답 없음",error:"오류"};
+const planDetail=(p,kc)=>{if(!p) return "";const r=(p.reasons||[]).map(x=>`<li>${x.name}${x.keyword?` (${x.keyword})`:""} — ${x.reason}</li>`).join("");
+  const sk=(p.skipped||[]).map(x=>`${x.name} ${x.count}개`).join(", ");
+  return `<details class="plan"><summary>${planText(p)} <span class="tag">${p.source}</span></summary>
+    <div class="meta">키워드: ${(p.keywords||[]).join(", ")||"-"}${sk?` · 키워드 없음: ${sk}`:""}${p.llm_error?` · 무게 순서로 바꾼 이유: ${p.llm_error}`:""}${kc?` · 잡기 서비스: ${KC_TXT[kc.status]||kc.status}${kc.message?` (${kc.message})`:""}`:""}</div>
+    ${r?`<ol>${r}</ol>`:""}</details>`};
 /* 로봇 작업 중 화면 (재고 확인 / 손님 선택 / 담는 중) */
-function renderStatus(s){
+function renderStatus(s,plan){
   const m=pmap(), st=s.state, stepHtml=stepsHtml(st);
+  const pt=planText(plan), planLine=pt&&!(s.message||"").includes("담는 순서")?`<div class="st-msg">${pt}</div>`:"";
   let body="";
   if(st==="need_choice"){
     const sh=s.shortage, p=m[sh.id], sub=s.substitute&&m[s.substitute];
@@ -534,7 +551,7 @@ function renderStatus(s){
     const pct=s.total?Math.round((s.done||0)/s.total*100):0, cur=s.current&&m[s.current];
     body=`<div class="robot busy">🤖</div>
       <div class="st-title">${st==="checking"?"재고 확인 중":cur?`${pic(cur,true)} ${cur.name} 담는 중`:"담는 중"}</div>
-      <div class="st-msg">${s.message||""}</div>
+      <div class="st-msg">${s.message||""}</div>${planLine}
       <div class="steps">${stepHtml}</div>
       <div class="prog"><i style="width:${pct}%"></i></div>
       <div class="meta" style="margin-top:6px"><span>진행</span><span>${s.done||0} / ${s.total||0}개</span></div>`;
@@ -558,7 +575,7 @@ async function loadPickups(){
   let d;try{d=await API.pickups()}catch(e){return}
   $("#pk-sub").textContent=`준비 완료 후 ${d.expire_min}분 지나면 만료`;
   $("#pickups").innerHTML=d.orders.length?d.orders.map(o=>{const exp=o.status==="expired", left=o.expires_at-d.now;
-    return `<tr><td><b>${o.pickup_code}</b></td><td>${hhmm(o.ready_at)}</td>
+    return `<tr><td><b>${o.pickup_code}</b>${planDetail(o.plan,o.keywords_call)}</td><td>${hhmm(o.ready_at)}</td>
       <td class="n" style="text-align:left;${exp||left<300?"color:var(--danger)":""}">${exp?`${hhmm(o.expires_at)} 만료`:fmtLeft(left)}</td>
       <td class="n">${o.count}</td>
       <td>${exp?`<span class="tag mismatch">만료 · 바구니 정리</span>`:`<span class="tag ok">수령 대기</span>`}</td></tr>`}).join("")

@@ -9,6 +9,7 @@ import threading
 import time
 
 from .catalog import IS_ROBOT, split_items
+from .planner import describe_ko
 
 
 class RobotLink:
@@ -31,15 +32,24 @@ class RobotLink:
         self.node.create_subscription(String, "/bag_status", lambda m: svc.handle_bag_status(json.loads(m.data)), 10)
         self.node.create_subscription(String, "/order_status", lambda m: svc.handle_status(json.loads(m.data)), 10)
         self.node.create_subscription(String, "/vision_count", lambda m: svc.handle_vision(json.loads(m.data)), 10)
+        from .keywords_service import KeywordsCaller                          # 팀원 잡기 코드에 키워드 (ROS2 서비스)
+        self.keywords = KeywordsCaller(self.node, svc.handle_keywords_result)
         threading.Thread(target=rclpy.spin, args=(self.node,), daemon=True).start()
         print("[web] ROS2 로봇 모드")
 
     def _pub(self, pub, data):
         pub.publish(self.String(data=json.dumps(data, ensure_ascii=False)))
 
-    def send_order(self, oid, items, source="web", stock=None):
-        """source: web(주문마다 새 봉투) / voice(같은 봉투에 이어 담기). stock: 장부 진열 재고 (가상 로봇이 매대를 맞춤)"""
-        self._pub(self.pub_order, {"order_id": oid, "items": items, "source": source, "stock": stock or {}})
+    def send_order(self, oid, items, source="web", stock=None, plan=None):
+        """source: web(주문마다 새 봉투) / voice(같은 봉투에 이어 담기). stock: 장부 진열 재고 (가상 로봇이 매대를 맞춤)
+        plan: 웹이 정한 담는 순서 · 키워드 (pickup/planner.py) — 있으면 로봇은 그 순서대로 (없으면 로봇이 정함)"""
+        msg = {"order_id": oid, "items": items, "source": source, "stock": stock or {}}
+        if plan is not None:
+            msg["plan"] = plan
+        self._pub(self.pub_order, msg)
+        keywords = getattr(self, "keywords", None)
+        if plan is not None and keywords is not None and keywords.enabled:   # /order 다음에 잡기 키워드 서비스 (비동기)
+            keywords.send(oid, plan.get("keywords") or [])
     def send_choice(self, data):      self._pub(self.pub_choice, data)
     def request_scan(self):           self._pub(self.pub_scan, {"reason": "manual"})
     def send_pickup(self, oid, code): self._pub(self.pub_pickup, {"order_id": oid, "pickup_code": code})
@@ -56,8 +66,8 @@ class MockRobot:
         self.choice = None
         print("[web] 데모 모드 (로봇 없음)")
 
-    def send_order(self, oid, items, source="web", stock=None):
-        threading.Thread(target=self._run, args=(oid, dict(items)), daemon=True).start()
+    def send_order(self, oid, items, source="web", stock=None, plan=None):
+        threading.Thread(target=self._run, args=(oid, dict(items), plan), daemon=True).start()
 
     def send_choice(self, data):
         self.choice = data
@@ -92,7 +102,7 @@ class MockRobot:
     def _st(self, **kw):
         self.svc.handle_status(kw)
 
-    def _run(self, oid, items):
+    def _run(self, oid, items, plan=None):
         store = self.svc.store
         # robot: true 상품만 로봇이 담고, 가상 상품은 직원 준비 (staff_items)
         items, staff = split_items(items)
@@ -123,10 +133,16 @@ class MockRobot:
                 items = {k: v for k, v in items.items() if v > 0}
                 total = sum(items.values())
         picked, done = {}, 0
-        for pid, n in items.items():
-            for _ in range(n):
+        seq, left = [], dict(items)                      # 웹 계획 순서대로 (남는 것은 뒤에) — 로봇 서버와 같은 규칙
+        for pid in (plan or {}).get("pack_ids") or []:
+            if left.get(pid, 0) > 0:
+                seq.append(pid)
+                left[pid] -= 1
+        seq += [pid for pid, n in left.items() for _ in range(n)]
+        for pid in seq:
+            for _ in range(1):
                 self._st(order_id=oid, state="picking", current=pid, done=done, total=total,
-                         message="상품을 집어서 바구니에 담고 있어요", picked=picked)
+                         message="상품을 집어서 바구니에 담고 있어요" + (f" — {describe_ko(plan)}" if plan else ""), picked=picked)
                 time.sleep(2.0)
                 picked[pid] = picked.get(pid, 0) + 1
                 done += 1

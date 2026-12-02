@@ -66,7 +66,7 @@ class Orders:
     def get(self, oid):
         return self.orders.get(oid)
 
-    def new(self, items, oid=None, customer_id=None, rec_attrib=None, source="web"):
+    def new(self, items, oid=None, customer_id=None, rec_attrib=None, source="web", plan=None):
         if oid is None:
             oid = self.next_id
         self.next_id = max(self.next_id, oid + 1)
@@ -74,6 +74,7 @@ class Orders:
             "order_id": oid, "uid": secrets.token_hex(6), "client_secret": secrets.token_urlsafe(16),
             "customer_id": customer_id, "rec_attrib": rec_attrib or {},  # 추천에서 담은 상품 {pid: {slot, algo, rec_id, rank}}
             "source": source,                                              # web(손님 화면) / voice(음성 주문)
+            "plan": plan,                                                  # 담는 순서 · 팀원 잡기 키워드 (pickup/planner.py, 없으면 로봇이 정함)
             "pickup_code": None, "pickup_token": None, "items": items, "picked": {}, "staff_items": {},
             "status": "in_progress", "message": "", "created_at": time.time(),
             "ready_at": None, "picked_up_at": None, "expires_at": None}

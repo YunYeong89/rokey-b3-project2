@@ -173,3 +173,8 @@
   .olist .oi{display:flex;flex-wrap:wrap;gap:6px}
   .olist .oi span{background:#f6f3ec;border-radius:99px;padding:3px 9px;font-size:13px}
   .chist small{color:var(--muted)}
+
+/* 담는 순서 (웹 계획) — 직원 화면 픽업 표 */
+details.plan{margin-top:4px;font-size:12px;font-weight:400}
+details.plan summary{cursor:pointer}
+details.plan ol{margin:4px 0 0 18px;padding:0}

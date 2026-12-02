@@ -42,7 +42,7 @@ NEW_PRODUCTS = []
 #   packing 이 없는 상품은 보수적 기본값 (rigid false, top_only true, stack_on_top "no")
 # 키보드·명령에서 쓰는 다른 이름 → 상품 id
 PRODUCT_ALIASES = {
-    "펩시": "cola", "pepsi": "cola", "코카콜라": "cola", "코크": "cola", "coke": "cola",
+    "펩시": "pepsi", "pepsi": "pepsi", "코카콜라": "cola", "코크": "cola", "coke": "cola",
     "사이다": "cider", "cider": "cider",
     "라면": "cup_ramen", "신라면": "cup_ramen", "ramen": "cup_ramen",
     "빼빼로": "pepero", "pepero": "pepero", "쫄병": "snack_bag", "참치": "tuna_can", "스팸": "spam_can",
@@ -271,6 +271,7 @@ PRODUCT_SPECS = {
     "egg_pack":    dict(weight=100, size=(160, 100, 65)),
     "new_item":    dict(weight=100, size=(80, 80, 80)),
     "cola":        dict(weight=370, size=(66, 66, 122)),    # 350ml 캔 (펩시도 같은 크기)
+    "pepsi":       dict(weight=370, size=(66, 66, 122)),    # 펩시 — 콜라 캔과 같게 임시 (실측 필요)
     "cider":       dict(weight=265, size=(60, 60, 122)),    # 245ml 캔 (사진에서 콜라보 약간 가늚 — 예시값)
     "cup_ramen":   dict(weight=80,  size=(98, 98, 105)),    # 컵라면 (소컵)
     "pepero":      dict(weight=50,  size=(75, 25, 155)),    # 빼빼로 상자 (예시값)
@@ -300,7 +301,7 @@ RESURVEY_EACH_PICK = False         # True: 예전처럼 매번 다시 찍기 (�
 # 매대 촬영 자세에서 카메라가 보는 방향(수평 성분)으로 다가가, 상품 앞면 가운데에서 반지름만큼 들어간 '정중앙'을
 # 그리퍼를 수평으로 두고 손가락이 좌우(수평)로 닫히게 집는다. 봉투에도 수평 그대로 내려서 놓는다.
 # ⚠️ 매대 촬영 자세(VIEW_POSES)는 카메라가 매대를 '정면에서 수평으로' 보도록 티칭해야 한다 (위에서 내려다보면 위에서 집음)
-FRONT_GRASP = {"cola", "cider", "cup_ramen", "pineapple"}     # 캔 음료를 더 추가하면 여기에 상품 id 를 넣기
+FRONT_GRASP = {"cola", "pepsi", "cider", "cup_ramen", "pineapple"}     # 캔 음료를 더 추가하면 여기에 상품 id 를 넣기
 FRONT_RELEASE_CLEARANCE = 5.0      # 상품 바닥을 봉투 바닥(받침면) 위 이만큼에서 놓는다(mm)
 # 봉투 입구에 걸리지 않게 — 수평 그리퍼가 입구 아래로 내려가려면 손가락 끝~플랜지~손목이 '전부' 입구 안에 들어가야 한다.
 # 안 들어가면 그리퍼 바닥이 입구 테두리 위에 오는 높이에서 놓는다 (그만큼 떨어뜨림 — 로그에 표시)
@@ -329,7 +330,7 @@ NARROW_MARGIN = 7.0                # 치울 물건을 집을 때 물건 양쪽�
 SHIFT_MAX = 250.0                  # 치울 물건을 옆으로 옮겨 볼 최대 거리(mm)
 SHELF_PLACE_CLEARANCE = 3.0        # 선반에 다시 놓을 때 선반 위로 띄워 놓는 높이(mm)
 NEIGHBOR_MARGIN = 20.0             # 잠깐 둘 자리에서 다른 물건과 띄울 거리(mm) — 사진으로 잰 위치 오차(시뮬 15mm) 대비
-LAY_DOWN = {"cola", "cider", "cup_ramen"}   # 세운 채 수평 그리퍼가 입구에 못 들어가면 '눕혀서' 넣는 상품 (캔 음료, 컵라면)
+LAY_DOWN = {"cola", "pepsi", "cider", "cup_ramen"}   # 세운 채 수평 그리퍼가 입구에 못 들어가면 '눕혀서' 넣는 상품 (캔 음료, 컵라면)
 BRIDGE_ON_LYING = True             # 눕힌 캔 위에는 안 쌓지만, 나란히 누운 두 개 '사이 홈'에 걸쳐서는 얹을 수 있음
                                    #   그리퍼를 아래로 돌리면 정중앙을 쥔 캔이 눕고, 수직 그리퍼는 입구에 들어가 바닥 위 5mm 에 놓을 수 있음
 WRIST_REACH = (300.0, 750.0)       # 수평으로 놓을 때 플랜지(손목)가 로봇 받침 축에서 떨어질 거리 범위(mm)

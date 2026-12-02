@@ -8,7 +8,7 @@ from ..config import EXPIRED_SHOW_MIN
 from .auth import require_admin
 from .schemas import RestockReq
 
-PICKUP_FIELDS = ("order_id", "pickup_code", "status", "ready_at", "expires_at", "picked", "staff_items")
+PICKUP_FIELDS = ("order_id", "pickup_code", "status", "ready_at", "expires_at", "picked", "staff_items", "plan", "keywords_call")
 
 
 def build(svc):
@@ -44,7 +44,7 @@ def build(svc):
         with store.lock:
             orders.sweep(now)
             return {"now": now, "expire_min": orders.expire_min, "orders": [
-                {k: o[k] for k in PICKUP_FIELDS}
+                {k: o.get(k) for k in PICKUP_FIELDS}
                 | {"count": sum(o["picked"].values()) + sum(o["staff_items"].values())}
                 for o in orders.waiting(now, EXPIRED_SHOW_MIN)]}
 

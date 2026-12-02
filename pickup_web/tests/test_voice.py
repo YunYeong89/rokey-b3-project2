@@ -2,14 +2,12 @@
 
 실행: cd pickup_web && python3 -m pytest tests -q
 """
-import os
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
 
-os.environ.setdefault("PICKUP_RUNTIME_DIR", tempfile.mkdtemp(prefix="pickup_voice_test_"))   # pickup import 전에
+import isolate_env  # noqa: E402,F401  (맨 먼저 — 실제 data/runtime · plan_log.jsonl 을 건드리지 않게)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pickup.config import RUNTIME  # noqa: E402
@@ -23,7 +21,7 @@ class FakeRobot:
     def __init__(self):
         self.sent, self.svc, self.bag_reply = [], None, None
 
-    def send_order(self, oid, items, source="web", stock=None): self.sent.append(("order", oid, items, source)); self.stock = stock
+    def send_order(self, oid, items, source="web", stock=None, plan=None): self.sent.append(("order", oid, items, source)); self.stock = stock; self.plan = plan
     def send_choice(self, data): self.sent.append(("choice", data))
     def request_scan(self): pass
     def send_pickup(self, oid, code): self.sent.append(("pickup", oid, code))

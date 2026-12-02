@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import isolate_env  # noqa: E402,F401  (맨 먼저 — 실제 data/runtime · plan_log.jsonl 을 건드리지 않게)
 TMP = tempfile.mkdtemp(prefix="pickup_lgbm_test_")
 os.environ.setdefault("PICKUP_RUNTIME_DIR", TMP)
 os.environ.setdefault("PACKING_RESULTS_DIR", str(Path(TMP) / "no_packing_results"))
@@ -228,7 +229,7 @@ class ModelTest(unittest.TestCase):
 
     def test_cold_model_runs(self):
         sc = self.lg.score([(T0, {"cola"})], T0 + D, model="cold")
-        self.assertEqual(len(sc), 27 + 2)                                 # + proxy 상품 cider, pepero
+        self.assertEqual(len(sc), 27 + 3)                                 # + proxy 상품 cider, pepsi, pepero
         self.assertTrue(math.isnan(sc["cola"][1]["last_gap"]))
 
     def test_service_logs_algo_l(self):
@@ -301,21 +302,22 @@ class CartModeTest(unittest.TestCase):
 
 
 class ProxyTest(unittest.TestCase):
-    """모델 27개에 없는 상품: proxy (cider → cola, pepero → choco_box) / 없으면 R 끼워 넣기 (pineapple, new_item)"""
+    """모델 27개에 없는 상품: proxy (cider · pepsi → cola, pepero → choco_box) / 없으면 R 끼워 넣기 (pineapple, new_item)"""
 
     def test_products_json_proxies(self):
         from pickup.catalog import PRODUCTS
         got = {p["id"]: p["lgbm_proxy"] for p in PRODUCTS if p.get("lgbm_proxy")}
-        self.assertEqual(got, {"cider": "cola", "pepero": "choco_box"})
+        self.assertEqual(got, {"cider": "cola", "pepsi": "cola", "pepero": "choco_box"})
 
     @unittest.skipUnless(HAS_LGBM, "lightgbm 없음")
     def test_proxy_features_group_from_proxy_history_from_self(self):
         lg = LGBMHome.load()
-        self.assertEqual(lg.proxy, {"cider": "cola", "pepero": "choco_box"})
+        self.assertEqual(lg.proxy, {"cider": "cola", "pepsi": "cola", "pepero": "choco_box"})
         orders = [(T0, {"cider", "bread"}), (T0 + 4 * D, {"cola"}), (T0 + 9 * D, {"cider"})]
         f = lg.rows(orders, T0 + 12 * D)
         self.assertEqual(f["cider"]["item"], f["cola"]["item"])           # 상품군 특징은 proxy 것
         self.assertEqual(f["cider"]["popularity"], f["cola"]["popularity"])
+        self.assertEqual(f["pepsi"]["item"], f["cola"]["item"])           # 펩시도 콜라 상품군 (이력은 없음)
         self.assertEqual((f["cider"]["cnt"], f["cider"]["last_gap"], f["cider"]["days_since"]), (2.0, 1.0, 3.0))  # 이력은 자기 것
         self.assertEqual((f["cola"]["cnt"], f["cola"]["last_gap"], f["cola"]["days_since"]), (1.0, 2.0, 8.0))
         self.assertEqual(f["cola"]["user_mapped_per_order"], (2 + 1 + 1) / 3)   # 상품군 단위 (사이다 = 콜라 상품군)

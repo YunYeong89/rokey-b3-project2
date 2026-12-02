@@ -5,9 +5,11 @@ API(pickup/api)와 로봇 연결(pickup/robot.py)은 이 PickupService 하나만
 """
 import itertools
 import secrets
+import os
 import threading
 
 from .analytics import Analytics
+from .planner import describe_ko, make_plan
 from .catalog import split_items
 from .auth import Accounts
 from .config import HISTORY_FILE, ORDERS_FILE, PICKUP_EXPIRE_MIN, RUNTIME
@@ -18,6 +20,9 @@ from .recommender import Recommender
 from .rec_lgbm import user_orders
 
 ACTIVE_STATES = ("checking", "picking", "need_choice")   # 로봇이 주문을 처리 중인 상태
+PLAN_ASYNC = os.environ.get("PICKUP_PLAN_ASYNC", "1") != "0"   # 주문 응답 뒤에 계획 · /order (0 이면 응답 전에 — 테스트용)
+# 완료 모드: 로봇 서버(/order_status) 없이, 잡기 서비스(팀원 코드) 응답으로 웹이 주문을 끝냄 (success → 수령 대기, 그 밖 → 오류)
+COMPLETE_BY_SERVICE = os.environ.get("PICKUP_COMPLETE_BY_SERVICE", "0") == "1"
 
 
 class BusyError(RuntimeError):
@@ -28,6 +33,7 @@ class PickupService:
     def __init__(self, expire_min=PICKUP_EXPIRE_MIN):
         RUNTIME.mkdir(parents=True, exist_ok=True)
         self.store = Store()
+        self.service_orders = {}     # 완료 모드: 잡기 서비스 응답을 기다리는 주문 {order_id: {items, plan}}
         self.accounts = Accounts()   # 로그인 계정·세션
         # 고객 구매 이력 (SQLite). DB 문제가 생겨도 주문·추천은 계속 동작하도록 hist() 로만 호출
         try:
@@ -114,13 +120,17 @@ class PickupService:
         return items, rec_id
 
     # ------------------------------------------------------------ 주문 (손님 화면 · 음성 공통)
+    plan_async = PLAN_ASYNC
+    complete_by_service = COMPLETE_BY_SERVICE
+
     def place_order(self, items, customer_id=None, rec_attrib=None, source="web"):
         """주문을 만들어 로봇에 보냄 → 주문 dict. 잘못된 주문은 ValueError(메시지), 로봇이 바쁘면 BusyError"""
         items = {k: int(v) for k, v in items.items() if int(v) > 0}
         if not items:
             raise ValueError("담은 상품이 없어요")
         store, orders = self.store, self.orders
-        with store.lock:
+
+        def check():
             if store.status.get("state") in ACTIVE_STATES:
                 raise BusyError("로봇이 다른 주문을 처리 중이에요. 잠시 후 다시 시도해 주세요")
             for pid, n in items.items():
@@ -129,14 +139,83 @@ class PickupService:
                     raise ValueError(f"없는 상품: {pid}")
                 if not p.get("robot") and n > p["stock"]:  # 가상 상품은 카메라 확인이 없으므로 장부로 확인
                     raise ValueError(f"{p['name']} 재고가 부족해요 (남은 {p['stock']}개)")
-            o = orders.new(items, customer_id=customer_id, rec_attrib=rec_attrib or {}, source=source)
+        with store.lock:
+            check()
+            o = orders.new(items, customer_id=customer_id, rec_attrib=rec_attrib or {}, source=source, plan=None)
             shelf = {pid: store.get(pid)["stock"] for pid in items if store.get(pid).get("robot")}   # 장부 진열 재고 (가상 매대 맞춤용)
             oid = o["order_id"]
             self.track("order_created", o)   # 분석: 주문 시점 가격·수량 기록
-            store.status = {"order_id": oid, "state": "checking", "message": "주문을 로봇에게 보냈어요",
+            # 바로 '재고 확인 중' (손님 화면이 주문 직후 진행 창을 띄움). 이 상태라 계획을 만드는 동안 다른 주문은 BusyError
+            store.status = {"order_id": oid, "state": "checking", "message": "담는 순서를 정하고 있어요",
                             "done": 0, "total": sum(split_items(items)[0].values())}
-        self.robot.send_order(oid, items, source, shelf)
+        if self.plan_async:              # 담는 순서(LLM 최대 PLAN_TIMEOUT 초) → /order 발행은 뒤에서 — 주문 응답을 기다리게 하지 않음
+            threading.Thread(target=self._plan_and_send, args=(oid, items, source, shelf), daemon=True).start()
+        else:
+            self._plan_and_send(oid, items, source, shelf)
         return o
+
+    def _plan_and_send(self, oid, items, source, shelf):
+        """담는 순서 + 팀원 잡기 키워드를 정해 주문 기록에 넣고 로봇에 보냄 (/order, 잡기 서비스)"""
+        try:
+            plan = make_plan(items)
+        except Exception as e:           # 계획을 못 만들어도 주문은 보냄 (로봇 서버가 스스로 정함)
+            print(f"[web] 주문 {oid} 담는 순서 계획 실패 ({type(e).__name__}: {e}) → 계획 없이 보냄")
+            plan = None
+        with self.store.lock:
+            o = self.orders.get(oid)
+            if o is not None:
+                o["plan"] = plan
+                self.orders.save()
+            st = self.store.status
+            if st.get("order_id") == oid and st.get("state") == "checking":
+                st["message"] = "주문을 로봇에게 보냈어요"
+        self._start_service_completion(oid, items, plan)     # (완료 모드) 응답을 기다릴 주문으로 먼저 등록 — 응답이 아주 빨라도 놓치지 않게
+        if plan is not None:
+            self.robot.send_order(oid, items, source, shelf, plan=plan)
+        else:
+            self.robot.send_order(oid, items, source, shelf)
+
+    # ------------------------------------------------------------ 완료 모드 (PICKUP_COMPLETE_BY_SERVICE=1)
+    def _service_mode(self):
+        """완료 모드를 쓸지 — 잡기 서비스를 부르는 연결(RobotLink)일 때만 (MockRobot · 데모는 그 자체가 상태를 보냄)"""
+        return self.complete_by_service and hasattr(self.robot, "keywords")
+
+    def _start_service_completion(self, oid, items, plan):
+        if not self._service_mode():
+            return
+        robot_items, staff = split_items(items)
+        keywords = (plan or {}).get("keywords") or []
+        caller = self.robot.keywords
+        if robot_items and keywords and caller is not None and caller.enabled:
+            with self.store.lock:
+                self.service_orders[oid] = {"items": items, "plan": plan}
+            self.handle_status({"order_id": oid, "state": "picking", "done": 0, "total": len(keywords),
+                                "message": "잡기 코드가 상품을 잡고 있어요 — " + describe_ko(plan)})
+            return
+        if robot_items and keywords:                              # 잡기 서비스를 쓸 수 없음 (패키지 없음 · 꺼 둠)
+            self.handle_status({"order_id": oid, "state": "error", "message": "잡기 서비스를 쓸 수 없어요 (rokey_interfaces · PICKUP_KEYWORDS_SERVICE 확인)"})
+            return
+        self.handle_status({"order_id": oid, "state": "done", "done": 0, "total": 0, "picked": {},   # 보낼 키워드 없음 → 직원 준비
+                            "staff_items": {**staff, **robot_items}, "message": "직원이 준비할 상품이에요. 픽업대에서 가져가세요"})
+
+    def _finish_service_order(self, oid, result):
+        """잡기 서비스 응답 → 주문 끝 (ok: 키워드로 보낸 상품은 로봇이 잡음, 키워드 없던 상품은 직원 준비)"""
+        with self.store.lock:
+            job = self.service_orders.pop(oid, None)
+        if job is None:
+            return
+        robot_items, staff = split_items(job["items"])
+        if result["status"] != "ok":
+            why = {"no_service": "잡기 서비스 연결 안 됨", "timeout": "잡기 코드 응답 없음", "failed": "잡기 실패"}.get(result["status"], "잡기 오류")
+            self.handle_status({"order_id": oid, "state": "error", "message": f"{why}: {result['message']}"})
+            return
+        picked = {}
+        for pid in job["plan"].get("sequence_ids") or []:
+            picked[pid] = picked.get(pid, 0) + 1
+        rest = {pid: n - picked.get(pid, 0) for pid, n in robot_items.items() if n - picked.get(pid, 0) > 0}
+        self.handle_status({"order_id": oid, "state": "done", "done": sum(picked.values()), "total": sum(picked.values()),
+                            "picked": picked, "staff_items": {**staff, **rest},
+                            "message": "담기 완료! 픽업대에서 가져가세요" + (f" — 직원 준비: {', '.join(rest)}" if rest else "")})
 
     # ------------------------------------------------------------ 봉투 명령 (음성 "빼줘" · "새 봉투")
     def bag_command(self, cmd, pid=None, count=1, timeout=300.0):
@@ -165,6 +244,24 @@ class PickupService:
         if wait is not None:
             wait["reply"] = st
             wait["event"].set()
+
+    # ------------------------------------------------------------ 잡기 키워드 서비스 결과 (RobotLink → KeywordsCaller)
+    def handle_keywords_result(self, oid, result):
+        """주문 기록 keywords_call 에 남기고, 연결 안 됨 · 응답 없음 · 실패면 직원 화면 알림 (주문은 그대로 진행)"""
+        service_mode = self._service_mode()
+        with self.store.lock:
+            o = self.orders.get(oid)
+            if o is not None:
+                o["keywords_call"] = result
+                self.orders.save()
+            if service_mode:
+                pass                                              # 완료 모드: 아래 주문 오류가 알림을 남김
+            elif result["status"] == "no_service":
+                self.store.alert("warn", f"잡기 서비스 연결 안 됨 — 주문 {oid} 키워드를 보내지 못함 ({result['service']})")
+            elif result["status"] != "ok":
+                self.store.alert("warn", f"잡기 서비스 {result['status']}: 주문 {oid} — {result['message']}")
+        if service_mode:
+            self._finish_service_order(oid, result)
 
     # ------------------------------------------------------------ 로봇 -> 웹
     def handle_status(self, st):
