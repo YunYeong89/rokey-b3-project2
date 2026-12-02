@@ -249,14 +249,25 @@ class PlanningScene:
     k). The hand meets only the boxes; the arm meets the boxes and itself. Distances are measured up to the margin of
     the call: colliding poses meet hundreds of overlapping boxes, so feasibility checks use a small one."""
 
-    def __init__(self, clouds, tcp_camera=None, table=True):
+    def __init__(self, clouds, tcp_camera=None, table=True, meshes=()):
         """clouds: [(points (N, 3) base m, camera position (3,), voxel m, object id)].
+        meshes: [(object id, [(vertices, faces)], surface points, camera)] of registered complete targets (mesh_grasp).
 
         The fixed robot table remains an environment obstacle even without observed depth.
         table=False is available for isolated geometry comparisons in offline tests.
         """
         spec = mujoco.MjSpec.from_string(PLANNING)
         owners, samples, sample_owners, quat = [], [], [], np.empty(4)
+        mesh_owners = {}
+        if meshes:
+            # Recent MuJoCo versions skip mocap-vs-static contacts. This planning
+            # model is never stepped, so a directly positioned free body is appropriate.
+            hand = spec.body('hand')
+            hand.mocap = False
+            hand.mass = .01
+            hand.inertia = [.00001, .00001, .00001]
+            hand.explicitinertial = True
+            hand.add_joint(name='mesh_hand_free', type=mujoco.mjtJoint.mjJNT_FREE)
         if table:
             lower, upper = table_bounds()
             spec.worldbody.add_geom(name='robot_table', type=mujoco.mjtGeom.mjGEOM_BOX,
@@ -275,6 +286,23 @@ class PlanningScene:
                 spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, pos=center + ray * EXTRUDE / 2, quat=quat,
                                         size=(voxel / 2, voxel / 2, (voxel + EXTRUDE) / 2), group=4)
             owners += [owner] * len(centers)
+        # Registered complete meshes use native hull collision, without partial-view ray extrusion.
+        for owner, parts, points, camera in meshes:
+            self.targets[owner] = (points, camera)
+            samples.append(points)
+            sample_owners.append(np.full(len(points), owner, dtype=int))
+            carry = spec.worldbody.add_body(name=f'carried_{owner}')
+            carry.add_joint(name=f'carried_free_{owner}', type=mujoco.mjtJoint.mjJNT_FREE)
+            for part, (vertices, faces) in enumerate(parts):
+                name = f'registered_{owner}_{part}'
+                spec.add_mesh(name=name, uservert=np.asarray(vertices).ravel(),
+                              userface=np.asarray(faces, dtype=np.int32).ravel(), maxhullvert=64)
+                spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name, group=4,
+                                        contype=0, conaffinity=7)
+                carry.add_geom(name='carry_' + name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name,
+                               group=5, mass=.01, contype=4, conaffinity=0)
+                owners.append(owner)
+            mesh_owners[owner] = f'carried_{owner}'
         self.model = model = spec.compile()
         configure_camera(model, tcp_camera, ('arm_', 'hand_'))
         self.data = mujoco.MjData(model)
@@ -291,6 +319,12 @@ class PlanningScene:
         self.owner[boxes] = owners
         self.table_geom = model.geom('robot_table').id if table else None
         self.table_mount_geoms = np.flatnonzero(self.arm_geoms & (model.geom_bodyid == model.body('arm_' + BASE).id))
+        self.hand_qadr = int(model.joint('mesh_hand_free').qposadr[0]) if meshes else None
+        self.carried = {owner: (int(model.joint(f'carried_free_{owner}').qposadr[0]),
+                                model.geom_bodyid == model.body(name).id)
+                        for owner, name in mesh_owners.items()}
+        for _, mask in self.carried.values():
+            self.owner[mask] = -3
         self.modes = {}
         for mode, moving, bit in (('hand', self.hand_geoms, 2), ('arm', self.arm_geoms, 1)):
             contype, conaffinity = np.zeros(model.ngeom, np.int32), np.zeros(model.ngeom, np.int32)
@@ -310,6 +344,56 @@ class PlanningScene:
         self.tcp_hand = np.linalg.inv(tcp)
         self.open(fingers()[3].max())
 
+    def target_clear(self, tcp, owner, penetration=0.001):
+        """Allow target contact at pads, but reject penetration into palm, camera and other hand parts."""
+        self.hand(tcp, margin=0., ignore=None)
+        count = self.data.ncon
+        pairs = self.data.contact.geom[:count]
+        target = (self.owner[pairs] == owner).any(1)
+        pads = {self.model.geom('hand_' + name).id for side in PADS for name in side}
+        allowed = np.isin(pairs, list(pads)).any(1)
+        return not np.any(target & ~allowed & (self.data.contact.dist[:count] < -penetration))
+
+    def arm_target_clear(self, q, owner, penetration=0.001):
+        self.arm(q, margin=0., ignore=None)
+        count = self.data.ncon
+        pairs = self.data.contact.geom[:count]
+        pads = {self.model.geom('arm_' + name).id for side in PADS for name in side}
+        target = (self.owner[pairs] == owner).any(1)
+        allowed = np.isin(pairs, list(pads)).any(1)
+        return not np.any(target & ~allowed & (self.data.contact.dist[:count] < -penetration))
+
+    def carried_clearance(self, owner, delta, margin=SOFT, with_arm=False):
+        """Move the grasped mesh by delta (base <- original base); include all other owners and environment."""
+        qadr, moving = self.carried[owner]
+        self.data.qpos[qadr:qadr+3] = delta[:3, 3]
+        mujoco.mju_mat2Quat(self.data.qpos[qadr+3:qadr+7], delta[:3, :3].ravel())
+        mode = ('carry', owner, with_arm)
+        if mode not in self.modes:
+            contype = np.zeros(self.model.ngeom, np.int32)
+            affinity = contype.copy()
+            contype[moving] = 4
+            affinity[self.boxes & (self.owner != owner)] = 4
+            if with_arm:
+                affinity[self.arm_geoms] = 4
+                for side in PADS:
+                    for name in side:
+                        affinity[self.model.geom('arm_' + name).id] = 0
+            self.modes[mode] = contype, affinity
+        _, distances = self.collide(mode, margin)
+        return float(distances.min()) if len(distances) else float(margin)
+
+    def carried_contacts(self, owner, delta, margin=SOFT, with_arm=False):
+        """Per obstacle distances, so an initial support contact cannot excuse a new neighbor collision."""
+        self.carried_clearance(owner, delta, margin, with_arm)
+        pairs, distances = self.last_pairs, self.last_distances
+        moving = self.carried[owner][1]
+        obstacle = np.where(moving[pairs[:, 0]], pairs[:, 1], pairs[:, 0])
+        contacts = {}
+        for geom, distance in zip(obstacle, distances):
+            contacts[int(geom)] = min(contacts.get(int(geom), margin), float(distance))
+        return contacts
+
     def open(self, gap):
         """Set the pad opening (m) of the arm's gripper and the hand; returns its 2F-85 command."""
         ctrl, q = finger_state(gap)
@@ -323,6 +407,13 @@ class PlanningScene:
             self.model.geom_contype[:], self.model.geom_conaffinity[:] = self.modes[mode]
             if ignore is not None:
                 self.model.geom_conaffinity[self.boxes & (self.owner == ignore)] = 0
+            if self.carried:
+                # MuJoCo's broad phase uses the per-body union compiled from geom masks.
+                # Update it too when switching to a runtime collision mode (including carried meshes).
+                self.model.body_contype[:] = 0
+                self.model.body_conaffinity[:] = 0
+                np.bitwise_or.at(self.model.body_contype, self.model.geom_bodyid, self.model.geom_contype)
+                np.bitwise_or.at(self.model.body_conaffinity, self.model.geom_bodyid, self.model.geom_conaffinity)
             self.mode = mode
             self.ignored_owner = ignore
         if self.margin != margin:
@@ -331,12 +422,51 @@ class PlanningScene:
         mujoco.mj_kinematics(self.model, self.data)
         mujoco.mj_collision(self.model, self.data)
         n = self.data.ncon
-        geoms, distances = self.data.contact.geom[:n], self.data.contact.dist[:n]
+        geoms, distances = self.data.contact.geom[:n].copy(), self.data.contact.dist[:n].copy()
+        if self.carried:
+            # A runtime margin does not enlarge the compiled static BVH. Query
+            # near AABB pairs directly so positive clearance is measured too.
+            moving = np.flatnonzero(self.model.geom_contype)
+            obstacles = self.boxes & (self.model.geom_conaffinity != 0)
+            if isinstance(mode, tuple) and mode[-1]:
+                obstacles |= self.arm_geoms & (self.model.geom_conaffinity != 0)
+            extra_pairs, extra_distances = self.exact_pairs(moving, np.flatnonzero(obstacles), margin,
+                                                            nearest_only=not isinstance(mode, tuple))
+            if len(extra_pairs):
+                geoms = np.vstack((geoms, extra_pairs))
+                distances = np.r_[distances, extra_distances]
         if self.table_geom is not None:
             # Only the bolted, stationary base may touch the table; moving links and the hand remain checked.
             mounting = (geoms == self.table_geom).any(1) & np.isin(geoms, self.table_mount_geoms).any(1)
-            return geoms[~mounting], distances[~mounting]
+            geoms, distances = geoms[~mounting], distances[~mounting]
+        self.last_pairs, self.last_distances = geoms, distances
         return geoms, distances
+
+    def exact_pairs(self, moving, obstacles, margin, nearest_only=False):
+        """AABB broad phase followed by MuJoCo convex geometry distance, independent of contact filters."""
+        rotation = self.data.geom_xmat.reshape(-1, 3, 3)
+        bounds = self.model.geom_aabb
+        centers = self.data.geom_xpos+np.einsum('nij,nj->ni', rotation, bounds[:, :3])
+        half = np.einsum('nij,nj->ni', abs(rotation), bounds[:, 3:])
+        pairs, distances = [], []
+        limit = margin
+        for g in moving:
+            separation = np.maximum(abs(centers[obstacles]-centers[g])-half[obstacles]-half[g], 0)
+            lower = np.linalg.norm(separation, axis=1)
+            near = np.flatnonzero(lower <= limit+1e-9)
+            for index in near[np.argsort(lower[near])]:
+                if lower[index] > limit+1e-9:
+                    break
+                other = obstacles[index]
+                distance = mujoco.mj_geomDistance(self.model, self.data, int(g), int(other), limit, None)
+                if distance < limit:
+                    pairs.append((int(g), int(other)))
+                    distances.append(float(distance))
+                    if nearest_only:
+                        if distance < 0:
+                            return np.asarray(pairs, dtype=int).reshape(-1, 2), np.asarray(distances)
+                        limit = float(distance)
+        return np.asarray(pairs, dtype=int).reshape(-1, 2), np.asarray(distances)
 
     def contact_details(self):
         """Closest enabled collision contacts from the last hand/arm query, base meters."""
@@ -380,8 +510,13 @@ class PlanningScene:
     def hand(self, tcp, margin=HAND_GAP, ignore=None):
         """Hand at the 4x4 TCP pose (base) -> distances per object slot, up to margin."""
         pose = tcp @ self.tcp_hand
-        self.data.mocap_pos[0] = pose[:3, 3]
-        mujoco.mju_mat2Quat(self.data.mocap_quat[0], pose[:3, :3].flatten())
+        if self.hand_qadr is None:
+            self.data.mocap_pos[0] = pose[:3, 3]
+            mujoco.mju_mat2Quat(self.data.mocap_quat[0], pose[:3, :3].flatten())
+        else:
+            qadr = self.hand_qadr
+            self.data.qpos[qadr:qadr+3] = pose[:3, 3]
+            mujoco.mju_mat2Quat(self.data.qpos[qadr+3:qadr+7], pose[:3, :3].flatten())
         return self.distances(*self.collide('hand', margin, ignore))
 
     def arm(self, q, margin=ARM_GAP, ignore=None):

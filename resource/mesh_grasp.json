@@ -1,0 +1,271 @@
+{
+  "schema_version": 1,
+  "status": "runtime_mesh_backend",
+  "source": "vision_with_ur5e configs/m0609/grasp_pose.json (same policy values); objects are product_scan_3d meshes",
+  "robot": {
+    "name": "m0609",
+    "gripper": "rg2",
+    "tcp": "planning pinch (robot.TCP); controller TCP GripperDA_v1",
+    "max_opening": "runtime planning.fingers() pad gap"
+  },
+  "units": {
+    "length": "m",
+    "angle": "deg"
+  },
+  "frames": {
+    "planning": "robot_base",
+    "up_base": [
+      0,
+      0,
+      1
+    ],
+    "tcp_axes": {
+      "approach": "+z",
+      "closing": "+y",
+      "camera_side": "+x"
+    },
+    "canonical_object": {
+      "origin": "full_mesh_bounds_center",
+      "up": "+z",
+      "front_outward": "+y",
+      "mesh_to_canonical": "orthonormal_axes_from_per_asset_up_mesh_and_front_mesh_recentered_at_mesh_bounds_center"
+    },
+    "rotation_storage": "3x3_columns_are_tcp_axes_in_base",
+    "transform_storage": "T_base_tcp",
+    "top_tilt_reference": "angle_between_tcp_plus_z_and_base_minus_z",
+    "top_insertion_reference": "tcp_site_vertical_depth_below_registered_mesh_max_z"
+  },
+  "registration": {
+    "reference": "vision_with_ur5e configs/m0609/grasp_pose.json registration (same parameters and algorithm)",
+    "model": "all_object_mesh_parts_sampled_by_triangle_area_in_one_asset_frame",
+    "measurement": "instance_masked_fused_rgbd_in_robot_base",
+    "estimate": "T_base_canonical_object",
+    "scale": "fixed_from_metric_asset",
+    "initialization": "multiple_geometry_hypotheses_then_visible_surface_alignment",
+    "refinement": "coarse_to_fine_robust_point_to_plane_icp",
+    "rotational_yaw": "symmetry_equivalent_not_an_absolute_orientation_measurement",
+    "non_rotational_front": "retain_geometry_symmetries_or_resolve_with_rgb",
+    "sample_points": 6000,
+    "initial_yaw_step_deg": 45,
+    "coarse_iterations": 6,
+    "refine_hypotheses": 4,
+    "refine_iterations": 12,
+    "distance_scale_m": 0.006,
+    "selection": "highest_geometric_similarity_over_all_configured_meshes_independent_of_detection_label"
+  },
+  "grasp_pose": {
+    "rotational": {
+      "azimuth_frame": "base_xy",
+      "azimuth_zero_outward_base": [
+        0,
+        1,
+        0
+      ],
+      "azimuth_start_deg": 0,
+      "azimuth_stop_exclusive_deg": 360,
+      "azimuth_step_deg": 10,
+      "profiles": [
+        {
+          "name": "center_side",
+          "position": "registered_full_mesh_bounds_center",
+          "approach_angle_from_down_deg": 90,
+          "closing": "horizontal_tangent_to_azimuth",
+          "roll_about_approach_deg": [
+            0
+          ],
+          "candidate_count": 36,
+          "selection_group": "front"
+        },
+        {
+          "name": "top_45",
+          "position": "horizontal_mesh_section_bounds_center_at_top_minus_insertion",
+          "insertion_m": 0.03,
+          "approach_angle_from_down_deg": 45,
+          "closing": "horizontal_tangent_to_azimuth",
+          "roll_about_approach_deg": [
+            0
+          ],
+          "candidate_count": 36,
+          "selection_group": "top"
+        }
+      ]
+    },
+    "non_rotational": {
+      "front": "camera_facing_sign_of_registered_canonical_broad_face_normal_projected_to_base_xy",
+      "profiles": [
+        {
+          "name": "front_center",
+          "position": "registered_full_mesh_bounds_center",
+          "approach_angle_from_down_deg": 90,
+          "closing": "horizontal_perpendicular_to_front",
+          "roll_about_approach_deg": [
+            0
+          ],
+          "candidate_count_per_front_hypothesis": 1,
+          "selection_group": "front"
+        },
+        {
+          "name": "front_top_45",
+          "position": "horizontal_mesh_section_bounds_center_at_top_minus_insertion",
+          "insertion_m": 0.03,
+          "approach_angle_from_down_deg": 45,
+          "closing": "horizontal_perpendicular_to_front",
+          "roll_about_approach_deg": [
+            0
+          ],
+          "candidate_count_per_front_hypothesis": 1,
+          "selection_group": "top"
+        }
+      ],
+      "front_sign": "camera_facing_geometry"
+    },
+    "basis_rule": {
+      "u": "base_up",
+      "n": "horizontal_outward_direction_from_target_toward_gripper",
+      "z_tcp": "-sin(beta)*n-cos(beta)*u",
+      "y_tcp": "normalize(cross(u,n))",
+      "x_tcp": "cross(y_tcp,z_tcp)",
+      "beta": "approach_angle_from_down_deg"
+    },
+    "degenerate_front_policy": "candidate_invalid_if_front_projection_is_zero",
+    "invalid_top_section_policy": "reject_without_silently_reducing_insertion",
+    "tcp_vs_pad_center": "keep_tcp_anchor_exact_and_check_actual_pad_contact_region_at_each_opening"
+  },
+  "objects": {
+    "narangd_cider": {
+      "mesh": "mesh/narangd_cider.ply",
+      "shape_class": "rotational",
+      "up_mesh": [
+        0,
+        0,
+        1
+      ],
+      "front_mesh": [
+        0,
+        -1,
+        0
+      ],
+      "source": {
+        "repository": "YunYeong89/rokey-b3-project2",
+        "branch": "feature/product-scan-3d",
+        "commit": "f382912383b05b47ec7f03fc2741a67a81e93257",
+        "path": "product_scan_3d/results/can_20261202/round_merge/mesh.ply",
+        "sha256": "78f2025a174a1e8de34da525ac449b279de3e2a00d94d38b41ddd2c9ed4daab9",
+        "geometry": "real D435i orbit scan, solid of revolution; axis x=y=0, bottom z=0",
+        "size_mm": [
+          55.6,
+          55.6,
+          134.6
+        ]
+      }
+    },
+    "pepero": {
+      "mesh": "mesh/pepero.ply",
+      "shape_class": "non_rotational",
+      "up_mesh": [
+        0.0258,
+        0.005791,
+        0.99965
+      ],
+      "front_mesh": [
+        0.998642,
+        -0.045432,
+        -0.025511
+      ],
+      "source": {
+        "repository": "YunYeong89/rokey-b3-project2",
+        "branch": "feature/product-scan-3d",
+        "commit": "f382912383b05b47ec7f03fc2741a67a81e93257",
+        "path": "product_scan_3d/results/pepero_20261202/reference_model/model_mesh.ply",
+        "sha256": "322a15a5096aca483534192239d53ea52c7cc533cfff17f4ee1a2ffb082a341a",
+        "geometry": "catalog box placed at the scanned pose in the scan base frame; up/front are its height/thickness edges",
+        "size_mm": [
+          88.0,
+          24.0,
+          163.0
+        ]
+      }
+    }
+  },
+  "feasibility": {
+    "width_axis": "tcp_y",
+    "width_region": "actual_pad_contact_band_and_finger_insertion_swept_region",
+    "required_opening": "local_mesh_width_plus_opening_extra",
+    "opening_extra_m": 0.01,
+    "max_opening": "selected_robot_calibrated_pad_gap_max_from_fingers",
+    "reject": [
+      "required_opening_exceeds_max_opening",
+      "no_opposing_pad_contacts_or_no_target_in_pad_region",
+      "collision_with_other_instances_or_environment_along_motion",
+      "target_penetrates_palm_camera_or_non_contact_robot_links",
+      "ik_or_joint_path_infeasible",
+      "carried_target_collides_with_other_instances_or_environment_during_extraction"
+    ],
+    "target_contact_exception": "finger_pad_target_contacts_only_during_final_approach_closure_and_carry",
+    "hand_clearance_min_m": 0.003,
+    "arm_transit_clearance_min_m": 0.01,
+    "pregrasp_offset_m": 0.15,
+    "collision_geometry": "registered_meshes_union_unassigned_measured_environment",
+    "unregistered_instance": "keep_its_measured_obstacle_cloud",
+    "ownership": "instance_id_not_product_class",
+    "carried_target": "attach_at_grasp_relative_transform_and_check_swept_path_with_support_contact_at_release",
+    "execution_paths": "entry/lift/retreat joint splines also checked (planning.spline_samples)"
+  },
+  "scoring": {
+    "eligible": "feasible_candidates_only",
+    "reference_pose": "vision_project/robot.py:SCAN_J",
+    "distance_metric": "mean_absolute_joint_displacement_from_scan_to_pregrasp_over_pi",
+    "joint_difference": "continuous_ik_branch_respecting_joint_limits_no_unconditional_modulo",
+    "distance_score": "1/(1+distance_metric)",
+    "clearance_score": "minimum_over_path_and_geometry_pairs_of_clip((clearance-required_margin)/(0.02-required_margin),0,1)",
+    "clearance_saturation_m": 0.02,
+    "width_score": "clip((max_opening-required_opening)/0.01,0,1)",
+    "width_slack_saturation_m": 0.01,
+    "weights_points": {
+      "scan_distance": 40,
+      "clearance": 40,
+      "width_slack": 20
+    },
+    "weights_status": "initial_proposal_for_simulation_tuning",
+    "selection": "highest_score_within_front_group_if_any_front_candidate_is_feasible_otherwise_top_group",
+    "early_stop": "only_if_remaining_score_upper_bound_cannot_exceed_best",
+    "ties": [
+      "less_planned_motion_from_current_joints",
+      "stable_candidate_id"
+    ],
+    "no_feasible_candidate": "report_rejection_reasons_without_executing_a_grasp",
+    "profile_priority": [
+      "front",
+      "top"
+    ],
+    "cross_instance_selection": "front_group_before_top_group_then_total_score"
+  },
+  "candidate_record_fields": [
+    "instance_id",
+    "asset",
+    "shape_class",
+    "registration_hypothesis_id",
+    "registration_metrics",
+    "profile",
+    "azimuth_deg",
+    "roll_deg",
+    "T_base_tcp",
+    "tcp_site",
+    "pregrasp_joints_rad",
+    "required_opening_m",
+    "max_opening_m",
+    "minimum_path_clearance_m",
+    "score_terms",
+    "total_score",
+    "feasible",
+    "rejection_reasons"
+  ],
+  "implementation_review_items": [
+    "Mesh front axes define the geometric broad face; opposite textured label faces can remain ambiguous.",
+    "RG2 TCP insertion is fixed; candidates without actual pad contact are rejected.",
+    "Revolution azimuths use base Z; tilted revolution objects retain this explicit policy.",
+    "Native MuJoCo mesh collisions use a convex hull per asset part.",
+    "IK is numerical multistart, not an exhaustive enumeration of all mathematical solutions.",
+    "The library holds only the product_scan_3d meshes; any other product is forced onto the closest of them."
+  ]
+}

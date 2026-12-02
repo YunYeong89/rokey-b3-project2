@@ -37,6 +37,7 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         (os.path.join('share', package_name, 'resource'), glob('resource/*.npy')+glob('resource/*.json')),
+        (os.path.join('share', package_name, 'resource', 'mesh'), glob('resource/mesh/*.ply')),
         (os.path.join('share', package_name), ['requirements.txt']),
     ]+model_data()+robot_data(),
     install_requires=['setuptools'],

@@ -15,6 +15,7 @@ from scipy.optimize import least_squares
 from scipy.special import betaln
 from scipy.spatial.transform import Rotation
 
+from vision_project.mesh_grasp import MeshGraspPlanner, MeshPipeline, mesh_scene
 from vision_project.model_loader import load_affordance, load_completion
 from vision_project.robot import CameraGeometry, ModelKinematics, GRIPPER_BASE
 from vision_project.planning import (GraspPlanner, PlanningScene, scene_clouds, geom_points,
@@ -486,6 +487,9 @@ class GraspEngine:
         self.tf = ModelKinematics(geometry)
         self.planner = GraspPlanner(self.tf, args.top_k, 'shelf', args.shelf_normal)
         self.pipeline, self.gripper, self.scene = None, None, None
+        if getattr(args, 'grasp_backend', None) == 'mesh':  # vision_with_ur5e mesh library registration and scoring
+            self.pipeline = MeshPipeline(getattr(args, 'mesh_grasp_config', None))
+            self.planner = MeshGraspPlanner(self.tf, args.top_k, self.pipeline.config, args.shelf_normal)
         self.stats = {}
         self.diagnostics = {}
         self.proposals = {}
@@ -760,8 +764,11 @@ class GraspEngine:
             if len(own) == 1:
                 own[0] = np.concatenate([own[0], measured(view.depths, self.gripper, view.intrinsics,
                                                          view.base_camera, region=view.ownership)])
-        self.scene = PlanningScene(scene_clouds(surfaces, camera, [np.asarray(c.points) for _, c, *_ in objects],
-                                               far, own, round_ownership=True, views=more), self.tf.tcp_camera)
+        if backend == 'mesh' and not observe_only:  # registered complete meshes replace their measured targets
+            self.scene = mesh_scene(surfaces, camera, objects, own, far, more, self.tf.tcp_camera)
+        else:
+            self.scene = PlanningScene(scene_clouds(surfaces, camera, [np.asarray(c.points) for _, c, *_ in objects],
+                                                   far, own, round_ownership=True, views=more), self.tf.tcp_camera)
         plans = []
         self.stats = {}
         for owner, (label, cloud, prediction, ownership) in enumerate(objects):
@@ -771,6 +778,10 @@ class GraspEngine:
             self.stats[label] = dict(self.planner.stats)
             diagnostic = self.diagnostics[label]
             diagnostic['queries'] = self.planner.queries
+            if backend == 'mesh' and not observe_only:
+                diagnostic['mesh_candidates'] = [dict(record, instance_id=label, asset=prediction.asset.key,
+                                                      shape_class=prediction.asset.shape_class)
+                                                 for record in self.planner.audit]
             diagnostic['failure'] = None if poses else 'no_feasible_pose'
             if backend in ('octmae', 'geometric', 'superquadric', 'obb'):  # rank 1 = the smallest joint change
                 poses.sort(key=lambda grasp: grasp.terms['joint'])
@@ -785,7 +796,11 @@ class GraspEngine:
 
     @staticmethod
     def best(plans):
-        return max(plans, key=lambda plan: (-plan.terms['rank'], plan.score-plan.terms['heat']), default=None)
+        def key(plan):
+            if plan.terms.get('global_score'):  # mesh (vision_with_ur5e pick_key): front group, score, less travel
+                return -plan.terms['profile_priority'], plan.score, -plan.terms['current_joint_travel']
+            return -plan.terms['rank'], plan.score-plan.terms['heat']
+        return max(plans, key=key, default=None)
 
     def payload(self, plans):
         rows = []

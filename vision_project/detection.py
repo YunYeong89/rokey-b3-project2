@@ -191,7 +191,7 @@ class GraspDetector(ObjectDetector):
                     normal = getattr(self.args, 'normal', False)
                     depths = [depth] if normal else self.still_depths(depth, joints)
                     views = ()
-                    if not normal and not refining and self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb') and getattr(self.args, 'orbit', False):
+                    if not normal and not refining and self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb', 'mesh') and getattr(self.args, 'orbit', False):
                         # Observe a single physical instance; never mix same-product neighbors' views.
                         index = max(range(len(result.masks)), key=lambda i: (result.scores[i], result.masks[i].sum()))
                         result = replace(result, masks=result.masks[[index]], boxes=result.boxes[[index]],
@@ -200,7 +200,7 @@ class GraspDetector(ObjectDetector):
                         record_context['result'] = result
                         self.pipeline.focus(result.masks[0], depth, intrinsics, pose)
                         self.target_label = result.labels[0]
-                    if not normal and refining and self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb') and getattr(self.args, 'orbit', False):
+                    if not normal and refining and self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb', 'mesh') and getattr(self.args, 'orbit', False):
                         # Detailed motion belongs at the reached individual view, after stage-2 selection/approach.
                         if not getattr(self, 'target_views', ()):
                             self.observe_orbit(rgb, depths, result.masks[0], intrinsics, pose, joints)
@@ -227,7 +227,7 @@ class GraspDetector(ObjectDetector):
                     if not refining:
                         index = self.selected.terms['mask_index'] if normal else result.labels.index(self.selected.terms['label'])
                         self.pipeline.focus(result.masks[index], depth, intrinsics, pose)
-                        if normal or (self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb') and getattr(self.args, 'orbit', False)):
+                        if normal or (self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb', 'mesh') and getattr(self.args, 'orbit', False)):
                             from vision_project.grasp import View
                             target = result.masks[index]
                             core = cv2.erode(target.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)

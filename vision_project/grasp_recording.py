@@ -48,6 +48,9 @@ def diagnostic_lines(stats, quality):
             lines.append(f'{label}: usable depth {details["usable_depth_ratio"]:.0%}, '
                          f'fused points {details.get("fused_points", 0)}, failure={details.get("failure")}')
         fit = details.get('completion') or {}
+        if fit.get('asset') is not None:
+            lines.append(f'Mesh {fit["asset"]}: similarity {fit["similarity"]:.3f}, '
+                         f'margin {fit["similarity_margin"] or 0.:.3f}, measured points {fit["measured_points"]}')
         if fit.get('size_m') is not None:
             size = np.round(np.asarray(fit['size_m'])*1000, 1).tolist()
             kind = 'OBB' if fit.get('shape') == 'obb' else 'Fitted'
@@ -127,9 +130,12 @@ class GraspRecorder:
         variant = (Path(self.args.sam3_checkpoint).name if self.args.model == 'sam3' else
                    self.args.variant or {'sam2': 'sam2.1_small', 'fastsam': 'FastSAM-s'}[self.args.model])
         backend = 'normal' if getattr(self.args, 'normal', False) else self.args.grasp_backend
-        planner = 'mask center + 80mm horizontal insertion + IK (no scene collision checks)' if backend == 'normal' else 'geometric + MuJoCo IK/collision'
+        planner = {'normal': 'mask center + 80mm horizontal insertion + IK (no scene collision checks)',
+                   'mesh': 'registered mesh + JSON center/top grasps, global score + MuJoCo IK/collision'}.get(
+                       backend, 'geometric + MuJoCo IK/collision')
         models = dict(grasp={'normal': 'Mask-center frontal heuristic', 'octmae': 'OctMAE', 'geometric': 'Measured geometric completion',
-                             'superquadric': 'Superquadric fitting (nonlearned)', 'obb': 'Measured 3D OBB queries'}.get(
+                             'superquadric': 'Superquadric fitting (nonlearned)', 'obb': 'Measured 3D OBB queries',
+                             'mesh': 'Mesh-library registration (product_scan_3d)'}.get(
                           backend, 'DINOv3'), grasp_backend=backend,
                       segmentation=self.args.model, segmentation_variant=variant, robot=ROBOT_MODEL,
                       robot_collision_model=str(ROBOT), planner=planner)
