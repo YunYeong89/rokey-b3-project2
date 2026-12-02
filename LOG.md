@@ -1,5 +1,11 @@
 # Implementation log
 
+## 2026-12-02 — Increase normal grasp insertion to 80mm
+
+- Changed normal mode's additional horizontal insertion beyond the observed front face from 60mm to 80mm (0.08m). Updated the actual TCP offset, mode identifier, diagnostic `insertion_mm`, CLI help and recording label together.
+- Retain individual frontal movement and fresh coordinate confirmation before picking, the 30deg/s / 20deg/s² motion profile, and continuous entry/lift/extraction.
+- Per the user's existing instruction, no tests, replay, build or physical robot execution were run for this update.
+
 ## 2026-12-02 — Require individual frontal observation before normal grasp confirmation
 
 - User reported that `--normal` omitted moving in front of the individual object before correcting/finalizing its coordinates. The normal branch previously generated an executable grasp directly from the category-view individual mask, and `if not refining and not normal` bypassed the observation move.

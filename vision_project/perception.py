@@ -450,7 +450,7 @@ def create_parser():
     parser.add_argument('--pick', action='store_true', help='Execute the final grasp, lift 10 mm and retreat 150 mm; implies --grasp/--scan.')
     parser.add_argument('--normal', action='store_true',
                         help='Heuristic frontal pick: move to the individual frontal view, remeasure the mask/depth '
-                             'center, then enter horizontally 60 mm behind the nearest visible face; '
+                             'center, then enter horizontally 80 mm behind the nearest visible face; '
                              'skip orbit/completion and grasp collision checks.')
     parser.add_argument('--grasp-backend', choices=('superquadric', 'obb', 'geometric', 'octmae', 'dino'), default='superquadric',
                         help='superquadric: nonlearned robust superellipsoid fit; obb: measured 3D OBB center and '

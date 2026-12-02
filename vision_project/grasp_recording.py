@@ -127,7 +127,7 @@ class GraspRecorder:
         variant = (Path(self.args.sam3_checkpoint).name if self.args.model == 'sam3' else
                    self.args.variant or {'sam2': 'sam2.1_small', 'fastsam': 'FastSAM-s'}[self.args.model])
         backend = 'normal' if getattr(self.args, 'normal', False) else self.args.grasp_backend
-        planner = 'mask center + 60mm horizontal insertion + IK (no scene collision checks)' if backend == 'normal' else 'geometric + MuJoCo IK/collision'
+        planner = 'mask center + 80mm horizontal insertion + IK (no scene collision checks)' if backend == 'normal' else 'geometric + MuJoCo IK/collision'
         models = dict(grasp={'normal': 'Mask-center frontal heuristic', 'octmae': 'OctMAE', 'geometric': 'Measured geometric completion',
                              'superquadric': 'Superquadric fitting (nonlearned)', 'obb': 'Measured 3D OBB queries'}.get(
                           backend, 'DINOv3'), grasp_backend=backend,
