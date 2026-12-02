@@ -13,11 +13,11 @@
   "sprite": {
     "category": "drinks",
     "prompts": [
-      "Sprite can",
-      "green Sprite lemon lime soda can"
+      "cider can",
+      "green cider lemon lime soda can"
     ],
     "sam3_prompts": [
-      "Sprite can"
+      "cider can"
     ],
     "count": null
   },

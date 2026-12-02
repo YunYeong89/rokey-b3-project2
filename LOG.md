@@ -33,3 +33,8 @@
 - --save-error-images는 분석도 켜며, 각 step의 FP/merged 마스크에 원본·선택 마스크·픽셀 비교 이미지를 생성. 초록=요청 품목, 빨강=다른 품목, 주황=배경, 파랑=해당 마스크가 덮지 않은 요청 품목. 파랑은 마스크 단독 기준이며 전체 예측의 FN과 구별. 분석·이미지 저장은 추론 타이머 밖에서 실행하고 GT를 모델에 전달하지 않음.
 - 출력: step JSON error_analysis에 상세/판정 기준, 품목·모델 JSON mask_errors와 error_summary, 전체 error_analysis.json 및 mask_errors.csv, CSV/HTML 모델·품목별 합산 지표. draw_graph.py는 분석이 있을 때 FP 유형별 비율 및 union-pixel 지표를 비교하는 error_analysis.png를 추가. 기존/분석 없는 결과도 지원.
 - 검증: 기존 합성 7개 및 Agent_util/test_mask_error_analysis.py의 새 합성 4개 통과. 순수 중복·오품목·배경·부분 분할·두 개체 병합·세 조각 합집합·선택 단계 누락·후보 단계 누락·빈 출력·분모 가중 합산, JSON/CSV/비교 이미지 및 일곱 번째 그래프 생성 검증. 설치 안내와 CLI help 갱신. 실제 모델 추론/본 벤치마크는 실행하지 않음.
+
+
+## 2026-12-02 — Sprite 프롬프트를 cider로 변경
+
+- 사용자 요청에 따라 configs/inventory.json의 sprite 품목 CLIP prompts를 cider can / green cider lemon lime soda can으로, sam3_prompts를 cider can으로 변경. 품목 key, scene instance 및 다른 품목 설정은 유지. JSON 파싱과 변경 범위 확인. 실제 추론은 실행하지 않음.
