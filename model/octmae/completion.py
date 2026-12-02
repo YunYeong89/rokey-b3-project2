@@ -23,6 +23,7 @@ import urllib.request
 
 os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')
 
+import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from scipy.spatial import Delaunay, QhullError, cKDTree  # noqa: E402
 import torch  # noqa: E402
@@ -46,6 +47,10 @@ BOX = (1, 99)          # percentiles of the completed cloud taken as its box (a 
 TOP_BAND = 0.005       # m below the box top whose points give the top center
 SURFACE_VOXEL = 0.003  # m, completed surface handed to the planner as contact geometry
 SOLID_VOXEL = 0.004    # m, grid of the completed volume (the target's solid between the pads)
+CARVE = .01           # m: observed free-space tolerance
+CARVE_PX = 3          # px: depth minimum-filter radius at silhouettes
+MERGE_VOXEL = .0025   # m: one contribution per completion leaf
+VOTE = .005           # m: support by another completion or measured surface
 MIN_COMPLETED = 50     # completed points below which the target is skipped
 UP = np.array([0., 0., 1.])
 
@@ -166,6 +171,51 @@ def measured_surface(points, camera, voxel=.0015):
     return points, normals * np.where(((np.asarray(camera) - points) * normals).sum(1) >= 0, 1., -1.)[:, None]
 
 
+def median_depth(depths):
+    """Per-pixel median of the still depth frames (m), 0 where no frame has data."""
+    stack = np.asarray(depths, np.float32)
+    return np.ma.median(np.ma.masked_where(~np.isfinite(stack) | (stack <= 0), stack), axis=0).filled(0).astype(np.float32)
+
+
+def carve(points, views):
+    """Mask of the points (base frame) no view saw through: a point projecting into a view in front of its measured
+    depth (minimum over CARVE_PX, no-data pixels excluded) by more than CARVE lies in space that view saw free.
+    views: [(depth (H, W) m, intrinsics (fx, fy, cx, cy), base <- optical)]."""
+    keep = np.ones(len(points), bool)
+    kernel = np.ones((2 * CARVE_PX + 1, 2 * CARVE_PX + 1), np.uint8)
+    for depth, (fx, fy, cx, cy), base_camera in views:
+        nearest = cv2.erode(np.where(depth > 0, depth, np.inf).astype(np.float32), kernel)
+        camera = (points - base_camera[:3, 3]) @ base_camera[:3, :3]
+        z = camera[:, 2]
+        front = z > 0.05
+        u = np.full(len(points), -1)
+        v = np.full(len(points), -1)
+        u[front] = np.round(camera[front, 0] / z[front] * fx + cx)
+        v[front] = np.round(camera[front, 1] / z[front] * fy + cy)
+        inside = (u >= 0) & (u < depth.shape[1]) & (v >= 0) & (v < depth.shape[0])
+        seen = nearest[v[inside], u[inside]]
+        free = np.zeros(len(points), bool)
+        free[inside] = np.isfinite(seen) & (z[inside] < seen - CARVE)
+        keep &= ~free
+    return keep
+
+
+def agreed(clouds, measured):
+    """Per point of the views' completions (concatenated): whether another view's completion or the measured cloud
+    lies within VOTE. A part only one view completed and no view measured is that view's guess alone (e.g. a bulge
+    into the hidden space behind a neighbor); a part one view newly measured keeps its completion."""
+    trees = [cKDTree(cloud) for cloud in clouds]
+    seen = cKDTree(measured)
+    near = []
+    for i, cloud in enumerate(clouds):
+        support = seen.query(cloud, distance_upper_bound=VOTE)[0] < VOTE
+        for j, tree in enumerate(trees):
+            if j != i:
+                support |= tree.query(cloud, distance_upper_bound=VOTE)[0] < VOTE
+        near.append(support)
+    return np.concatenate(near)
+
+
 def outward_normals(points, center, k=16):
     """Unit normals (smallest local principal axis of k neighbors) pointing away from the center."""
     _, index = cKDTree(points).query(points, k=min(k, len(points)))
@@ -195,16 +245,39 @@ class CompletionPipeline:
         self.completion = Completion(getattr(args, 'device', 'auto'))
         self.device = f'{self.completion.device} (OctMAE)'
         self.view = self.depths = self.ownership = None
+        self.views = ()
+        self.complete_primary = True
+
+    def complete(self, views, measured, observations=()):
+        clouds, observed, seconds = [], list(observations), 0.
+        for rgb, depths, mask, intrinsics, base_camera in views:
+            depth = median_depth(depths)
+            out = self.completion(rgb, depth, mask, intrinsic_matrix(*intrinsics))
+            clouds.append(out['points'] @ base_camera[:3, :3].T + base_camera[:3, 3])
+            observed.append((depth, intrinsics, base_camera))
+            seconds += out['seconds']
+        completed = np.concatenate(clouds)
+        if len(views) == 1 and not observations:
+            return completed, seconds, 0
+        keep = carve(completed, observed)
+        if len(clouds) > 1:
+            keep &= agreed(clouds, measured)
+        return voxel_mean(completed[keep], MERGE_VOXEL), seconds, int((~keep).sum())
 
     def __call__(self, input_points):
         start = time.perf_counter()
         rgb, mask, intrinsics, base_camera = self.view
         mask = mask if self.ownership is None else self.ownership
-        stack = np.asarray(self.depths, np.float32)
-        stack = np.where(np.isfinite(stack) & (stack > 0), stack, 0)
-        depth = np.ma.median(np.ma.masked_equal(stack, 0), axis=0).filled(0).astype(np.float32)
-        out = self.completion(rgb, depth, mask, intrinsic_matrix(*intrinsics))
-        completed = out['points'] @ base_camera[:3, :3].T + base_camera[:3, 3]
+        primary = (rgb, self.depths, mask, intrinsics, base_camera)
+        views = [(v.rgb, v.depths, v.ownership, v.intrinsics, v.base_camera) for v in self.views]
+        observations = []
+        if self.complete_primary or not views:
+            views.insert(0, primary)
+        else:
+            # Close pre-grasp depth contributes measurements/free-space evidence,
+            # never another correlated completion extending into the rear object.
+            observations.append((median_depth(self.depths), intrinsics, base_camera))
+        completed, seconds, removed = self.complete(views, np.asarray(input_points), observations)
         if len(completed) < MIN_COMPLETED:
             raise ValueError('OctMAE completed too few points')
         low, high = np.percentile(completed, BOX, axis=0)
@@ -217,10 +290,11 @@ class CompletionPipeline:
         width, height = float(min(size[0], size[1])), float(size[2])
         fit = dict(shape='completed', depth_prior=None, selection='nearest', center=center.tolist(),
                    top=top.tolist(), size_m=size.tolist(), completed_points=len(completed),
-                   measured_points=len(points))
+                   measured_points=len(points), views=len(views), removed_points=removed,
+                   primary_completed=bool(self.complete_primary or not self.views))
         return CompletionResult(
             np.vstack([points, center, top]).astype(np.float32), np.vstack([normals, -UP, UP]).astype(np.float32),
             np.zeros(len(points) + 2), np.array([len(points), len(points) + 1]), 0,
-            {'completion_ms': out['seconds'] * 1000, 'geometry_ms': (time.perf_counter() - start - out['seconds']) * 1000},
+            {'completion_ms': seconds * 1000, 'geometry_ms': (time.perf_counter() - start - seconds) * 1000},
             [Centroid(center, 'center', width, height), Centroid(top, 'top', width, height)], solid(surface),
             np.vstack([surface, points]), np.vstack([outward_normals(surface, center), normals]), fit, completed)

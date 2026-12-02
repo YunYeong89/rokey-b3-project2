@@ -101,6 +101,38 @@ def observation_view(points, intrinsics, shape, direction, near=.35, fill=.7):
     return camera
 
 
+def orbit_views(center, camera, steps=8):
+    """Small constant-radius excursions, each starting at the original optical pose.
+
+    Interpolate roll as well as position so an off-center target never causes an
+    instantaneous wrist rotation. Each excursion is returned along the same path.
+    """
+    from scipy.spatial.transform import Rotation, Slerp
+    center = np.asarray(center, float)
+    up = np.array([0., 0., 1.])
+    offset = camera[:3, 3]-center
+    across = np.cross(offset, up)
+    if np.linalg.norm(across) < 1e-6:
+        across = camera[:3, 0].copy()
+    across /= np.linalg.norm(across)
+    for name, axis, angle in (('yaw+15', up, 15), ('pitch+10', across, 10),
+                              ('yaw-15', up, -15), ('pitch-10', across, -10)):
+        poses = []
+        for fraction in np.linspace(0, 1, steps+1)[1:]:
+            moved = Rotation.from_rotvec(axis*np.radians(angle)*fraction).apply(offset)
+            z = -moved/np.linalg.norm(moved)
+            y = (up @ z)*z-up
+            if np.linalg.norm(y) < 1e-6:
+                y = camera[:3, 1]-(camera[:3, 1] @ z)*z
+            y /= np.linalg.norm(y)
+            upright = np.column_stack([np.cross(y, z), y, z])
+            rotation = Slerp([0, 1], Rotation.from_matrix([camera[:3, :3], upright]))([fraction]).as_matrix()[0]
+            pose = np.eye(4)
+            pose[:3, :3], pose[:3, 3] = rotation, center+moved
+            poses.append(pose)
+        yield name, poses
+
+
 class ObservationRobot:
     """Synchronous M0609 services: observation poses, FK checks and planned joint paths."""
     def __init__(self, node, group, namespace='/dsr01/dsr_controller2/', motion_timeout=120.):

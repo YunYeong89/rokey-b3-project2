@@ -199,7 +199,7 @@ def voxelize(points, voxel):
     return np.column_stack([np.bincount(inverse, points[:, i]) for i in range(3)]) / count[:, None]
 
 
-def scene_clouds(points, camera, targets, far=None, own=None, round_ownership=False):
+def scene_clouds(points, camera, targets, far=None, own=None, round_ownership=False, views=()):
     """PlanningScene clouds from the surfaces measured at the grasp view (points (N, 3) base, seen from camera) and the
     target clouds [(M_k, 3)]: target k as object k at FINE (with the points of own[k], the measured surface in its
     mask, including the silhouette lost in fusion), the other surfaces at FINE within NEAR of a target and COARSE farther, plus far = (points,
@@ -232,6 +232,12 @@ def scene_clouds(points, camera, targets, far=None, own=None, round_ownership=Fa
     if far is not None:
         mine = cKDTree(points).query(far[0], distance_upper_bound=COARSE)[0] >= COARSE
         clouds.append((far[0][mine & (tree.query(far[0], distance_upper_bound=OWN)[0] >= OWN)], far[1], COARSE, -1))
+    measured = cKDTree(points)
+    for more, origin in views:
+        new = ((measured.query(more, distance_upper_bound=FINE)[0] >= FINE)
+               & (tree.query(more, distance_upper_bound=OWN)[0] >= OWN))
+        near = tree.query(more, distance_upper_bound=NEAR)[0] < NEAR
+        clouds += [(more[new & near], origin, FINE, -1), (more[new & ~near], origin, COARSE, -1)]
     return [cloud for cloud in clouds if len(cloud[0])]
 
 
@@ -329,6 +335,21 @@ class PlanningScene:
             mounting = (geoms == self.table_geom).any(1) & np.isin(geoms, self.table_mount_geoms).any(1)
             return geoms[~mounting], distances[~mounting]
         return geoms, distances
+
+    def contact_details(self):
+        """Closest enabled collision contacts from the last hand/arm query, base meters."""
+        geoms, distances = self.collide(self.mode, self.margin, self.ignored_owner)
+        rows = []
+        for index in np.argsort(distances)[:8]:
+            pair = geoms[index]
+            if distances[index] >= self.margin:
+                continue
+            owners = self.owner[pair]
+            rows.append(dict(geoms=[self.model.geom(int(g)).name or f'voxel_{int(g)}' for g in pair],
+                             bodies=[self.model.body(int(self.model.geom_bodyid[g])).name for g in pair],
+                             owners=owners.tolist(), distance_mm=float(distances[index]*1000),
+                             centers_base_m=self.data.geom_xpos[pair].tolist()))
+        return rows
 
     def distances(self, geoms, dist):
         """Smallest distance (capped at the margin) per object slot: scene, target 0, 1, ..."""
@@ -544,6 +565,7 @@ class GraspPlanner:
             major = np.linalg.svd(solid - solid.mean(0), full_matrices=False)[2][0]
             self.current = self.tf.base_tcp(joints)
         self.stats, poses = Counter(), []
+        self.queries = []
         heat = 1 / (1 + np.exp(-result.affordance.astype(float)))
         if explicit is not None:
             centroids = explicit
@@ -589,9 +611,14 @@ class GraspPlanner:
                 axis = point - camera
             else:  # -normal of the nearest heatmap point
                 axis = -result.normals[np.argmin(np.linalg.norm(result.points - point, axis=1))].astype(float)
+            query = dict(mode=getattr(centroid, 'mode', 'section'), point_base_m=point.tolist(),
+                         rejections=[], geometry=[])
+            self.queries.append(query)
+            before = self.stats.copy()
             self.stats['centroid: ' + centroid.shape] += 1
             pose = self.best(scene, owner, solid, surface, point, axis / np.linalg.norm(axis), centroid.heat, major,
                              joints, start)
+            query.update(feasible=pose is not None, counters=dict(self.stats-before))
             if pose is not None and (explicit is not None or
                                      all(np.linalg.norm(pose.center - other.center) >= SPACING for other in poses)):
                 pose.terms.update(section_shape=centroid.shape, section_size_m=centroid.size,
@@ -698,6 +725,14 @@ class GraspPlanner:
         covered = ((inside & (x > half / 2)).sum(-1) >= MIN_COVER) & ((inside & (x < -half / 2)).sum(-1) >= MIN_COVER)
         required = width + (OPEN_EXTRA if frontal else FINE + 2 * MIN_MARGIN)
         fits = (inside.sum(-1) >= MIN_POINTS) & (required <= self.max_gap)
+        if getattr(self, 'queries', None):
+            finite = np.isfinite(width)
+            self.queries[-1]['geometry'].append(dict(
+                approach_base=a.tolist(), tested_rolls=len(width),
+                width_min_max_mm=(np.array([width[finite].min(), width[finite].max()])*1000).tolist() if finite.any() else None,
+                required_min_mm=float(required[finite].min()*1000) if finite.any() else None,
+                maximum_opening_mm=float(self.max_gap*1000),
+                insufficient_points=int((inside.sum(-1) < MIN_POINTS).sum())))
         self.stats['geom: opening'] += int((np.isfinite(width) & (required > self.max_gap)).sum())
         contact_checks = () if getattr(self, 'observe_only', False) else (
             ('cover', covered), ('enclose', enclosed), ('unseen', touch.sum(-1) >= MIN_POINTS),
@@ -723,6 +758,22 @@ class GraspPlanner:
             out += [(tcp, gap, width[j], float(a @ a0), center, offset) for gap in sorted(gaps)]
         return out
 
+    def rejection(self, reason, scene=None, tcp=None, joints=None):
+        """One representative per rejection type and query; counters retain all trials."""
+        if not getattr(self, 'queries', None):
+            return
+        rows = self.queries[-1]['rejections']
+        if any(row['reason'] == reason for row in rows):
+            return
+        row = dict(reason=reason)
+        if tcp is not None:
+            row['tcp_base_m'] = np.asarray(tcp).tolist()
+        if joints is not None:
+            row['joints_rad'] = np.asarray(joints).tolist()
+        if scene is not None:
+            row['contacts'] = scene.contact_details()
+        rows.append(row)
+
     def best(self, scene, owner, solid, surface, point, a0, heat, major, joints, start):
         """The best GraspPose at one grasp point (approach cone axis a0), or None."""
         candidates = self.candidates(point, a0, solid, surface, major)
@@ -747,14 +798,17 @@ class GraspPlanner:
                         camera = observation_view(surface[0], intrinsics, shape, direction, near+back, fill)
                         observation_tcp = camera @ np.linalg.inv(self.tf.tcp_camera)
                         if scene.hand(observation_tcp).min() < HAND_GAP:
+                            self.rejection('observation: hand', scene, observation_tcp)
                             self.stats['observation: hand'] += 1
                             continue
                         solutions = self.tf.solve(camera, joints, starts=16)[:3]
                         if not solutions:
+                            self.rejection('observation: IK', tcp=observation_tcp)
                             self.stats['observation: IK'] += 1
                         for q in solutions:
                             if not all(self.clear(scene, eased(joints, q, s), ARM_GAP, start)
                                        for s in np.linspace(1, 0, PATH_SAMPLES)):
+                                self.rejection('observation: transit', scene, observation_tcp, q)
                                 self.stats['observation: transit'] += 1
                                 continue
                             joint = float(abs(q-joints).max())
@@ -768,6 +822,8 @@ class GraspPlanner:
             return None
         if candidates:
             blocked = scene.blocked(np.array([row[0] for row in candidates]), ignore=owner)
+            if blocked.any():
+                self.rejection('hand: core', tcp=candidates[int(np.flatnonzero(blocked)[0])][0])
             self.stats['hand: core'] += int(blocked.sum())
             candidates = [row for row, hit in zip(candidates, blocked) if not hit]
         ranked = []
@@ -787,15 +843,20 @@ class GraspPlanner:
                                     lift_m=LIFT, retreat_m=RETREAT), center))
                 if len(ranked) == SHORTLIST:
                     break
+            else:
+                self.stats['hand: pose'] += 1
+                self.rejection('hand: pose', scene, tcp)
         tries, found = 0, []
         for score, tcp, gap, width, terms, center in (ranked if self.nearest else sorted(ranked, key=lambda row: -row[0])):
             reach, leave = self.moves(tcp)
             scene.open(gap)
             if any(scene.hand(T, ignore=owner).min() < HAND_GAP for T in reach[::2]):
+                self.rejection('hand: reach', scene, tcp)
                 self.stats['hand: reach'] += 1
                 continue
             scene.open(width)  # closed on the target, which now moves with the hand
             if any(scene.hand(T, ignore=owner).min() < HAND_GAP for T in leave[::2]):
+                self.rejection('hand: leave', scene, tcp)
                 self.stats['hand: leave'] += 1
                 continue
             plan = self.plan_arm(scene, owner, tcp, gap, width, joints, start)
@@ -812,6 +873,7 @@ class GraspPlanner:
                 continue
             tries += 1
             if tries == IK_TRIES:
+                self.stats['search: IK budget exhausted'] += 1
                 break
         return min(found, key=lambda pose: pose.terms['joint']) if found else None
 
@@ -841,20 +903,26 @@ class GraspPlanner:
         pre = straight(tcp, -PRE * tcp[None, :3, 2])[0]
         solutions = self.tf.solve(pre @ self.tf.tcp_camera, joints, starts=16)[:3]
         if not solutions:
+            self.rejection('arm: no IK', tcp=pre)
             self.stats['arm: no IK'] += 1
         for q in solutions:
             scene.open(gap)
             if not all(self.clear(scene, eased(joints, q, s), ARM_GAP, start, owner)
                        for s in np.linspace(1, 0, PATH_SAMPLES)):
+                self.rejection('arm: transit', scene, pre, q)
                 self.stats['arm: transit'] += 1
                 continue
             reach = self.chain(q, reach_poses)
             if reach is None or not all(self.clear(scene, p, HAND_GAP, start, owner) for p in reach):
+                self.rejection('arm: reach ' + ('IK' if reach is None else 'contact'),
+                               scene if reach is not None else None, tcp, q)
                 self.stats['arm: reach ' + ('IK' if reach is None else 'contact')] += 1
                 continue
             scene.open(width)
             leave = self.chain(reach[-1], leave_poses)
             if leave is None or not all(self.clear(scene, p, HAND_GAP, start, owner) for p in leave):
+                self.rejection('arm: leave ' + ('IK' if leave is None else 'contact'),
+                               scene if leave is not None else None, tcp, reach[-1])
                 self.stats['arm: leave ' + ('IK' if leave is None else 'contact')] += 1
                 continue
             return q, reach, leave

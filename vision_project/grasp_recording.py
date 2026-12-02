@@ -39,6 +39,66 @@ def json_value(value):
     return value
 
 
+def diagnostic_lines(stats, quality):
+    """Describe measured losses and failed checks without guessing a physical root cause."""
+    lines = []
+    for label in sorted(set(stats) | set(quality)):
+        details = quality.get(label, {})
+        if 'usable_depth_ratio' in details:
+            lines.append(f'{label}: usable depth {details["usable_depth_ratio"]:.0%}, '
+                         f'fused points {details.get("fused_points", 0)}, failure={details.get("failure")}')
+        fit = details.get('completion') or {}
+        if fit.get('size_m') is not None:
+            size = np.round(np.asarray(fit['size_m'])*1000, 1).tolist()
+            lines.append(f'Completed XYZ size {size} mm; views {fit.get("views", 1)}; '
+                         f'close-view completion included={fit.get("primary_completed", True)}')
+        for query in details.get('queries', []):
+            counters = query['counters']
+            failed = {k: v for k, v in counters.items() if v and
+                      k.startswith(('geom:', 'hand:', 'arm:', 'observation:', 'search:')) and k != 'observation: pose'}
+            lines.append(f'{query["mode"]}: feasible={query["feasible"]}, candidates={counters.get("candidates", 0)}; '
+                         +json.dumps(failed))
+        if not details.get('queries') and stats.get(label):
+            lines.append(f'{label} checks: '+json.dumps(json_value(stats[label])))
+    return lines
+
+
+def cloud_panel(predictions, measured, rejections):
+    """Orthographic geometry views, including failed proposals; millimeters in the robot base frame."""
+    canvas = np.full((400, 1200, 3), 25, np.uint8)
+    completed = [np.asarray(p.completed) for p in predictions.values() if getattr(p, 'completed', None) is not None]
+    completed = np.concatenate(completed) if completed else np.empty((0, 3))
+    measured = np.asarray(measured).reshape(-1, 3)
+    all_points = np.vstack([measured, completed])
+    if not len(all_points):
+        cv2.putText(canvas, 'No fused/completed target cloud: inspect depth/mask quality', (10, 50),
+                    cv2.FONT_HERSHEY_SIMPLEX, .6, (100, 160, 255), 1)
+        return canvas
+    low, high = np.percentile(all_points, (0, 100), axis=0)
+    center = (low+high)/2
+    scale = 320/max(float((high-low).max()), .04)
+    for column, (axes, label) in enumerate((((0, 2), 'Front X/Z'), ((1, 2), 'Side Y/Z'), ((0, 1), 'Top X/Y'))):
+        def uv(points):
+            xy = (np.asarray(points)[:, axes]-center[list(axes)])*scale*[1, -1]
+            return np.rint(xy+[column*400+200, 220]).astype(int)
+        for points, color in ((measured, (60, 80, 255)), (completed, (255, 190, 70))):
+            pixels = uv(points)
+            keep = ((pixels[:, 0] >= column*400+5) & (pixels[:, 0] < (column+1)*400-5)
+                    & (pixels[:, 1] >= 75) & (pixels[:, 1] < 395))
+            pixels = pixels[keep]
+            canvas[pixels[:, 1], pixels[:, 0]] = color
+        for row in rejections:
+            if row.get('tcp_base_m') is not None:
+                point = np.array(row['tcp_base_m'])[:3, 3]
+                p = uv(point[None])[0]
+                if column*400 <= p[0] < (column+1)*400 and 75 <= p[1] < 395:
+                    cv2.drawMarker(canvas, tuple(p), (0, 220, 255), cv2.MARKER_TILTED_CROSS, 12)
+        cv2.putText(canvas, label+' (base m)', (column*400+10, 24), cv2.FONT_HERSHEY_SIMPLEX, .6, (230, 230, 230), 1)
+        cv2.putText(canvas, 'Red: measured | Blue: completed', (column*400+10, 50),
+                    cv2.FONT_HERSHEY_SIMPLEX, .42, (230, 230, 230), 1)
+    return canvas
+
+
 class GraspRecorder:
     def __init__(self, args, geometry, directory=None):
         self.args, self.geometry = args, geometry
@@ -53,7 +113,7 @@ class GraspRecorder:
         self.directory = Path(directory)
 
     def save(self, *, bgr, depth, result, intrinsics, pose, joints, plans, selected, engine, stage, stamp_ns,
-             instruction=None, planning_attempted=True, error=None):
+             instruction=None, planning_attempted=True, error=None, depths=None, views=(), orbit_diagnostics=()):
         self.directory.mkdir(parents=True, exist_ok=True)
         count = len(plans)
         kind = 'observation' if stage == 'pre_grasp_observation' else 'grasp'
@@ -67,7 +127,8 @@ class GraspRecorder:
         slug = re.sub(r'[^A-Za-z0-9_-]+', '-', f'{self.args.model}_{self.args.grasp_backend}_{ROBOT_MODEL}')
         stem = f'{now:%Y%m%dT%H%M%S_%fZ}_{stage}_{status}_{slug}_{uuid4().hex[:8]}'
         files = {kind: str(self.directory/(stem+suffix)) for kind, suffix in
-                 (('rgb', '_rgb.png'), ('overlay', '_grasp.png'), ('metadata', '.json'))}
+                 (('rgb', '_rgb.png'), ('overlay', '_grasp.png'), ('metadata', '.json'),
+                  ('data', '_data.npz'), ('geometry', '_cloud.png'))}
         image = bgr.copy()
         if result is not None:
             for mask in result.masks:
@@ -90,6 +151,10 @@ class GraspRecorder:
         proposals = getattr(engine, 'proposals', {}) if planning_attempted else {}
         stats = getattr(engine, 'stats', {}) if planning_attempted else {}
         quality = getattr(engine, 'diagnostics', {}) if planning_attempted else {}
+        predictions = getattr(engine, 'predictions', {}) if planning_attempted else {}
+        summaries = diagnostic_lines(stats, quality)
+        rejections = [row for details in quality.values() for query in details.get('queries', [])
+                      for row in query['rejections']]
         for points in proposals.values():
             for point in points:
                 p = pixel(point)
@@ -135,6 +200,8 @@ class GraspRecorder:
             header.append('Observation transit only; nominal grasp sketch is NOT an executable grasp yet')
         if error:
             header.append('Error: '+str(error))
+        header.extend(summaries)
+        header.append('Depth, masks, measured/completed clouds: *_data.npz | 3D views: *_cloud.png')
         if not count:
             header.append('Stats: '+json.dumps(json_value(stats), allow_nan=False))
         # Use a separate panel so labels never obscure the camera image.
@@ -154,7 +221,27 @@ class GraspRecorder:
                         current_joints_rad=joints, image_shape=bgr.shape, image_panel_height_px=panel.shape[0],
                         valid_depth_pixels=int((np.isfinite(depth) & (depth > 0)).sum()),
                         planner_stats=stats, observation_quality=quality,
-                        dino_proposals_base_m=proposals, plans=rows, files=files)
+                        diagnostic_summary=summaries, orbit_diagnostics=orbit_diagnostics,
+                        grasp_proposals_base_m=proposals, dino_proposals_base_m=proposals, plans=rows, files=files)
+        data = dict(rgb=cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), depths=np.asarray(depths if depths is not None else [depth]),
+                    intrinsics=np.asarray(intrinsics), base_camera=base_camera, joints_rad=np.asarray(joints),
+                    masks=np.asarray(result.masks) if result is not None else np.empty((0, *depth.shape), bool))
+        measured = []
+        for index, (label, prediction) in enumerate(predictions.items()):
+            cloud = np.asarray(prediction.points)
+            data[f'target_{index}_points'] = cloud
+            data[f'target_{index}_completed'] = (np.asarray(prediction.completed) if getattr(prediction, 'completed', None)
+                                                is not None else np.empty((0, 3)))
+            measured.append(cloud)
+        metadata['target_cloud_labels'] = list(predictions)
+        metadata['view_names'] = [view.name for view in views]
+        for index, view in enumerate(views):
+            for key in ('rgb', 'depths', 'mask', 'ownership', 'intrinsics', 'base_camera'):
+                data[f'view_{index}_{key}'] = np.asarray(getattr(view, key))
+        np.savez_compressed(files['data'], **data)
+        geometry = cloud_panel(predictions, np.concatenate(measured) if measured else np.empty((0, 3)), rejections)
+        if not cv2.imwrite(files['geometry'], geometry):
+            raise OSError('OpenCV could not write grasp cloud diagnostic PNG')
         if not cv2.imwrite(files['rgb'], bgr) or not cv2.imwrite(files['overlay'], canvas):
             raise OSError('OpenCV could not write grasp diagnostic PNG files')
         Path(files['metadata']).write_text(json.dumps(json_value(metadata), indent=2, allow_nan=False, ensure_ascii=False),

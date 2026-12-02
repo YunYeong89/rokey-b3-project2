@@ -12,9 +12,20 @@ import open3d.core as o3c
 from vision_project.model_loader import load_affordance, load_completion
 from vision_project.robot import CameraGeometry, ModelKinematics, GRIPPER_BASE
 from vision_project.planning import (GraspPlanner, PlanningScene, scene_clouds, geom_points,
-                                     fingers, within, PRE, LIFT, STEPS, COARSE, ARM_GAP, PATH_SAMPLES)
+                                     fingers, within, PRE, LIFT, STEPS, COARSE, ARM_GAP, PATH_SAMPLES, JUMP)
 
 SCENE_DEPTH = 1.5
+
+
+@dataclass
+class View:
+    rgb: np.ndarray
+    depths: list
+    mask: np.ndarray
+    ownership: np.ndarray
+    intrinsics: tuple
+    base_camera: np.ndarray
+    name: str = 'view'
 
 
 @dataclass
@@ -48,7 +59,7 @@ class PointCloudProcessor:
         return np.asarray(pcd.points, dtype=np.float32), normals.astype(np.float32)
 
 
-def fuse(rgb, depths, mask, gripper, intrinsics, base_camera, voxel):
+def fuse(rgb, depths, mask, gripper, intrinsics, base_camera, voxel, views=()):
     """TSDF-fuse the masked RGB-D frames (gripper pixels removed per frame) in a voxel block grid and return the
     colored isosurface points (base frame) seen in at least half of the frames, sorted by position rounded to
     1 um: the grid's output order (and sub-um float noise) changes between runs, and OrbitGrasp's normal
@@ -56,24 +67,28 @@ def fuse(rgb, depths, mask, gripper, intrinsics, base_camera, voxel):
     The tensor VoxelBlockGrid is used because the legacy ScalableTSDFVolume of Open3D 0.20 extracts no points."""
     grid = o3d.t.geometry.VoxelBlockGrid(attr_names=('tsdf', 'weight', 'color'), attr_dtypes=(o3c.float32,) * 3,
                                          attr_channels=(1, 1, 3), voxel_size=voxel, block_resolution=8,
-                                         block_count=4000)
-    fx, fy, cx, cy = intrinsics
-    K = o3c.Tensor([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], o3c.float64)
-    E = o3c.Tensor(np.linalg.inv(base_camera), o3c.float64)  # extrinsic = camera <- base
-    color = o3d.t.geometry.Image(o3c.Tensor(rgb.astype(np.float32) / 255))
-    integrated = 0
-    for depth in depths:
-        valid = mask & np.isfinite(depth) & (depth > 0) & ~gripper(depth)
-        if not valid.any():
-            continue
-        image = o3d.t.geometry.Image(o3c.Tensor(np.where(valid, depth, 0).astype(np.float32)))
-        blocks = grid.compute_unique_block_coordinates(image, K, E, depth_scale=1.0, depth_max=3.0,
-                                                       trunc_voxel_multiplier=5.0)
-        grid.integrate(blocks, image, color, K, E, depth_scale=1.0, depth_max=3.0, trunc_voxel_multiplier=5.0)
-        integrated += 1
-    if not integrated:
+                                         block_count=4000*(1+len(views)))
+    counts = []
+    for view in (View(rgb, depths, mask, mask, intrinsics, base_camera), *views):
+        fx, fy, cx, cy = view.intrinsics
+        K = o3c.Tensor([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], o3c.float64)
+        E = o3c.Tensor(np.linalg.inv(view.base_camera), o3c.float64)
+        color = o3d.t.geometry.Image(o3c.Tensor(view.rgb.astype(np.float32) / 255))
+        integrated = 0
+        for depth in view.depths:
+            valid = view.mask & np.isfinite(depth) & (depth > 0) & ~gripper(depth)
+            if not valid.any():
+                continue
+            image = o3d.t.geometry.Image(o3c.Tensor(np.where(valid, depth, 0).astype(np.float32)))
+            blocks = grid.compute_unique_block_coordinates(image, K, E, depth_scale=1.0, depth_max=3.0,
+                                                           trunc_voxel_multiplier=5.0)
+            grid.integrate(blocks, image, color, K, E, depth_scale=1.0, depth_max=3.0, trunc_voxel_multiplier=5.0)
+            integrated += 1
+        if integrated:
+            counts.append(integrated)
+    if not counts:
         return o3d.geometry.PointCloud()
-    cloud = grid.extract_point_cloud(weight_threshold=0.5 * integrated).to_legacy()
+    cloud = grid.extract_point_cloud(weight_threshold=0.5 * min(counts)).to_legacy()
     points, colors = np.asarray(cloud.points), np.asarray(cloud.colors)
     order = np.lexsort(points.round(6).T)  # select_by_index would keep the original order
     cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points[order]))
@@ -160,6 +175,40 @@ class GraspEngine:
         self.stats = {}
         self.diagnostics = {}
         self.proposals = {}
+        self.predictions = {}
+        self.orbit_diagnostics = []
+
+    def orbit(self, center, depths, intrinsics, pose, joints):
+        """Checked local-IK excursions, each with a checked reverse path to the anchor.
+
+        No random IK restart can switch branches for these small view changes.
+        A blocked or singular excursion is skipped rather than replaced by a long turn.
+        """
+        from vision_project.robot import orbit_views, eased
+        camera = self.geometry.base_camera(pose)
+        surfaces = self.surfaces(depths, intrinsics, pose)
+        scene = PlanningScene([(surfaces, camera[:3, 3], COARSE, -1)], self.tf.tcp_camera)
+        touching = scene.arm(joints, ARM_GAP)[1]
+        self.orbit_diagnostics = []
+        for name, cameras in orbit_views(center, camera):
+            path, current = [np.asarray(joints).copy()], np.asarray(joints)
+            diagnostic = dict(view=name, status='planned')
+            for desired in cameras:
+                solutions = self.tf.solve(desired, current, starts=1)
+                if not solutions or abs(solutions[0]-current).max() > JUMP:
+                    diagnostic.update(status='skipped', reason='local_ik_or_joint_jump')
+                    break
+                q = solutions[0]
+                if not all(GraspPlanner.clear(scene, eased(current, q, s), ARM_GAP, touching)
+                           for s in np.linspace(0, 1, PATH_SAMPLES)):
+                    diagnostic.update(status='skipped', reason='arm_or_environment_collision')
+                    break
+                path.append(q)
+                current = q
+            diagnostic['max_joint_change_deg'] = float(np.degrees(abs(current-joints).max()))
+            self.orbit_diagnostics.append(diagnostic)
+            if diagnostic['status'] == 'planned':
+                yield name, np.asarray(path), diagnostic
 
     def configure(self, intrinsics, shape, perception):
         if self.gripper is None or self.gripper.region.shape != shape:
@@ -180,9 +229,11 @@ class GraspEngine:
         return lambda q: all(GraspPlanner.clear(scene, eased(joints, q, s), ARM_GAP, start)
                              for s in np.linspace(1, 0, PATH_SAMPLES))
 
-    def plan(self, rgb, depths, result, intrinsics, pose, joints, region=None, far=None, observe_only=False):
+    def plan(self, rgb, depths, result, intrinsics, pose, joints, region=None, far=None, observe_only=False,
+             views=(), complete_primary=True):
         self.stats, self.diagnostics = {}, {}
         self.proposals = {}
+        self.predictions = {}
         backend = self.args.grasp_backend
         if self.pipeline is None and backend == 'octmae':
             self.pipeline = load_completion().CompletionPipeline(Namespace(device=self.args.device, camera=np.zeros(3)))
@@ -208,7 +259,7 @@ class GraspEngine:
                 diagnostic['failure'] = 'no_usable_depth'
                 print('Observation quality: '+json.dumps({label: diagnostic}), flush=True)
                 continue
-            cloud = fuse(rgb, depths, mask, self.gripper, intrinsics, base_camera, .002)
+            cloud = fuse(rgb, depths, mask, self.gripper, intrinsics, base_camera, .002, views)
             diagnostic['fused_points'] = len(cloud.points)
             if len(cloud.points) < 100:
                 diagnostic['failure'] = 'insufficient_fused_points'
@@ -218,6 +269,7 @@ class GraspEngine:
             self.pipeline.view = rgb, mask, intrinsics, base_camera
             if hasattr(self.pipeline, 'depths'):  # OctMAE: the still frames and the target's full mask
                 self.pipeline.depths, self.pipeline.ownership = depths, ownership
+                self.pipeline.views, self.pipeline.complete_primary = views, complete_primary
             try:
                 prediction = self.pipeline(np.asarray(cloud.points))
             except ValueError as error:
@@ -225,20 +277,32 @@ class GraspEngine:
                 print('Observation quality: '+json.dumps({label: diagnostic}), flush=True)
                 continue
             objects.append((label, cloud, prediction, ownership))
+            self.predictions[label] = prediction
+            diagnostic['completion'] = getattr(prediction, 'fit', None)
             self.proposals[label] = np.asarray(prediction.points)[prediction.grasps].copy()
         if not objects:
             self.stats['depth_quality'] = self.diagnostics
             return []
         surfaces = measured(depths, self.gripper, intrinsics, base_camera)
         own = [measured(depths, self.gripper, intrinsics, base_camera, region=mask) for *_, mask in objects]
+        more = []
+        for view in views:
+            more.append((measured(view.depths, self.gripper, view.intrinsics, view.base_camera,
+                                  region=~view.ownership), view.base_camera[:3, 3]))
+            if len(own) == 1:
+                own[0] = np.concatenate([own[0], measured(view.depths, self.gripper, view.intrinsics,
+                                                         view.base_camera, region=view.ownership)])
         self.scene = PlanningScene(scene_clouds(surfaces, camera, [np.asarray(c.points) for _, c, *_ in objects],
-                                               far, own, round_ownership=True), self.tf.tcp_camera)
+                                               far, own, round_ownership=True, views=more), self.tf.tcp_camera)
         plans = []
         self.stats = {}
         for owner, (label, cloud, prediction, ownership) in enumerate(objects):
             target = np.asarray(cloud.points)
             poses = self.planner(self.scene, prediction, owner, target, camera, joints, observe_only=observe_only)
             self.stats[label] = dict(self.planner.stats)
+            diagnostic = self.diagnostics[label]
+            diagnostic['queries'] = self.planner.queries
+            diagnostic['failure'] = None if poses else 'no_feasible_pose'
             if backend == 'octmae':  # rank 1 (picked) = the smallest joint change from the current pose
                 poses.sort(key=lambda grasp: grasp.terms['joint'])
             for rank, grasp in enumerate(poses, 1):

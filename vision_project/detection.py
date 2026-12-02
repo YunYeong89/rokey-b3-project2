@@ -4,6 +4,7 @@
 """
 import json
 import sys
+from dataclasses import replace
 from queue import Empty, SimpleQueue
 import time
 
@@ -37,6 +38,8 @@ class GraspDetector(ObjectDetector):
         self.far, self.plans, self.selected = None, [], None
         self.rg = None
         self.plan_joints = None
+        self.target_views = []
+        self.target_label = None
         self.robot = ObservationRobot(self.node, self.callback_group, args.robot_namespace, args.motion_timeout)
         self.services = [
             self.node.create_service(Trigger, 'get_detections', self.get_detections, callback_group=self.callback_group),
@@ -62,6 +65,7 @@ class GraspDetector(ObjectDetector):
         super().set_instruction(text)
         if self.args.scan:
             self.far, self.plans, self.selected, self.plan_joints = None, [], None, None
+            self.target_views, self.target_label = [], None
             if self.state == 'waiting' and self.pipeline.map_recorded:
                 self.state = 'select' if text else 'waiting'
             elif self.state not in ('start', 'scan'):
@@ -77,6 +81,7 @@ class GraspDetector(ObjectDetector):
             self.grasp_recording = self.recorder.save(**context, plans=self.plans, selected=self.selected,
                                                        engine=self.engine, error=error)
             print(f'Grasp images: {self.grasp_recording["overlay"]}', flush=True)
+            print(f'Grasp diagnostic data: {self.grasp_recording["metadata"]}', flush=True)
         except (OSError, ValueError, TypeError, cv2.error) as failure:
             self.grasp_recording = {'error': str(failure)}
             print(f'Could not save grasp images: {failure}', flush=True)
@@ -97,6 +102,7 @@ class GraspDetector(ObjectDetector):
                         self.state = 'grasp_refine'
                 else:
                     self.plans, self.selected = [], None
+                    self.target_views, self.target_label = [], None
                     self.state = 'start' if command == 'scan' else 'home'
             if self.state in ('start', 'home', 'rescan'):
                 home_only = self.state == 'home'
@@ -141,13 +147,23 @@ class GraspDetector(ObjectDetector):
                 return bgr, 'Category approach finished; waiting for a fresh frame'
             elif self.state in ('fine', 'grasp_refine'):
                 refining = self.state == 'grasp_refine'
+                if not refining:
+                    self.target_views, self.target_label = [], None
                 if self.engine is not None:
                     self.plans, self.selected, self.grasp_recording = [], None, None
                     record_context = dict(bgr=bgr, depth=depth, result=None, intrinsics=intrinsics, pose=pose,
                                           joints=joints.copy(), stamp_ns=self.source.stamp_ns,
                                           stage='final_grasp' if refining else 'pre_grasp_observation',
                                           instruction=self.pipeline.instruction, planning_attempted=False)
-                result = self.pipeline.fine(rgb, depth, intrinsics, pose)
+                if refining and getattr(self, 'target_views', ()):
+                    from vision_project.perception import DetectionResult, boxes_of
+                    anchor = self.target_views[0]
+                    points = self.view_points(anchor)
+                    mask, _ = self.pipeline.track_target(rgb, depth, intrinsics, pose, points)
+                    result = DetectionResult(mask[None], boxes_of(mask[None]), np.zeros(1, int),
+                        [self.target_label], np.array([np.median(depth[mask & (depth > 0)])]), np.ones(1), 'fine')
+                else:
+                    result = self.pipeline.fine(rgb, depth, intrinsics, pose)
                 if record_context is not None:
                     record_context['result'] = result
                 payload = self.pipeline.payload(result, depth, intrinsics, pose)
@@ -155,10 +171,26 @@ class GraspDetector(ObjectDetector):
                     if not len(result.masks):
                         raise ValueError('Requested object was not segmented at this observation pose')
                     depths = self.still_depths(depth, joints)
+                    views = getattr(self, 'target_views', ())
+                    if not refining and self.args.grasp_backend == 'octmae' and getattr(self.args, 'orbit', False):
+                        # Observe a single physical instance; never mix same-product neighbors' views.
+                        index = max(range(len(result.masks)), key=lambda i: (result.scores[i], result.masks[i].sum()))
+                        result = replace(result, masks=result.masks[[index]], boxes=result.boxes[[index]],
+                            groups=result.groups[[index]], labels=[result.labels[index]],
+                            depths=result.depths[[index]], scores=result.scores[[index]])
+                        record_context['result'] = result
+                        self.pipeline.focus(result.masks[0], depth, intrinsics, pose)
+                        self.target_label = result.labels[0]
+                        self.observe_orbit(rgb, depths, result.masks[0], intrinsics, pose, joints)
+                        views = self.target_views[1:]
+                    record_context.update(depths=depths, views=views,
+                                          orbit_diagnostics=getattr(self.engine, 'orbit_diagnostics', []))
                     self.publish(bgr, empty_payload('planning_grasp' if refining else 'planning_pre_grasp'))
                     record_context['planning_attempted'] = True
-                    self.plans = self.engine.plan(rgb, depths, result, intrinsics, pose, joints,
-                        region=self.pipeline.region, far=self.far, observe_only=not refining)
+                    options = dict(region=self.pipeline.region, far=self.far, observe_only=not refining)
+                    if views:
+                        options.update(views=views, complete_primary=not refining)
+                    self.plans = self.engine.plan(rgb, depths, result, intrinsics, pose, joints, **options)
                     self.selected = self.engine.best(self.plans)
                     self.record_grasp(record_context, error=None if self.selected is not None else 'No feasible pose')
                     recorded = True
@@ -177,7 +209,8 @@ class GraspDetector(ObjectDetector):
                                    selected_grasp=self.engine.payload([self.selected])[0], state='grasp_ready', ready=True,
                                    observation_quality=getattr(self.engine, 'diagnostics', {}),
                                    grasp_recording=self.grasp_recording,
-                                   capture_stamp_ns=self.source.stamp_ns)
+                                   orbit_diagnostics=getattr(self.engine, 'orbit_diagnostics', []),
+                                   capture_stamp_ns=record_context['stamp_ns'])
                     self.state = 'grasp_ready'
                     if self.args.pick:
                         self.publish(self.pipeline.render(bgr, result), payload)
@@ -203,6 +236,7 @@ class GraspDetector(ObjectDetector):
             if self.engine is not None:
                 payload['observation_quality'] = getattr(self.engine, 'diagnostics', {})
                 payload['grasp_recording'] = self.grasp_recording
+                payload['orbit_diagnostics'] = getattr(self.engine, 'orbit_diagnostics', [])
             self.publish(bgr, payload)
             print(f'Detection stopped: {error}', flush=True)
             return bgr, str(error)
@@ -223,6 +257,56 @@ class GraspDetector(ObjectDetector):
         if abs(np.radians(self.robot.joints())-joints).max() > .01:
             raise RuntimeError('Robot moved during the still RGB-D capture')
         return depths
+
+    def view_points(self, view):
+        from vision_project.grasp import measured
+        return measured(view.depths, self.engine.gripper, view.intrinsics, view.base_camera,
+                        stride=1, region=view.mask)
+
+    def observe_orbit(self, rgb, depths, mask, intrinsics, pose, joints):
+        """Collect four local, reversible excursions before planning the pre-grasp observation."""
+        from types import SimpleNamespace
+        from vision_project.grasp import View
+        core = cv2.erode(mask.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+        anchor = View(rgb.copy(), depths, core, mask.copy(), intrinsics,
+                      self.pipeline.geometry.base_camera(pose), 'scan2')
+        self.target_views = [anchor]
+        points = self.view_points(anchor)
+        if not len(points):
+            raise ValueError('Orbit target has no usable measured depth')
+        center = np.percentile(points, (2, 98), axis=0).mean(0)
+        for name, path, diagnostic in self.engine.orbit(center, depths, intrinsics, pose, joints):
+            back = path[-2::-1]
+            self.robot.validate_plan(self.engine.tf, SimpleNamespace(pre=path[0], reach=path[1:], leave=back))
+            self.publish(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), empty_payload('observing_orbit'))
+            self.robot.move_path(path[1:])
+            self.settle_after_motion('fine')
+            try:
+                deadline = time.monotonic()+self.args.motion_timeout
+                while True:
+                    _, stamp, (bgr, depth) = self.source.read(timeout=3.)
+                    if stamp >= self.fresh_after_ns:
+                        break
+                    if time.monotonic() > deadline:
+                        raise TimeoutError('No fresh RGB-D after orbit motion')
+                q, live_pose = np.radians(self.robot.joints()), self.robot.pose()
+                self.robot.validate_model(self.engine.tf, q, live_pose)
+                live_intrinsics = self.camera_intrinsics()
+                frames = self.still_depths(depth, q)
+                color = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                target, tracking = self.pipeline.track_target(color, depth, live_intrinsics, live_pose, points)
+                core = cv2.erode(target.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+                self.target_views.append(View(color.copy(), frames, core, target, live_intrinsics,
+                    self.pipeline.geometry.base_camera(live_pose), name))
+                diagnostic.update(status='captured', **tracking)
+            except ValueError as error:
+                diagnostic.update(status='unmatched', reason=str(error))
+            finally:
+                self.robot.move_path(back)
+                self.settle_after_motion('fine')
+            if abs(np.radians(self.robot.joints())-joints).max() > .01:
+                raise RuntimeError('Robot did not return to the orbit anchor')
+        print('Orbit observations: '+json.dumps(self.engine.orbit_diagnostics), flush=True)
 
     def grip(self, width=None):
         # Planning also needs an open gripper at the actual observation pose.

@@ -249,6 +249,27 @@ class DetectionPipeline:
                 masks.append(predictions[best])
         return np.array(masks, bool).reshape(-1, *rgb.shape[:2])
 
+    def track_target(self, rgb, depth, intrinsics, pose, points):
+        """Track one measured instance through a small view change, without reclassifying its side."""
+        support = self.project_support(points, depth, intrinsics, pose)
+        if support.sum() < 20:
+            raise ValueError('Orbit target has insufficient reprojected depth support')
+        if self.args.model == 'sam2':
+            masks = self.guided(rgb, [support])
+        elif self.args.model == 'sam3':
+            masks = self.segmenter.detect(rgb, [self.instruction]).masks
+        else:
+            masks, _ = self.segmenter(rgb)
+        masks, _, _ = self.filter(masks, depth, intrinsics, pose, support)
+        overlap = (masks & support).sum((1, 2))
+        if not len(masks) or overlap.max() < .5*support.sum():
+            raise ValueError('Orbit target could not be matched to its measured 3D support')
+        # Dice penalizes a proposal that includes the identical object behind it.
+        scores = 2*overlap/np.maximum(masks.sum((1, 2))+support.sum(), 1)
+        index = int(scores.argmax())
+        return masks[index], dict(support_pixels=int(support.sum()), overlap_pixels=int(overlap[index]),
+                                  support_dice=float(scores[index]))
+
 
     def within(self, mask, depth, intrinsics, pose):
         core = cv2.erode(mask.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
@@ -415,6 +436,9 @@ def create_parser():
     parser.add_argument('--top-k', type=int, default=3)
     parser.add_argument('--positions', type=int, default=30)
     parser.add_argument('--grasp-frames', type=int, default=5)
+    parser.add_argument('--orbit', action=argparse.BooleanOptionalAction, default=True,
+                        help='OctMAE: collect target-centered yaw +/-15 and pitch +/-10 degree RGB-D views '
+                             'before pre-grasp; skip unreachable/colliding views using local IK.')
     parser.add_argument('--observation-min-distance', type=float, default=.35,
                         help='Minimum depth in meters of the selected object during centered pre-grasp observation.')
     parser.add_argument('--observation-fill', type=float, default=.7,
