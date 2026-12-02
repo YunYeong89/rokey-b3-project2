@@ -1,0 +1,80 @@
+{
+  "coke": {
+    "category": "drinks",
+    "prompts": [
+      "Coca-Cola can",
+      "red Coca-Cola soda can"
+    ],
+    "sam3_prompts": [
+      "Coca-Cola can"
+    ]
+  },
+  "sprite": {
+    "category": "drinks",
+    "prompts": [
+      "cider can",
+      "green cider lemon lime soda can"
+    ],
+    "sam3_prompts": [
+      "cider can"
+    ]
+  },
+  "spam": {
+    "category": "canned_food",
+    "prompts": [
+      "SPAM can",
+      "rectangular gold can of SPAM luncheon meat"
+    ],
+    "sam3_prompts": [
+      "Spam can"
+    ]
+  },
+  "tuna": {
+    "category": "canned_food",
+    "prompts": [
+      "Dongwon tuna can",
+      "round gold tin can of tuna with a Korean label"
+    ],
+    "sam3_prompts": [
+      "tuna can"
+    ]
+  },
+  "cup_noodle": {
+    "category": "cup_noodles",
+    "prompts": [
+      "cup of instant noodles",
+      "instant ramen noodle cup"
+    ],
+    "sam3_prompts": [
+      "cup of instant noodles"
+    ]
+  },
+  "pepero": {
+    "category": "boxed_snacks",
+    "prompts": [
+      "Pepero box",
+      "box of Pepero chocolate biscuit sticks"
+    ],
+    "sam3_prompts": [
+      "Pepero box"
+    ]
+  },
+  "hot_spicy_chips": {
+    "category": "bagged_snacks",
+    "prompts": [
+      "green bag of potato chips"
+    ],
+    "sam3_prompts": [
+      "bag of hot and spicy potato chips"
+    ]
+  },
+  "prawn_crackers": {
+    "category": "bagged_snacks",
+    "prompts": [
+      "white bag of shrimp chips"
+    ],
+    "sam3_prompts": [
+      "bag of prawn crackers"
+    ]
+  }
+}
