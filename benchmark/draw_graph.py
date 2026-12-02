@@ -93,7 +93,7 @@ def aggregate(records):
                      for key in row if key.endswith("_ms") and key != "request_ms"})
     stage_values = {stage: mean([row.get(stage) for record in records for row in record["timings"]])
                     for stage in stages}
-    return {
+    result = {
         "visible_objects": len(objects), "requests": len(requests),
         "unique_visible_instances": len({(row["frame"], row["instance"]) for row in objects}),
         "raw_iou": mean([row["raw_best_iou"] for row in objects]),
@@ -109,6 +109,20 @@ def aggregate(records):
         "request_p95_ms": float(np.percentile(samples, 95)),
         "stages_ms": stage_values,
     }
+    analyzed = [row for row in requests if row.get('error_analyzed')]
+    if analyzed:
+        keys = {key for row in analyzed for key in row if key.startswith('error_') and key != 'error_analyzed'}
+        counts = {key: sum(row.get(key, 0) for row in analyzed) for key in keys}
+        result.update(counts)
+        n = counts['error_masks']
+        result['error_false_discovery_rate'] = counts['error_fp50'] / n if n else None
+        tp, wrong, bg, fn = (counts[key] for key in ('error_pixel_tp', 'error_pixel_wrong_item',
+                                                  'error_pixel_background', 'error_pixel_fn'))
+        for key, numerator, denominator in (
+                ('precision', tp, tp + wrong + bg), ('recall', tp, tp + fn),
+                ('f1', 2 * tp, 2 * tp + wrong + bg + fn), ('iou', tp, tp + wrong + bg + fn)):
+            result['error_pixel_' + key] = numerator / denominator if denominator else None
+    return result
 
 
 def prepare(records):
@@ -219,6 +233,30 @@ def draw(records, output, image_format="png", dpi=180, log_time=False):
     ax.legend(fontsize=8)
     ax.grid(axis="y", alpha=.2)
     save(fig, "stage_latency")
+
+    if any('error_masks' in summaries[key] for key in series):
+        fig, axes = plt.subplots(1, 2, figsize=(max(12, len(series) * 2.2), 5))
+        x, bottom = np.arange(len(series)), np.zeros(len(series))
+        for category in ('wrong_item', 'background', 'duplicate', 'localization', 'unassigned'):
+            values = np.array([summaries[key].get('error_' + category, 0) /
+                               summaries[key]['error_masks'] if summaries[key].get('error_masks') else 0.
+                               for key in series])
+            axes[0].bar(x, values, bottom=bottom, label=category.replace('_', ' '))
+            bottom += values
+        axes[0].set_title('FP attribution / selected masks (IoU .50)')
+        for j, metric in enumerate(('precision', 'recall', 'f1', 'iou')):
+            values = [summaries[key].get('error_pixel_' + metric) for key in series]
+            axes[1].bar(x + (j - 1.5) * .2, [v if v is not None else np.nan for v in values], .2, label=metric)
+        axes[1].set_title('Pixel quality (prediction unions; duplicates counted once)')
+        for ax in axes:
+            ax.set_xticks(x, [labels[key] for key in series], rotation=30, ha='right')
+            ax.set_ylim(0, 1.08)
+            ax.legend(fontsize=8)
+            ax.grid(axis='y', alpha=.2)
+        for i, key in enumerate(series):
+            if not summaries[key].get('error_masks'):
+                axes[0].text(i, .02, 'N/A', ha='center', fontsize=8)
+        save(fig, 'error_analysis')
 
     instances = sorted({(record["frame"], obj["instance"]) for record in records for obj in record["objects"]})
     if instances:

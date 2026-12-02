@@ -23,3 +23,13 @@
 
 - 사용자 요청에 따라 requirements.md를 제거하고 루트 requirements.txt를 pip 설치 가능한 형식으로 추가. 기존 benchmark/requirements-ubuntu.txt를 참조하여 의존성 목록의 중복을 피함.
 - 기존 설치 설명은 Markdown 표시를 제거해 benchmark/installation.txt에 보관. 환경 설치나 벤치마크는 실행하지 않음.
+
+## 2026-12-02 — GT 기반 잘못된 마스크 분석 옵션
+
+- 사용자 요청: 맥에서 간단히 실행해 잘못 씌운 마스크를 객관적 지표로 분석할 수 있도록 segmentation.py 옵션 추가. Mac의 vision_with_ur5e/benchmark에도 같은 코드 반영.
+- --analyze-errors: 매 step 최종 선택 마스크의 IoU50 일대일 매칭 FP 수·오검출률, 다른 품목/배경/요청 품목의 픽셀 수·비율, best target/any GT instance 및 IoU·precision·coverage, 모든 GT와의 겹침을 저장. 픽셀 precision/recall/F1/IoU와 잘못 덮거나 누락한 비율은 예측 합집합으로 계산하여 중복 마스크 면적의 중복 집계를 막음. 분모 0인 비율은 null/N/A.
+- FP primary status: duplicate / wrong_item / background / localization / unassigned. IoU .50 및 majority .50 기준을 명시한 진단 규칙이며 실제 원인을 단정하지 않음. matched true_positive도 별도 저장해 분모 확인 가능. merged는 두 개 이상의 GT가 마스크·GT 양쪽에서 --error-overlap(기본 .10) 이상의 겹침을 가질 때, fragmented는 단일 IoU50에는 미달하지만 유의미한 majority-pure 조각 둘 이상의 합집합 IoU가 .50 이상일 때 표시. 병합/조각화 flag는 primary status와 독립.
+- 개체 미검출을 proposal_miss / selection_miss / assignment_conflict로 나누고 개체별 union-of-pieces IoU·조각 수 저장. 픽셀 지표는 요청 품목의 모든 보이는 GT, 개체 검출 지표는 기존 min-visible-pixels 기준을 따름.
+- --save-error-images는 분석도 켜며, 각 step의 FP/merged 마스크에 원본·선택 마스크·픽셀 비교 이미지를 생성. 초록=요청 품목, 빨강=다른 품목, 주황=배경, 파랑=해당 마스크가 덮지 않은 요청 품목. 파랑은 마스크 단독 기준이며 전체 예측의 FN과 구별. 분석·이미지 저장은 추론 타이머 밖에서 실행하고 GT를 모델에 전달하지 않음.
+- 출력: step JSON error_analysis에 상세/판정 기준, 품목·모델 JSON mask_errors와 error_summary, 전체 error_analysis.json 및 mask_errors.csv, CSV/HTML 모델·품목별 합산 지표. draw_graph.py는 분석이 있을 때 FP 유형별 비율 및 union-pixel 지표를 비교하는 error_analysis.png를 추가. 기존/분석 없는 결과도 지원.
+- 검증: 기존 합성 7개 및 Agent_util/test_mask_error_analysis.py의 새 합성 4개 통과. 순수 중복·오품목·배경·부분 분할·두 개체 병합·세 조각 합집합·선택 단계 누락·후보 단계 누락·빈 출력·분모 가중 합산, JSON/CSV/비교 이미지 및 일곱 번째 그래프 생성 검증. 설치 안내와 CLI help 갱신. 실제 모델 추론/본 벤치마크는 실행하지 않음.

@@ -164,6 +164,51 @@ bash benchmark/ubuntu.sh graphs \
 
 그래프는 IoU·Dice·검출률, 품목·인스턴스별 성능, 품목별·단계별 추론 시간을 비교합니다. step·품목·모델 종합 JSON이 함께 있어도 동일 회차를 중복 집계하지 않습니다. SVG나 PDF 출력은 --format svg 또는 --format pdf로 지정합니다.
 
+9. 잘못 선택된 마스크 분석 (선택 옵션)
+
+python benchmark/segmentation.py run --step 1 --warmup 0 \
+  --analyze-errors --save-error-images
+
+Ubuntu에서는 같은 옵션을 bash benchmark/ubuntu.sh run에 전달합니다.
+Mac의 vision_with_ur5e에서는 기존 ur_vision Python으로 실행하면 됩니다.
+이미 저장한 기본 dataset이 있으면 다시 capture하지 않아도 됩니다.
+
+--analyze-errors: 최종 선택 마스크의 정답 기반 오류 정보를 저장합니다.
+--save-error-images: 매 step의 FP 또는 병합 마스크 비교 이미지를 저장하며 분석 옵션도 켭니다.
+--error-overlap 0.1: 병합/조각화 진단의 유의미한 겹침 비율입니다. 실제 값과 기준은 step JSON에 기록합니다.
+
+수치 지표:
+- error_false_discovery_rate = IoU50 일대일 매칭 실패 마스크 수 / 전체 선택 마스크 수.
+- 마스크마다 요청 품목/다른 품목/배경 픽셀 수와 비율, 가장 겹치는 정답 instance·품목·IoU.
+- 선택 마스크들을 합집합으로 만들어 pixel precision/recall/F1/IoU를 계산합니다. 중복 마스크가 같은 픽셀을 여러 번 늘리지 않습니다.
+- 픽셀 GT는 요청 품목의 모든 보이는 정답 픽셀입니다. 개체 검출은 기존 min-visible-pixels 기준을 따릅니다.
+- 선택 마스크가 없으면 오검출률/픽셀 precision은 N/A, 정답이 보이면 픽셀 recall은 0입니다.
+
+진단 규칙 (원인을 단정하는 분류가 아니라 GT 겹침에 따른 규칙):
+- true_positive: IoU .50 이상으로 정답 instance와 일대일 매칭.
+- duplicate: 이미 매칭된 instance를 다시 선택하여 매칭되지 못했지만 best target IoU는 .50 이상.
+- wrong_item: 가장 겹치는 GT가 다른 품목이고, 그 GT의 IoU가 .50 이상이거나 다른 품목 픽셀이 마스크의 절반 이상.
+- background: 앞 규칙에 해당하지 않으면서 마스크의 절반 이상이 배경.
+- localization: 앞 규칙에 해당하지 않으면서 요청 품목과 겹치지만 IoU50 매칭은 실패.
+- unassigned: 위 규칙으로 귀속할 수 없는 마스크.
+- merged: 한 마스크에 2개 이상의 instance가 각각 마스크 면적과 자기 GT 면적의 error-overlap 비율 이상 기여.
+- fragmented: 단일 마스크의 best IoU는 .50 미만이지만, GT를 error-overlap 이상 덮고 마스크의 절반 이상이 그 GT인 조각이 2개 이상이며 이들의 합집합 IoU는 .50 이상.
+- 미검출은 원본 후보도 IoU50에 미달(proposal_miss), 후보는 있었으나 선택 후 미달(selection_miss), 일대일 배정 충돌(assignment_conflict)로 나누어 기록.
+
+primary status는 서로 배타적입니다. merged/fragmented는 별도 진단이라 TP와 겹칠 수 있습니다.
+예를 들어 같은 크기 물체 2개를 합친 마스크가 하나에 IoU .50으로 매칭되어도 merged로 표시합니다.
+
+출력:
+- 각 step JSON의 error_analysis: 판정 기준, 마스크별 GT 겹침과 개체별 미검출 진단.
+- error_analysis.json: 모델/품목별 합산 오류 지표.
+- mask_errors.csv: 분모 확인을 위해 TP를 포함한 모든 선택 마스크의 상세 지표.
+- <모델>/<scene>/<품목>/errors/step_000001/mask_0000.png: 원본/선택 마스크/픽셀 오류 비교.
+- 이미지 색상: 초록=요청 품목, 빨강=다른 품목, 주황=배경, 파랑=그 마스크가 덮지 않은 요청 품목.
+  파랑은 해당 마스크 단독 기준이며, 다른 선택 마스크가 덮는 영역도 포함할 수 있습니다.
+- draw_graph.py는 분석 결과가 있으면 error_analysis.png 그래프를 추가합니다.
+
+오류 계산과 이미지 저장은 추론 시간 측정 후에 실행됩니다. GT는 모델 입력에 사용하지 않습니다.
+
 검증 범위
 
 Linux ARM64·Python 3.12.3·MuJoCo 4.0.1·OSMesa에서 현재 scene의 RGB/GT 렌더링, 16개체 확인, 시뮬레이터 상태 초기화와 물리 1스텝을 검증했습니다. 반복 채점·JSON 집계·그래프 생성은 합성 검증 7개를 통과했습니다. 실제 실험 PC의 NVIDIA CUDA 추론과 GUI 실행은 해당 PC에서 확인해야 합니다.
