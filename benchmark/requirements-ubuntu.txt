@@ -23,3 +23,5 @@ psutil
 # default dino grasp backend in the separately copied model/ imports
 open3d>=0.19
 e3nn>=0.5.4
+# ros2_ws/src/sim_robot (runs with this venv): RG2 Modbus TCP server, same series as vision_project
+pymodbus>=3.6,<3.7
