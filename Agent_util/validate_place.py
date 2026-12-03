@@ -159,7 +159,7 @@ class PlaceTests(unittest.TestCase):
             def validate_model(self, tf, joints, pose):
                 np.testing.assert_allclose(joints, self.q)
 
-            def move_path(self, path):
+            def move_path(self, path, speed=1.):
                 np.testing.assert_allclose(path[0], self.q)
                 self.paths.append(np.array(path))
                 self.q = np.array(path[-1])

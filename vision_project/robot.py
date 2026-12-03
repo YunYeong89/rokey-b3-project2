@@ -346,15 +346,15 @@ class ObservationRobot:
         if self.reached(pose, 50.) > REACHED:
             self.move_line(pose)
 
-    def move_path(self, radians):
-        """Execute a phase in one spline, stopping only at its final waypoint."""
+    def move_path(self, radians, speed=1.):
+        """Execute a phase in one spline, stopping only at its final waypoint (speed: time scale of vel/acc)."""
         path = np.asarray(radians, float).reshape(-1, 6)
         if not len(path) or not np.isfinite(path).all():
             raise ValueError('Joint path must contain finite waypoints')
         path = path[np.r_[True, abs(np.diff(path, axis=0)).max(1) > 1e-10]]
         if len(path) == 1:
             return self.move(np.degrees(path[0]))
-        future = self.start_spline(path)
+        future = self.start_spline(path, speed)
         deadline = time.monotonic()+self.motion_timeout
         try:
             while not future.done():
@@ -367,7 +367,7 @@ class ObservationRobot:
                 self.stop_motion()
             raise
 
-    def start_spline(self, radians):
+    def start_spline(self, radians, speed=1.):
         """One controller spline; the service completes at the end while RGB-D processing continues."""
         from std_msgs.msg import Float64MultiArray
         path = np.asarray(radians, float).reshape(-1, 6)
@@ -378,7 +378,7 @@ class ObservationRobot:
             raise TimeoutError('Controller move_spline_joint service unavailable')
         request = self.srv.MoveSplineJoint.Request(
             pos=[Float64MultiArray(data=row.tolist()) for row in np.degrees(path)], pos_cnt=len(path),
-            vel=[self.velocity]*6, acc=[self.acceleration]*6, time=0., mode=0, sync_type=0)
+            vel=[self.velocity*speed]*6, acc=[self.acceleration*speed**2]*6, time=0., mode=0, sync_type=0)
         return client.call_async(request)
 
     def finish_spline(self, future):

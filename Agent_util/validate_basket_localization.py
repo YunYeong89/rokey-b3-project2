@@ -34,7 +34,7 @@ stub('rclpy.node', Node=object)
 stub('rclpy.qos', qos_profile_sensor_data=None)
 stub('rclpy.action', ActionServer=object, CancelResponse=SimpleNamespace(ACCEPT=1),
      GoalResponse=SimpleNamespace(ACCEPT=1, REJECT=0))
-stub('std_msgs'); stub('std_msgs.msg', String=Message)
+stub('std_msgs'); stub('std_msgs.msg', String=Message, Float64MultiArray=Message)
 stub('std_srvs'); stub('std_srvs.srv', Trigger=object)
 stub('sensor_msgs'); stub('sensor_msgs.msg', Image=object, CameraInfo=object, JointState=object)
 stub('cv_bridge', CvBridge=object)
@@ -279,6 +279,21 @@ class BasketTests(unittest.TestCase):
         scene.open(.11)
         self.assertTrue(planner.checked(scene, transit))
         self.assertTrue(planner.checked(scene, lift))
+
+    def test_basket_search_lift_runs_at_configured_speed(self):
+        node = object.__new__(Place)
+        node.config = load_config()
+        node.robot = Mock(joints=Mock(return_value=list(HOME_J)))
+        node.planner = Mock(basket_start=Mock(return_value=('transit', 'lift')))
+        Place.move_search_start(node)
+        self.assertEqual(node.planner.execute.call_args_list[0].args, (node.robot, 'transit'))
+        self.assertEqual(node.planner.execute.call_args_list[1].args, (node.robot, 'lift', 2.5))
+        robot = SimpleNamespace(velocity=15., acceleration=5., clients={'motion/move_spline_joint': Mock()},
+                                srv=SimpleNamespace(MoveSplineJoint=SimpleNamespace(Request=Message)))
+        from vision_project.robot import ObservationRobot
+        ObservationRobot.start_spline(robot, np.zeros((2, 6)), 2.5)
+        request = robot.clients['motion/move_spline_joint'].call_async.call_args.args[0]
+        self.assertEqual((request.vel[0], request.acc[0]), (37.5, 31.25))
 
     def test_search_aborts_before_detection_if_elevated_start_cannot_be_reached(self):
         node = self.node()

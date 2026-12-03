@@ -381,12 +381,12 @@ class PlacePlanner:
             self.last_contact = []
         return best
 
-    def execute(self, robot, path):
+    def execute(self, robot, path, speed=1.):
         """Keep the checked joint interpolation; do not ask controller IK to choose another branch."""
         if abs(np.radians(robot.joints())-path[0]).max() > .01:
             raise RuntimeError('Robot moved after place planning; request a fresh place plan')
         for part in self.parts(path):
-            robot.move_path(part)
+            robot.move_path(part, speed)
         robot.reached(self.tf.controller_pose(self.tf.base_tcp(path[-1])), 3.)
 
 
@@ -442,10 +442,10 @@ class Place:
     def move_search_start(self):
         start = np.radians(self.robot.joints())
         self.robot.validate_model(self.planner.tf, start, self.robot.pose())
-        paths = self.planner.basket_start(start)
+        transit, lift = self.planner.basket_start(start)
         # Both paths are checked before either is executed; detections begin only after the lift.
-        for path in paths:
-            self.planner.execute(self.robot, path)
+        self.planner.execute(self.robot, transit)
+        self.planner.execute(self.robot, lift, float(getattr(self.config, 'basket_search_lift_speed', 2.5)))
         print(f'Basket search: HOME +{getattr(self.config, "basket_search_home_z_offset_mm", 150.):g} mm base Z',
               flush=True)
 

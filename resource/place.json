@@ -7,6 +7,7 @@
   "basket_fallback_prompts": [],
   "basket_confidence": 0.3,
   "basket_search_home_z_offset_mm": 150,
+  "basket_search_lift_speed": 2.5,
   "basket_search_lift_deg": 8,
   "basket_search_pan_deg": [-15, 15],
   "size": [200, 200],
