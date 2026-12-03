@@ -5,7 +5,8 @@
                                                             # 봉투 = resource/place_sim.json (시뮬레이션 상자)
     ros2 launch vision_project robot.launch.py bridge:=false
 먼저: 두산 bringup(dsr_controller2) 또는 sim_robot, RealSense(aligned depth), rokey_interfaces source,
-실기는 봉투 티칭(place --teach view|center).
+실기는 촬영 자세가 없으면 현재 화면의 빈 바구니를 인식해 촬영 자세와 중심을 자동 저장합니다.
+바구니가 보이지 않으면 place는 이동 없이 대기합니다. 수동 티칭: place --teach view|center.
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction

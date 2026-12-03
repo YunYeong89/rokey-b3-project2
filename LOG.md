@@ -1,5 +1,11 @@
 # Implementation log
 
+## 2026-12-03 — Start place without a taught view and detect a green shopping basket
+
+- With auto_locate enabled and no view_joints, place keeps its services alive and retries the worker's shared SAM3 at the stationary current camera view. Successful empty-floor localization atomically saves both the current view joints and center. Missing basket, worker, RGB-D, or controller leaves place waiting; preparation while the view is unknown returns without moving. Camera initialization is deferred until a scan is requested.
+- The worker accepts a missing view only for stationary current-view localization, rejects new action goals during inference, and checks both motion status and joint displacement before accepting the result. Existing taught views and simulation configuration keep their existing behavior. Default real-basket SAM3 instruction is now `green shopping basket`, as requested.
+- Validation: 11 offline basket checks pass, including untaught-view inference, movement rejection, startup persistence, failure preservation and no motion while waiting. Real ROS/controller/CUDA inference is unverified. The empty basket floor must be visible from the stationary startup camera view; this does not search for a basket outside the camera view. Interior size and yaw remain configured manually. Worker and place must be rebuilt/sourced and restarted together.
+
 ## 2026-12-03 — Deduplicate physical inventory objects and update SAM3 instructions
 
 - The reported Pepsi -> Spam repeated movement occurred during inventory. Previously mask IoU suppression was local to one category visit; different categories could observe/count the same stationary shelf object independently.

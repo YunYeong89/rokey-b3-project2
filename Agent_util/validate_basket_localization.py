@@ -52,7 +52,7 @@ def frame():
     depth = np.ones(mask.shape)
     result = SimpleNamespace(masks=mask[None], scores=np.array([.9]), prompts=np.array([0]))
     config = SimpleNamespace(cell=5., support_tol=10., min_support_ratio=.7, yaw=0.,
-                             basket_prompts=['basket', 'open cardboard box'], center=None,
+                             basket_prompts=['green shopping basket'], center=None,
                              view_joints=[0.]*6, size=[200., 200.], auto_locate=True)
     return config, result, depth, (200., 200., 49.5, 39.5), [0., 0., 1000., 0., 180., 0.]
 
@@ -115,13 +115,40 @@ class BasketTests(unittest.TestCase):
         self.assertIn('stationary', response.message)
         self.assertEqual(worker.pipeline.segmenter.detect.call_count, 1)
 
+    def test_untaught_view_is_detected_without_motion_and_motion_invalidates_result(self):
+        config, raw, depth, k, pose = frame()
+        config.view_joints = None
+        worker = object.__new__(Worker)
+        worker.job, worker.state, worker.node = None, 'idle', Mock()
+        worker.node.get_clock.return_value.now.return_value.nanoseconds = 10
+        worker.source = Mock()
+        worker.source.read.return_value = 1, 11, (np.zeros((*depth.shape, 3), np.uint8), depth)
+        worker.robot = Mock()
+        worker.robot.pose.return_value = pose
+        worker.robot.joints.return_value = [1., 2., 3., 4., 5., 6.]
+        worker.robot.call.return_value.status = 0
+        worker.pipeline = SimpleNamespace(segmenter=Mock(), geometry=CameraGeometry())
+        worker.pipeline.segmenter.detect.return_value = raw
+        worker.camera_intrinsics = lambda: k
+        request = Message(command='locate_basket', payload=json.dumps(vars(config)))
+        response = worker.locate_basket(request, Message())
+        self.assertTrue(response.accepted, response.message)
+        self.assertEqual(json.loads(response.message)['view_joints'], [1., 2., 3., 4., 5., 6.])
+        worker.robot.move.assert_not_called()
+        worker.robot.joints.side_effect = [[0.]*6, [3.]*6]
+        response = worker.locate_basket(request, Message())
+        self.assertFalse(response.accepted)
+        self.assertIn('moved', response.message)
+        self.assertFalse(worker.basket_localizing)
+
     def node(self, accepted=True, sim=False):
         config, _, _, _, _ = frame()
         node = object.__new__(Place)
         node.args = SimpleNamespace(config=Path('resource/place_sim.json') if sim else None, motion_timeout=1.)
         node.config, node.located = config, False
         node.RobotCommand = SimpleNamespace(Request=Message)
-        found = dict(center=[600., 50., 5.], prompt='basket', score=.9, floor_support_ratio=.95)
+        found = dict(center=[600., 50., 5.], prompt='basket', score=.9, floor_support_ratio=.95,
+                     view_joints=[1., 2., 3., 4., 5., 6.])
         reply = Message(accepted=accepted, message=json.dumps(found) if accepted else 'no basket mask')
         node.locate_client = Mock()
         node.locate_client.call_async.return_value = SimpleNamespace(done=lambda: True, result=lambda: reply)
@@ -151,6 +178,28 @@ class BasketTests(unittest.TestCase):
         self.assertEqual(path.read_text(), original)
         self.assertIsNone(node.config.center)
         self.assertFalse(node.located)
+
+    def test_startup_learns_view_only_on_success_and_prepare_waits_without_motion(self):
+        path = Path(tempfile.mkdtemp())/'place.json'
+        node = self.node(accepted=False)
+        node.config.view_joints = None
+        with patch('vision_project.place.USER_CONFIG', path), self.assertRaises(ValueError):
+            node.locate_basket()
+        self.assertIsNone(node.config.view_joints)
+        self.assertFalse(path.exists())
+        node.lock, node.robot = Lock(), Mock()
+        response = node.prepare(Message(), Message())
+        self.assertFalse(response.success)
+        self.assertEqual(node.robot.mock_calls, [])
+        node = self.node()
+        node.config.view_joints, node.lock = None, Lock()
+        with patch('vision_project.place.USER_CONFIG', path), patch('vision_project.place.rclpy.ok',
+                                                                  return_value=True, create=True):
+            node.initialize_view()
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved['view_joints'], [1., 2., 3., 4., 5., 6.])
+        self.assertEqual(node.config.view_joints, saved['view_joints'])
+        self.assertEqual(node.config.center, saved['center'])
 
     def test_simulation_never_overwrites_real_place_json(self):
         node = self.node(sim=True)

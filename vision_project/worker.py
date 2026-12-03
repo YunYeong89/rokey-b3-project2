@@ -56,6 +56,7 @@ class Worker(InventoryCheck, GraspDetector):
         self.PlaceItem, self.PreparePlace = PlaceItem, PreparePlace
         self.products = products(args.products)
         self.state, self.job, self.last_feedback = 'idle', None, None
+        self.basket_localizing = False
         self.inventory_node = rclpy.create_node('inventory_check')
         self.executor.add_node(self.inventory_node)
         options = dict(goal_callback=self.accept, cancel_callback=lambda goal: CancelResponse.ACCEPT)
@@ -78,12 +79,18 @@ class Worker(InventoryCheck, GraspDetector):
         if self.job is not None and not (self.job.kind == 'order' and self.state == 'order_next'):
             response.message = 'Worker is not waiting for place preparation'
             return response
+        if getattr(self, 'basket_localizing', False):
+            response.message = 'Basket localization already running'
+            return response
+        self.basket_localizing = True
         try:
             from vision_project.basket import basket_location
             config = SimpleNamespace(**json.loads(request.payload))
             prompts = config.basket_prompts
             motion = self.robot.call('motion/check_motion', self.robot.srv.CheckMotion.Request()).status
-            if motion != 0 or np.max(abs(np.asarray(self.robot.joints())-config.view_joints)) > 1.:
+            joints = np.asarray(self.robot.joints(), float)
+            if motion != 0 or (config.view_joints is not None
+                               and np.max(abs(joints-config.view_joints)) > 1.):
                 raise ValueError('Basket localization requires the stationary taught view pose')
             after = self.node.get_clock().now().nanoseconds
             deadline = time.monotonic()+10.
@@ -100,13 +107,16 @@ class Worker(InventoryCheck, GraspDetector):
             pose, intrinsics = self.robot.pose(), self.camera_intrinsics()
             result = self.pipeline.segmenter.detect(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), prompts)
             found = basket_location(result, depth, intrinsics, pose, self.pipeline.geometry, config)
-            if self.robot.call('motion/check_motion', self.robot.srv.CheckMotion.Request()).status != 0:
+            if (self.robot.call('motion/check_motion', self.robot.srv.CheckMotion.Request()).status != 0
+                    or np.max(abs(np.asarray(self.robot.joints())-joints)) > 1.):
                 raise ValueError('Robot moved during basket localization')
-            found.update(prompt=prompts[found['prompt_index']], stamp_unix=time.time())
+            found.update(prompt=prompts[found['prompt_index']], stamp_unix=time.time(), view_joints=joints.tolist())
             response.accepted, response.message = True, json.dumps(found)
             print(f'Basket located: {found["center"]} mm ({found["prompt"]}, {found["score"]:.2f})', flush=True)
         except Exception as error:
             response.message = str(error)
+        finally:
+            self.basket_localizing = False
         return response
 
     # 수동 입력 · 직접 이동 서비스는 쓰지 않음 (작업은 액션으로만)
@@ -126,7 +136,8 @@ class Worker(InventoryCheck, GraspDetector):
 
     # ------------------------------------------------------------------ 액션 (executor 스레드)
     def accept(self, request):
-        return GoalResponse.ACCEPT if self.job is None and self.state == 'idle' else GoalResponse.REJECT
+        return (GoalResponse.ACCEPT if self.job is None and self.state == 'idle'
+                and not getattr(self, 'basket_localizing', False) else GoalResponse.REJECT)
 
     def run_goal(self, handle):  # GraspDetector.execute(payload)는 집기 실행이라 이름을 구분
         order = isinstance(handle.request, self.PickPlace.Goal)

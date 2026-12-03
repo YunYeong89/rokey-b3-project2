@@ -1,9 +1,9 @@
 {
-  "_note": "Bag placement (mm, deg; controller TCP GripperDA_v1). Teach view_joints with `place --teach view`. auto_locate updates center from SAM3 and depth on each new empty basket; false uses `place --teach center`. User overrides and detected centers: $ROS_HOME/vision_project/place.json. Interior size/yaw remain manual. Default bag walls are pressed down.",
+  "_note": "Bag placement (mm, deg; controller TCP GripperDA_v1). With auto_locate and no view_joints, startup detects a visible empty basket at the stationary current pose and saves that pose as view_joints; waits without moving if not visible. Manual view: `place --teach view`. auto_locate updates center from SAM3 and depth on each new empty basket; false uses `place --teach center`. User overrides and detected centers: $ROS_HOME/vision_project/place.json. Interior size/yaw remain manual. Default bag walls are pressed down.",
   "view_joints": null,
   "center": null,
   "auto_locate": true,
-  "basket_prompts": ["basket", "open cardboard box"],
+  "basket_prompts": ["green shopping basket"],
   "size": [200, 200],
   "yaw": 0.0,
   "wall_height": 0,

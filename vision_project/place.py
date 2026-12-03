@@ -1,6 +1,7 @@
 """place 노드: 봉투 넣을 자리 확인(/place/prepare)과 쥔 상품 넣기(/place/item) (pickplace_sam2 봉투 로직 포팅).
 
-봉투 촬영 자세는 티칭하고, auto_locate이면 새 빈 바구니의 바닥 중심을 worker의 SAM3.1로 인식해 place.json에 저장합니다.
+auto_locate이면 새 빈 바구니의 바닥 중심을 worker의 SAM3.1로 인식해 place.json에 저장합니다.
+촬영 자세가 없으면 시작 시 현재 화면에서 빈 바구니를 찾고, 성공한 현재 관절을 촬영 자세로 함께 저장합니다.
 auto_locate=false이면 티칭한 고정 중심을 사용합니다 (resource/place.json, $ROS_HOME/vision_project/place.json이 덮어씀):
   ros2 run vision_project place --teach view     # 지금 관절 = 봉투 촬영 자세 (카메라가 봉투 바로 위에서 내려다봄)
   ros2 run vision_project place --teach center   # 지금 TCP = 봉투 바닥 중심 (TCP 끝을 바닥 가운데에)
@@ -15,7 +16,7 @@ import math
 import os
 from pathlib import Path
 import sys
-from threading import Lock
+from threading import Lock, Thread
 import time
 from types import SimpleNamespace
 
@@ -352,9 +353,8 @@ class PlacePlanner:
 class Place:
     def __init__(self, args):
         from rokey_interfaces.srv import PlaceItem, PreparePlace, RobotCommand
-        from vision_project.realsense import RosCamera
         self.args, self.config = args, load_config(args.config)
-        if self.config.view_joints is None:
+        if self.config.view_joints is None and not self.config.auto_locate:
             raise SystemExit(f'Bag view not taught: run `ros2 run vision_project place --teach view` ({USER_CONFIG})')
         if self.config.center is None and not self.config.auto_locate:
             raise SystemExit(f'Bag center not taught: use auto_locate=true or `place --teach center` ({USER_CONFIG})')
@@ -367,11 +367,28 @@ class Place:
         self.locate_client = self.node.create_client(RobotCommand, 'place/locate', callback_group=group)
         self.geometry = CameraGeometry(calibration.load())
         self.planner = PlacePlanner(self.config, self.geometry)
-        self.camera = RosCamera()
+        self.camera = None  # Camera startup must not terminate the service while waiting for RGB-D.
         self.placed, self.reserved, self.lock, self.located = [], None, Lock(), False
         self.node.create_service(PreparePlace, 'place/prepare', self.prepare, callback_group=group)
         self.node.create_service(PlaceItem, 'place/item', self.place, callback_group=group)
         print(f'Place: /place/prepare, /place/item; bag center {self.config.center} size {self.config.size}', flush=True)
+        if self.config.view_joints is None:
+            print('Place: waiting to detect an empty basket in the current camera view; no search motion', flush=True)
+            Thread(target=self.initialize_view, name='basket-startup', daemon=True).start()
+
+    def initialize_view(self):
+        """Learn an untaught view only after a stationary current-view detection succeeds."""
+        last_error = None
+        while rclpy.ok() and self.config.view_joints is None:
+            try:
+                with self.lock:
+                    if self.config.view_joints is None:
+                        self.locate_basket()
+            except Exception as error:
+                if str(error) != last_error:
+                    last_error = str(error)
+                    print(f'Place waiting for basket: {error}', flush=True)
+                time.sleep(5.)
 
     def item(self, pid):
         if pid not in self.products:
@@ -383,6 +400,10 @@ class Place:
 
     def prepare(self, request, response):
         with self.lock:
+            if self.config.view_joints is None:
+                response.success = False
+                response.message = 'Waiting for an empty basket visible in the current camera view'
+                return response
             bag = None
             try:
                 if request.new_bag:
@@ -418,6 +439,9 @@ class Place:
 
     def scan(self):
         self.move_empty(self.config.view_joints)
+        if self.camera is None:
+            from vision_project.realsense import RosCamera
+            self.camera = RosCamera()
         after = self.node.get_clock().now().nanoseconds+int(self.config.settle*1e9)
         deadline = time.monotonic()+10.
         while True:
@@ -464,11 +488,19 @@ class Place:
         path = (USER_CONFIG.with_name('place_sim.json') if self.args.config is not None
                 and Path(self.args.config).name == 'place_sim.json' else USER_CONFIG)
         saved = json.loads(path.read_text()) if path.exists() else {}
+        view = None
+        if self.config.view_joints is None:
+            view = np.asarray(found['view_joints'], float)
+            if view.shape != (6,) or not np.isfinite(view).all():
+                raise ValueError('Basket localization returned invalid view joints')
+            saved['view_joints'] = view.tolist()
         saved.update(center=center.tolist(), basket_detection=found)
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(saved, indent=2, ensure_ascii=False)+'\n')
         temporary.replace(path)
+        if view is not None:
+            self.config.view_joints = view.tolist()
         self.config.center, self.located = center.tolist(), True
         print(f'Basket center updated: {self.config.center} mm -> {path}', flush=True)
 
