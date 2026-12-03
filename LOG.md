@@ -1,5 +1,11 @@
 # Implementation log
 
+## 2026-12-03 — CUDA-only package; SAM3.1 under bfloat16 autocast
+
+- On the Ubuntu CUDA container every pick failed at the first detection with `mat1 and mat2 must have the same dtype, but got BFloat16 and Float` (the worker skipped each product, so the arm only went SCAN_J <-> HOME_J). Parts of the SAM3 model cast features to bfloat16 and expect the upstream inference setting. `model/sam3/runtime.py` `Sam3Detector.precision()` wraps `set_image` and `set_text_prompt` in `torch.autocast('cuda', dtype=torch.bfloat16)`.
+- The package runs on CUDA only (Ubuntu): `--device` choices `cuda` (default) / `cpu` (offline debugging), no MPS/auto selection; `DetectionPipeline` stops with a clear error when CUDA is unavailable. SAM3 default device `cuda`. Grasp backends receive the same device.
+- Validation: `agent_test/test_pick_place.py` 7 checks pass. Not run on CUDA here.
+
 ## 2026-12-03 — `robot.launch.py sim:=true` for the MuJoCo sim_robot; container rokey_interfaces mount
 
 - `resource/place_sim.json`: bag pose of the simulation box (simulation branch `sim_robot`, scene `place_box`): floor center (0, 550, 5) mm in the robot base frame, 300 x 240 mm inside, `view_joints` [85.38, 21.17, 42.38, -0.19, 117.73, 85.76] put the color camera 550 mm above the floor looking straight down with the real hand-eye mount (package `ModelKinematics` IK). Not the package default (`place.json` stays untaught), so the real robot never uses it.

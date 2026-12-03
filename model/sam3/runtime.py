@@ -1,4 +1,5 @@
 """Local SAM3.1 text-prompt detector, with one shared image encoding per RGB frame."""
+from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
 import os
@@ -24,9 +25,8 @@ class Detection:
 class Sam3Detector:
     """SAM3-native grounding; no external CLIP selector or DINO model is constructed."""
 
-    def __init__(self, checkpoint=CHECKPOINT, device='auto', confidence=.5):
-        self.device = device if device != 'auto' else (
-            'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu')
+    def __init__(self, checkpoint=CHECKPOINT, device='cuda', confidence=.5):
+        self.device = device
         self.checkpoint = Path(checkpoint)
         if not self.checkpoint.is_file():
             raise FileNotFoundError(f'SAM3 checkpoint not found: {self.checkpoint}')
@@ -68,13 +68,15 @@ class Sam3Detector:
         key = (rgb.shape, hashlib.blake2b(np.ascontiguousarray(rgb).tobytes(), digest_size=16).digest())
         if self._image_key != key:
             # PIL avoids the upstream processor's CHW interpretation of NumPy shape.
-            self._state = self.processor.set_image(Image.fromarray(rgb))
+            with self.precision():
+                self._state = self.processor.set_image(Image.fromarray(rgb))
             self._predictions.clear(); self._image_key = key; self.image_encodings += 1
         masks, boxes, scores, ids = [], [], [], []
         for index, prompt in enumerate(prompts):
             if prompt not in self._predictions:
                 self.processor.reset_all_prompts(self._state)
-                result = self.processor.set_text_prompt(prompt, self._state)
+                with self.precision():
+                    result = self.processor.set_text_prompt(prompt, self._state)
                 if not torch.isfinite(result['masks_logits']).all():
                     raise RuntimeError('Nonfinite SAM3 mask probabilities')
                 m = result['masks'].detach().cpu().numpy().reshape(-1, *rgb.shape[:2]).astype(bool)
@@ -98,6 +100,11 @@ class Sam3Detector:
                 keep.append(int(i))
         keep = np.asarray(keep, int)
         return Detection(m[keep], b[keep], s[keep], p[keep])
+
+    def precision(self):
+        """CUDA: bfloat16 autocast like the upstream SAM3 inference (parts of the model cast to bfloat16 and fail
+        against float32 weights without it: 'mat1 and mat2 must have the same dtype'). cpu (debug only): float32."""
+        return torch.autocast('cuda', dtype=torch.bfloat16) if str(self.device).startswith('cuda') else nullcontext()
 
     def __call__(self, rgb):
         if not self.instruction:

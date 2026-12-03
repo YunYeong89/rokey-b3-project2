@@ -72,8 +72,9 @@ class DetectionPipeline:
     def __init__(self, args, geometry=None):
         import torch
         self.args = args
-        self.device = args.device if args.device != 'auto' else (
-            'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu')
+        self.device = args.device
+        if self.device == 'cuda' and not torch.cuda.is_available():
+            raise RuntimeError('CUDA is not available (container needs --gpus all and the NVIDIA runtime)')
         self.geometry = geometry or CameraGeometry()
         self.instruction, self.parent, self.region = args.instruction, None, None
         self.map_recorded = False
@@ -426,7 +427,8 @@ def create_parser():
                              '(no upper categories, CLIP or second detection); sam2/fastsam: category hierarchy.')
     parser.add_argument('--variant', help='Default: sam2.1_small or FastSAM-s.')
     parser.add_argument('--instruction', '--object', dest='instruction')
-    parser.add_argument('--device', choices=('auto', 'cuda', 'mps', 'cpu'), default='auto')
+    parser.add_argument('--device', choices=('cuda', 'cpu'), default='cuda',
+                        help='The package runs on CUDA (Ubuntu); cpu only for offline debugging.')
     parser.add_argument('--headless', action='store_true')
     parser.add_argument('--display-hz', type=float, default=30)
     parser.add_argument('--clip-model', default='ViT-B/32')
