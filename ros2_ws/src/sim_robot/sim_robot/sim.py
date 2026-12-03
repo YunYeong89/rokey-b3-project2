@@ -24,6 +24,10 @@ MAX_PATH, SPEED, MIN_MOVE = 64, .5, 1.  # sim/teleop.py ArmShm and move_duration
 TCP_OFFSET = 237.5  # mm, GripperDA_v1 along the flange z
 JOINTS = [f'joint_{i}' for i in range(1, 7)]
 RG2_MAX = 110.  # mm, RG2 opening at gripper command 0
+# Arm shapes (J2..J6 deg) tried with J1 turned toward the target when the IK from the current joints fails, like
+# the controller's solution spaces: home, scan pose, top-down bag view, low reach
+SHAPES = np.radians([[0, 90, 0, 90, 90], [-54.91, 85.55, 0, 90, 90], [21.17, 42.38, -.19, 117.73, 85.76],
+                     [30, 60, 0, 90, 90], [-20, 110, 0, 60, 90]])
 
 
 def attach(name):
@@ -89,6 +93,8 @@ class Kinematics:
         self.qadr, self.dadr = [j.qposadr[0] for j in joints], [j.dofadr[0] for j in joints]
         self.lo, self.hi = np.array([j.range for j in joints]).T
         self.flange = self.model.body('link_6').id
+        home = self.tcp(np.r_[0., SHAPES[0]])
+        self.azimuth0 = np.arctan2(home[1, 3], home[0, 3])  # TCP azimuth of J1 = 0
 
     def tcp(self, q):
         """base <- controller TCP (4x4, mm) of the joints q (rad)"""
@@ -111,7 +117,18 @@ class Kinematics:
         return T
 
     def ik(self, posx, seed, iters=300):
-        """Joints (rad) reaching the controller pose posx from the seed, or None"""
+        """Joints (rad) reaching posx: from the seed, else the solution nearest the seed among the arm shapes turned
+        toward the target (the controller solves every solution space, not only near the current joints)"""
+        q = self.solve(posx, seed, iters)
+        if q is not None:
+            return q
+        target = self.matrix(posx)
+        turn = np.arctan2(target[1, 3], target[0, 3])-self.azimuth0
+        found = [q for shape in SHAPES for j1 in (turn, turn+np.pi)
+                 if (q := self.solve(posx, np.r_[np.arctan2(np.sin(j1), np.cos(j1)), shape], iters)) is not None]
+        return min(found, key=lambda q: abs(q-np.asarray(seed)).sum()) if found else None
+
+    def solve(self, posx, seed, iters):
         target = self.matrix(posx)
         flange = target[:3, 3]/1000-target[:3, 2]*TCP_OFFSET/1000
         goal, current, inverse, delta = np.empty(4), np.empty(4), np.empty(4), np.empty(4)
@@ -143,7 +160,7 @@ class Kinematics:
         path, q = [], np.array(start, float)
         for s in np.linspace(0, 1, n+1)[1:]:
             pose = (a[:3, 3]+s*(b[:3, 3]-a[:3, 3])).tolist()+slerp(s).as_euler('ZYZ', degrees=True).tolist()
-            q = self.ik(pose, q)
+            q = self.solve(pose, q, 300)  # continuous: each step from the previous one, never another arm shape
             if q is None:
                 return None
             path.append(q)

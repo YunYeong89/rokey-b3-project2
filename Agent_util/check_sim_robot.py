@@ -82,7 +82,13 @@ def check_ik():
     mid = kin.tcp(path[len(path)//2])[:3, 3]
     start = kin.tcp(HOME)[:3, 3]
     assert abs(mid[1]-start[1]) < .5 and abs(mid[2]-start[2]) < .5  # straight along x
-    print(f'PASS IK round trip and straight line ({len(path)} waypoints)')
+    # release pose over the simulation box: reachable from HOME_J and from the bag view alike (all arm shapes)
+    view = np.radians([85.38, 21.17, 42.38, -0.19, 117.73, 85.76])
+    pose = kin.posx(view)
+    pose[2] -= 150
+    a, b = kin.ik(pose, HOME), kin.ik(pose, view)
+    assert a is not None and b is not None and np.allclose(kin.posx(a)[:3], pose[:3], atol=.1)
+    print(f'PASS IK round trip, straight line ({len(path)} waypoints), seed-independent IK over the box')
 
 
 class FakeSim:
