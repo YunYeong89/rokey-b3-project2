@@ -1,5 +1,9 @@
 # Implementation log
 
+## 2026-12-03 — Use box as the SAM3 placement-container instruction
+
+- Changed the default detection instruction from `basket` to `box` at the user's request. Search motions, HOME +150 mm, and confidence retry remain unchanged.
+
 ## 2026-12-03 — Use only basket as the SAM3 basket instruction
 
 - Changed the default basket prompt to `basket` and removed green-specific fallback prompts, including the worker's hardcoded defaults. With no fallback configured, a missed detection retries `basket` at the existing basket-only confidence threshold directly. HOME +150 mm and the subsequent search motions remain unchanged.
