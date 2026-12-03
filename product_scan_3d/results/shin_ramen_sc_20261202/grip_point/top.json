@@ -1,0 +1,54 @@
+{
+  "product_id": "shin_ramen_sc",
+  "unit": "mm",
+  "frame": "product: origin bottom centre, x front, y across, z up",
+  "cm": [
+    -0.0,
+    -0.0,
+    60.87
+  ],
+  "height": 108.21,
+  "size": [
+    101.04,
+    101.04,
+    108.21
+  ],
+  "grasp": "none",
+  "reason": "top grasp: too thick front to back",
+  "product_frame_in_mesh": {
+    "origin_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "x": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "y": [
+      0.0,
+      1.0,
+      0.0
+    ],
+    "z": [
+      0.0,
+      0.0,
+      1.0
+    ]
+  },
+  "assumption": "Uniform density, product upright at rest. Grip point is the pad centre. Shelf, neighbours and robot reach are not checked.",
+  "source": "results/shin_ramen_sc_20261202/merge/mesh.ply",
+  "gripper": {
+    "max_open_m": 0.11,
+    "min_open_m": 0.0,
+    "finger_reach_m": 0.05,
+    "pad_length_m": 0.0298,
+    "pad_width_m": 0.0202,
+    "open_margin_m": 0.005,
+    "palm_margin_m": 0.002,
+    "contact_gap_m": 0.003,
+    "floor_margin_m": 0.005,
+    "model": "rg2"
+  }
+}

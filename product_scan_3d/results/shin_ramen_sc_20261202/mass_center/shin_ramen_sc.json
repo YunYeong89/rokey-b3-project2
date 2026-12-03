@@ -1,0 +1,29 @@
+{
+  "mesh": "results/shin_ramen_sc_20261202/merge/mesh.ply",
+  "model": "solid",
+  "centre_of_mass_m": [
+    -8.227650723233209e-19,
+    -1.689617801541947e-19,
+    0.06086727880615035
+  ],
+  "height_above_bottom_m": 0.06086727880615035,
+  "height_ratio": 0.562467988911653,
+  "offset_from_box_centre_m": [
+    -8.227650723233209e-19,
+    -1.689617801541947e-19,
+    0.006759951806150355
+  ],
+  "volume_m3": 0.0005871606972799138,
+  "size_m": [
+    0.1010433424,
+    0.1010433424,
+    0.108214654
+  ],
+  "up": [
+    0.0,
+    0.0,
+    1.0
+  ],
+  "notes": [],
+  "assumption": "Uniform density inside the exterior mesh. The real contents, air and packaging are unknown."
+}
