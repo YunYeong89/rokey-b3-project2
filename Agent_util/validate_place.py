@@ -149,11 +149,13 @@ class PlaceTests(unittest.TestCase):
             self.assertGreaterEqual(pose[2], config.center[2]+200.+config.gripper_below+config.rim_margin-1e-6)
             self.assertGreater(drop, 100.)
 
-    def test_drinks_stack_on_lying_drinks_with_only_the_weight_and_fragile_rules(self):
+    def test_stacking_rules_only_when_enabled(self):
         config, *_ = setup()
         x, y = np.meshgrid(np.arange(-150, 150, 2.5), np.arange(430, 670, 2.5))
         points = np.c_[x.ravel(), y.ravel(), np.full(x.size, config.center[2])]
         pepsi = Item('pepsi', 370., 66., 66., 122.)
+        self.assertFalse(config.stack_rules)  # default: heaviest first, so no stacking-order rule
+        config.stack_rules = True
         for under, allowed in ((dict(pid='cola', weight=370., fragile=False), True),     # same weight: on top
                                (dict(pid='cider', weight=265., fragile=False), False),   # heavier on lighter
                                (dict(pid='cup_ramen', weight=80., fragile=True), False)):
@@ -165,6 +167,7 @@ class PlaceTests(unittest.TestCase):
 
     def test_moves_a_bag_object_to_make_room_unless_disabled(self):
         config, *_ = setup()
+        config.min_support_ratio = .7  # with the default 0 the box would simply be stacked on the object
         u, v = np.meshgrid(np.arange(-150, 150, 2.5), np.arange(-120, 120, 2.5))
         z = np.where((abs(u) < 30) & (abs(v) < 30), 80., 0.)
         bag = BasketMap(np.c_[u.ravel(), v.ravel()+550., z.ravel()+config.center[2]], config)
@@ -189,6 +192,7 @@ class PlaceTests(unittest.TestCase):
         wall = Spot(0., 550.+config.size[1]/2-25., 0, 0, 0, 0, 0., 132., 76., False)
         self.assertTrue(any(planner.hand_fits(pose, width) for _, pose in lying_options(config, middle, item, held)))
         self.assertFalse(any(planner.hand_fits(pose, width) for _, pose in lying_options(config, wall, item, held)))
+        self.assertEqual(len(planner.camera_geoms) > 0, True)  # wrist camera / bracket are left out of the wall check
 
     def test_rigid_box_goes_in_vertically_and_drops_over_the_wall_only_without_an_in_box_spot(self):
         config, bag, *_ = setup()  # sim box rim 75 mm: rigid box
@@ -212,6 +216,40 @@ class PlaceTests(unittest.TestCase):
             else:
                 self.assertIn('No collision-free place path', reply.message)
                 self.assertNotIn('wall_drop', modes)
+
+    def test_second_cola_fits_by_stacking_or_lifting_instead_of_no_room(self):
+        config = load_config()
+        config.center, config.yaw, config.wall_height = [550., -60., 0.], 0., 200.  # 200 x 150 x 200 rigid box
+        planner = PlacePlanner(config, CameraGeometry(calibration.load()))
+        node = object.__new__(Place)
+        node.config, node.planner = config, planner
+        cola = Item('cola', 370., 66., 66., 122.)
+        u, v = np.meshgrid(np.arange(-100, 100, 2.), np.arange(-75, 75, 2.))
+        lying = (abs(u+60) < 33) & (abs(v) < 61)  # first cola lying across the box near one short wall
+        z = np.where(lying, np.sqrt(np.clip(33**2-(u+60)**2, 0, None))+33, 0.)
+        points = np.c_[u.ravel()+550., v.ravel()-60., z.ravel()]
+        placed = [Placed('cola', 490., -60., 76., 132., 0., 66., 370., False)]
+        for stacking in (True, False):
+            config.stacking = stacking
+            bag = BasketMap(points, config, placed=placed)
+            spot = None
+            for limit in config.fill:
+                bag.fill_limit = limit
+                node.configure(bag, cola, 'lying')
+                spot = bag.plan(lying_item(cola)).spot
+                if spot:
+                    break
+            self.assertIsNotNone(spot, f'stacking {stacking}')
+            if stacking:  # the lowest release wins: beside the can lifted, or on the can
+                self.assertLessEqual(spot.base+spot.lift, 66.+1.)
+            else:  # beside it on the floor, lifted until the open fingers clear the walls and the first can
+                self.assertEqual(spot.base, 0.)
+                self.assertGreater(spot.lift, 0.)
+                held = SimpleNamespace(approach=[0., 0., 0.], center_offset=47., grasp_height=61., face_width=66.)
+                width = release_width(config, 66.)
+                self.assertTrue(any(planner.hand_fits(pose, width) for _, pose in lying_options(config, spot, cola, held)))
+                for drop, _ in lying_options(config, spot, cola, held):
+                    self.assertGreaterEqual(drop, spot.lift)
 
     def test_droppable_follows_the_branch_rule(self):
         config = load_config()

@@ -1,5 +1,20 @@
 # Implementation log
 
+## 2026-12-03 — Lift the release instead of 'No room', re-measure the basket from above
+
+- 'No room in the bag for cola' on the second cola: in the 200 x 150 x 200 box the vertical RG2 opened to 76 mm cleared the walls only at the exact center, and the finger ring rejected spots next to the first can, so the first can went to the center and nothing else fitted (stacking on its round top also failed the support ratio).
+- `BasketMap._find_oriented` no longer rejects spots for neighbors or walls: `Spot.lift` = z raise so the fingertips clear the ring around the spot (finger_clearance + finger_safety), and the box `fits` hook (`Place.configure` -> `wall_lift`, binary search on 10 mm) raises it until the gripper clears the walls, at most to the rim / fill line. Among spots the lowest release (base + lift) wins, then the nearest. `lying_options` adds the lift and reports it in the drop.
+- User decision (heaviest items go in first; rolling or pressing inside is fine): `min_support_ratio` 0, `stack_rules` false (fragile / heavier-on-lighter checks only when enabled).
+- `hand_fits` ignores the wrist camera and its bracket (`hand_bracket`, `hand_wrist_camera_link`) during place; only the RG2 is checked against the walls.
+- `Place.refine_basket`: after the search finds the basket, the camera goes straight above the found center (`basket_refine_height_mm` 500 above the floor, image width along the long side) and the basket is localized again (center, yaw, floor, rim; size stays 200 x 150); that pose becomes view_joints. If that view cannot be reached or the second detection fails, the first result stays.
+- Checks: validate_place 24 OK (second cola: lowest release; with stacking off it goes on the floor beside the first can lifted 30 mm), validate_basket_localization 23 OK (refine pose straight down above the center, fallback), continuous 13, grasp 16 OK. Not run on the robot.
+
+## 2026-12-03 — Faster move to the frontal observation pose
+
+- The move from SCAN_J to the axis-aligned frontal observation pose is a single joint target, so `move_path` fell back to `move`, which ignored the speed scale. `ObservationRobot.move(joints, speed)` now scales like the splines (vel x s, acc x s^2) and `move_path` passes it on.
+- New `--observe-speed` (default 2): that move runs at 60 deg/s, 80 deg/s^2 on the worker's normal profile (30 deg/s, 20 deg/s^2). Other worker motions are unchanged.
+- Agent_util/validate_basket_localization.py checks the single-target move at speed 2 (22 OK; place 23, continuous 13, grasp 16 OK).
+
 ## 2026-12-03 — Place at the normal speed
 
 - The place node's robot now runs at `NORMAL_VELOCITY`/`NORMAL_ACC` (30 deg/s, 20 deg/s^2) instead of 15 deg/s, 5 deg/s^2 for every motion (transfer, return, scans, HOME, rearranging).

@@ -238,6 +238,7 @@ class Spot:
     du: float         # 봉투 가로(u) 방향으로 차지하는 길이 (여유 포함)
     dv: float
     rotated: bool     # False: 상품 긴 변이 봉투 가로(u) / True: 세로(v)
+    lift: float = 0.  # 받침면 위로 더 올려 놓는 높이 (mm): 손가락 · 손이 옆 물건 · 벽에 걸리지 않게
 
 
 @dataclass
@@ -271,7 +272,7 @@ class Plan:
 
 
 class BasketMap:
-    fits = None         # fits(item, spot) -> bool: 이 자리만 (단단한 상자: 손이 벽에 안 닿는 자리)
+    fits = None         # fits(item, spot) -> 올려 놓을 높이 (mm, >= spot.lift) 또는 None (이 자리는 안 됨)
     allow_moves = True  # 단단한 상자에서는 안의 물건을 옮겨 자리를 만들지 않음
 
     def __init__(self, points, config, camera=None, placed=()):
@@ -503,32 +504,47 @@ class BasketMap:
             ring = np.maximum.reduce([rows[:ni, :nj].max(axis=(-2, -1)), rows[cu+r:cu+r+ni, :nj].max(axis=(-2, -1)),
                                       cols[r:r+ni, :nj].max(axis=(-2, -1)),
                                       cols[r:r+ni, cv+r:cv+r+nj].max(axis=(-2, -1))])
-        finger_tip = base+item.height-c.pick_depth+c.drop_clearance  # 놓을 때 손가락 끝 높이
+        # 손가락 끝이 둘레 물건보다 finger_safety 위에 오게 올림 (자리를 버리지 않고 z를 조절)
+        finger_tip = base+item.height-c.pick_depth+c.drop_clearance
+        lift = np.maximum(ring+c.finger_safety-finger_tip, 0.)
         ok = ((unknown <= c.max_unknown_ratio*cu*cv) & (support >= c.min_support_ratio)
-              & (base+item.height <= self.fill_limit) & (on_floor | c.stacking)
-              & (ring <= np.maximum(finger_tip-c.finger_safety, 0.)+1e-6))
+              & (base+item.height <= self.fill_limit) & (on_floor | c.stacking))
         inside = np.zeros_like(ok)
         inside[m:self.nu-m-cu+1, m:self.nv-m-cv+1] = True
         i0, j0 = np.nonzero(ok & inside)
         if not len(i0):
             return None
-        level = np.round(base[i0, j0]/10.)
         corner = np.minimum(i0-m, self.nu-m-(i0+cu))+np.minimum(j0-m, self.nv-m-(j0+cv))
         sx, sy = self._to_xy((i0+cu/2)*self.cell-self.length/2, (j0+cv/2)*self.cell-self.width/2)
         near = np.round(np.hypot(sx, sy)/10.)  # 로봇 받침 축에서 거리 (1 cm)
-        for k in np.lexsort((j0, corner, i0, near, level)):  # 낮은 받침면 -> 로봇에 가까운 자리 -> 구석
+        highest = max(getattr(c, 'wall_height', 0.), self.fill_limit)  # 상품 바닥을 이보다 높이 올리지는 않음
+        best, checked = None, 0
+        # 놓는 높이(받침면 + 올림)가 낮은 자리 -> 로봇에 가까운 자리 -> 구석
+        for k in np.lexsort((j0, corner, i0, near, base[i0, j0])):
             a, b = int(i0[k]), int(j0[k])
+            if best is not None and (round(base[a, b]/10.) > best[0][0] or best[1].lift == 0. or checked > 150):
+                break  # nothing later can be released lower
             if not self._stack_allowed(item, a, b, cu, cv, float(base[a, b])):
                 continue
-            spot = Spot(float(sx[k]), float(sy[k]), a, b, cu, cv, float(base[a, b]), cu*self.cell, cv*self.cell, rotated)
-            if self.fits is not None and not self.fits(item, spot):
+            spot = Spot(float(sx[k]), float(sy[k]), a, b, cu, cv, float(base[a, b]), cu*self.cell, cv*self.cell, rotated,
+                        float(lift[a, b]))
+            if self.fits is not None:
+                checked += 1
+                raised = self.fits(item, spot)
+                if raised is None:
+                    continue
+                spot.lift = float(raised)
+            if spot.base+spot.lift > highest+1e-6:
                 continue
-            return (float(level[k]), float(near[k]), int(corner[k])), spot
-        return None
+            score = (round((spot.base+spot.lift)/10.), float(near[k]), int(corner[k]))
+            if best is None or score < best[0]:
+                best = score, spot
+        return best
 
     def _stack_allowed(self, item, a, b, cu, cv, base):
-        """받침이 되는 넣은 물건 중 깨지기 쉬운 것(아주 가벼운 상품은 예외) / 더 가벼운 것이 있으면 안 됨"""
-        if base <= self.c.occupied_height or not self.placed:
+        """받침이 되는 넣은 물건 중 깨지기 쉬운 것(아주 가벼운 상품은 예외) / 더 가벼운 것이 있으면 안 됨
+        (stack_rules=false면 검사하지 않음: 무거운 순으로 넣으므로 구르거나 눌려도 됨)"""
+        if not self.c.stack_rules or base <= self.c.occupied_height or not self.placed:
             return True
         area = np.zeros((self.nu, self.nv), bool)
         area[a:a+cu, b:b+cv] = True

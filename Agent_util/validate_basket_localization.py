@@ -275,11 +275,12 @@ class BasketTests(unittest.TestCase):
         self.assertFalse(path.exists())
         node = self.node()
         node.config.view_joints = None
-        node.robot, node.planner, node.move_empty = Mock(), Mock(), Mock()
+        node.robot, node.planner, node.move_empty, node.refine_basket = Mock(), Mock(), Mock(), Mock()
         node.planner.basket_views.return_value = [np.zeros(6)]
         with patch('vision_project.place.USER_CONFIG', path):
             node.search_basket()
         node.move_empty.assert_not_called()
+        node.refine_basket.assert_called_once()
         saved = json.loads(path.read_text())
         self.assertEqual(saved['view_joints'], [1., 2., 3., 4., 5., 6.])
         self.assertEqual(node.config.view_joints, saved['view_joints'])
@@ -288,6 +289,7 @@ class BasketTests(unittest.TestCase):
     def test_search_checks_moves_and_stops_after_first_success(self):
         node = self.node()
         node.robot, node.planner, node.move_empty, node.locate_basket = Mock(), Mock(), Mock(), Mock()
+        node.refine_basket = Mock()
         views = [np.zeros(6), np.ones(6), np.ones(6)*2]
         node.planner.basket_views.return_value = views
         node.locate_basket.side_effect = [ValueError('Basket not localized: no SAM3 basket mask'), None]
@@ -295,12 +297,34 @@ class BasketTests(unittest.TestCase):
         self.assertEqual(node.locate_basket.call_count, 2)
         np.testing.assert_array_equal(node.move_empty.call_args.args[0], views[1])
         node.locate_basket.assert_called_with(current_view=True)
+        node.refine_basket.assert_called_once()  # re-measure only after the first success
         node.locate_basket.reset_mock(side_effect=True)
         node.move_empty.reset_mock()
         node.locate_basket.side_effect = ValueError('worker unavailable')
         with self.assertRaisesRegex(ValueError, 'worker unavailable'):
             node.search_basket()
         node.move_empty.assert_not_called()
+
+    def test_refine_goes_straight_above_the_found_center_and_measures_again(self):
+        node = self.node()
+        node.config.center, node.config.yaw, node.config.view_joints = [520., -40., 5.], 30., [0.]*6
+        node.robot, node.planner, node.move_empty, node.locate_basket = Mock(), Mock(), Mock(), Mock()
+        node.robot.joints.return_value = [0.]*6
+        node.planner.solutions.return_value = [np.full(6, .1), np.full(6, .2)]
+        node.move_empty.side_effect = [RuntimeError('No collision-free bag observation/home path: x'), None]
+        with patch('vision_project.place.time.sleep'):
+            node.refine_basket()
+        camera = node.planner.solutions.call_args.args[0]
+        np.testing.assert_allclose(camera[:3, 3]*1000, [520., -40., 5.+node.config.basket_refine_height_mm])
+        np.testing.assert_allclose(camera[:3, 2], [0., 0., -1.], atol=1e-12)  # straight down
+        np.testing.assert_allclose(camera[:3, 0], [np.cos(np.radians(30.)), np.sin(np.radians(30.)), 0.])  # long side
+        np.testing.assert_allclose(node.move_empty.call_args.args[0], np.degrees(np.full(6, .2)))  # next solution
+        node.locate_basket.assert_called_once_with(current_view=True)
+        node.planner.solutions.return_value, node.move_empty.side_effect = [], None
+        node.locate_basket.reset_mock()
+        with patch('vision_project.place.time.sleep'):
+            node.refine_basket()  # no view above: keep the first detection
+        node.locate_basket.assert_not_called()
 
     def test_order_preparation_searches_only_until_basket_is_localized(self):
         node = self.node()
@@ -370,6 +394,13 @@ class BasketTests(unittest.TestCase):
             ObservationRobot.start_spline(robot, np.zeros((2, 6)), speed)
             request = robot.clients['motion/move_spline_joint'].call_async.call_args.args[0]
             self.assertEqual((request.vel[0], request.acc[0]), expected)
+        # worker: the move to the frontal observation pose (one joint target) at --observe-speed 2
+        robot = SimpleNamespace(velocity=float(NORMAL_VELOCITY), acceleration=float(NORMAL_ACC), motion_timeout=1.,
+                                call=Mock(), srv=SimpleNamespace(MoveJoint=SimpleNamespace(Request=Message)))
+        robot.move = lambda joints, speed=1.: ObservationRobot.move(robot, joints, speed)
+        ObservationRobot.move_path(robot, np.zeros((1, 6)), 2.)
+        request = robot.call.call_args.args[1]
+        self.assertEqual((request.vel, request.acc), (60., 80.))
 
     def test_worker_carries_the_grasped_item_to_home_plus_150mm_not_home(self):
         from vision_project.robot import home_lift

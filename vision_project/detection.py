@@ -241,7 +241,7 @@ class GraspDetector(ObjectDetector):
                                 self.pipeline.geometry.base_camera(pose), 'selected_stage2')
                             self.target_label = result.labels[index]
                         self.grip(self.selected.gap*1000)
-                        self.robot.move_path(self.selected.pre)
+                        self.robot.move_path(self.selected.pre, getattr(self.args, 'observe_speed', 1.))
                         self.settle_after_motion('grasp_refine')
                         return bgr, 'At centered pre-grasp observation; waiting for fresh RGB-D to refine the grasp'
                     self.plan_joints = joints.copy()

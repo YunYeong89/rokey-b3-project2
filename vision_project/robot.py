@@ -301,9 +301,10 @@ class ObservationRobot:
     def joints(self):
         return np.array(self.call('aux_control/get_current_posj', self.srv.GetCurrentPosj.Request()).pos)
 
-    def move(self, joints):
-        request = self.srv.MoveJoint.Request(pos=list(map(float, joints)), vel=self.velocity, acc=self.acceleration,
-                                             mode=0, sync_type=0, radius=0.)
+    def move(self, joints, speed=1.):
+        """Joint move (deg); speed is a time scale like move_path: vel x speed, acc x speed^2"""
+        request = self.srv.MoveJoint.Request(pos=list(map(float, joints)), vel=self.velocity*speed,
+                                             acc=self.acceleration*speed**2, mode=0, sync_type=0, radius=0.)
         self.call('motion/move_joint', request, timeout=self.motion_timeout)
 
     def move_line(self, pose):
@@ -354,7 +355,7 @@ class ObservationRobot:
             raise ValueError('Joint path must contain finite waypoints')
         path = path[np.r_[True, abs(np.diff(path, axis=0)).max(1) > 1e-10]]
         if len(path) == 1:
-            return self.move(np.degrees(path[0]))
+            return self.move(np.degrees(path[0]), speed)
         future = self.start_spline(path, speed)
         deadline = time.monotonic()+self.motion_timeout
         try:

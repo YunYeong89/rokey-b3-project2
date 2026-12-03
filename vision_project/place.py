@@ -23,6 +23,7 @@ from pathlib import Path
 import sys
 from threading import Lock
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 import warnings
 
@@ -188,15 +189,16 @@ def lying_options(c, spot, item, held, support=None):
     돌린 자세도 (feature/pickplaceLLM _box_poses)."""
     across, depth = held_sides(item, held.face_width)
     a = math.radians(c.yaw+(90. if spot.rotated else 0.)+(0. if item.height >= across else 90.))
-    support = c.center[2]+spot.base+c.release_clearance if support is None else support
+    nominal = c.center[2]+spot.base+c.release_clearance
+    support = nominal+getattr(spot, 'lift', 0.) if support is None else support  # spot.lift: z 올림 (BasketMap)
     center = np.array([spot.x, spot.y, support+depth/2])
     options = []
     for turn in np.radians((0., 180.)+((90., 270.) if abs(item.height-across) < 3. else ())):
         axis = np.array([math.cos(a+turn), math.sin(a+turn), 0.])
         tcp = center-(item.height/2-held.grasp_height)*axis-[0., 0., held.center_offset]
-        drop = max(support-tcp[2], 0.)
-        tcp[2] += drop
-        options.append((drop, down_pose(tcp, math.degrees(a+turn)+90.)))
+        raised = max(support-tcp[2], 0.)
+        tcp[2] += raised
+        options.append((support-nominal+raised, down_pose(tcp, math.degrees(a+turn)+90.)))
     return options
 
 
@@ -330,17 +332,24 @@ class PlacePlanner:
         return scene
 
     def hand_fits(self, pose, width):
-        """단단한 상자: 이 놓는 자세에서 손(RG2)이 벽과 box_hand_margin 이상 떨어지나 — 쥔 폭부터 벌린 폭까지
-        (닫을수록 손가락이 앞으로 길어지므로 둘 다, main box_walls.hand_fits)"""
+        """단단한 상자: 이 놓는 자세에서 그리퍼(RG2 손가락 · 몸통)가 벽과 box_hand_margin 이상 떨어지나 — 쥔 폭부터 벌린
+        폭까지 (닫을수록 손가락이 앞으로 길어지므로 둘 다, main box_walls.hand_fits). 손목 카메라 · 브래킷은 넣는
+        동안 벽 위로 지나가므로 보지 않음."""
         if self.walls is None:
             self.walls = self.scene(walls_only=True)
+            model = self.walls.model
+            self.camera_geoms = np.flatnonzero(np.isin(
+                [model.body(b).name for b in model.geom_bodyid], ['hand_bracket', 'hand_wrist_camera_link']))
         tcp = pose_matrix(*pose)
         tcp[:3, 3] /= 1000
         tcp = tcp @ np.linalg.inv(self.tf.pinch_controller)
         margin = self.c.box_hand_margin/1000
         for w in (width, max(width-self.c.box_release_open, 0.)):
             self.walls.open(w/1000)
-            if self.walls.hand(tcp, margin)[0] < margin-1e-6:
+            self.walls.hand(tcp, margin)
+            pairs, distances = self.walls.last_pairs, self.walls.last_distances
+            gripper = ~np.isin(pairs, self.camera_geoms).any(1)
+            if gripper.any() and distances[gripper].min() < margin-1e-6:
                 return False
         return True
 
@@ -577,13 +586,41 @@ class Place:
             time.sleep(self.config.settle)
             try:
                 self.locate_basket(current_view=True)
-                return
             except ValueError as error:
                 errors.append(str(error))
                 print(f'Basket search view {index+1}: {error}', flush=True)
                 if 'no SAM3 basket mask' not in str(error) and 'Basket not localized:' not in str(error):
                     raise  # Missing worker/controller is not a reason to move through more views.
+                continue
+            self.refine_basket()
+            return
         raise ValueError('Basket search failed: '+('; '.join(dict.fromkeys(errors))))
+
+    def refine_basket(self):
+        """찾은 바구니 중심 바로 위로 올라가 (카메라 수직, 바닥에서 basket_refine_height_mm, 긴 변 = 영상 가로) 다시 재서
+        중심 · yaw · 바닥 높이 · 벽 높이를 고침 (크기는 설정값). 그 자세가 이후 바구니 촬영 자세(view_joints)가 됨.
+        그 자세로 못 가거나 다시 못 찾으면 처음 결과를 그대로 씀."""
+        c = self.config
+        a = math.radians(c.yaw)
+        camera = np.eye(4)
+        camera[:3, 0], camera[:3, 2] = [math.cos(a), math.sin(a), 0.], [0., 0., -1.]
+        camera[:3, 1] = np.cross(camera[:3, 2], camera[:3, 0])
+        camera[:3, 3] = np.array([c.center[0], c.center[1], c.center[2]+c.basket_refine_height_mm])/1000
+        try:
+            for q in self.planner.solutions(camera, np.radians(self.robot.joints())):
+                try:
+                    self.move_empty(np.degrees(q))
+                    break
+                except RuntimeError as error:
+                    if not str(error).startswith('No collision-free bag observation/home path:'):
+                        raise
+            else:
+                raise ValueError('no collision-free view above the basket')
+            time.sleep(c.settle)
+            self.locate_basket(current_view=True)
+            print(f'Basket re-measured from {c.basket_refine_height_mm:g} mm above its center', flush=True)
+        except ValueError as error:
+            print(f'Basket re-measure skipped ({error}); keeping the first detection', flush=True)
 
     def move_search_start(self):
         start = np.radians(self.robot.joints())
@@ -687,8 +724,8 @@ class Place:
         return ([('lying', lying_item(item))] if item.pid in self.config.lay_down else [])+[('drop', item)]
 
     def configure(self, bag, item, mode, banned=()):
-        """팔이 닿지 않았던 자리(banned)는 빼고, 단단한 상자면 놓는 자세에서 손이 벽에 안 닿는 자리만 쓰고 안의 물건은
-        옮기지 않음 (main _box_plan)"""
+        """팔이 닿지 않았던 자리(banned)는 빼고, 단단한 상자면 손이 벽에 걸리지 않을 만큼 z를 올린 높이를 돌려줌
+        (못 올리면 그 자리는 안 됨), 안의 물건은 옮기지 않음 (main _box_plan)"""
         box = box_mode(self.config)
         bag.allow_moves = self.config.basket_moves and not box
         checked = {}
@@ -697,19 +734,40 @@ class Place:
 
         def fits(shape, spot):
             if any(math.hypot(spot.x-x, spot.y-y) < 12. and r == spot.rotated for x, y, r in banned):
-                return False
+                return None
             if not box:
-                return True
-            key = round(spot.x), round(spot.y), round(spot.base), spot.rotated
+                return spot.lift
+            key = round(spot.x), round(spot.y), round(spot.base), spot.rotated, round(spot.lift)
             if key not in checked:
                 held.approach = [spot.x, spot.y, 0.]
-                poses = (lying_options(self.config, spot, item, held,
-                                       above_rim(self.config, bag) if mode == 'wall_drop' else None)
-                         if mode in ('lying', 'wall_drop') else release_options(self.config, bag, spot, item, held))
-                width = release_width(self.config, item.width)
-                checked[key] = any(self.planner.hand_fits(pose, width) for _, pose in poses)
+                highest = max(getattr(self.config, 'wall_height', 0.), bag.fill_limit)-spot.base
+                checked[key] = self.wall_lift(bag, spot, item, held, mode, highest)
             return checked[key]
         bag.fits = fits if box or banned else None
+
+    def wall_lift(self, bag, spot, item, held, mode, highest, step=10.):
+        """손(RG2 · 손목 카메라)이 벽과 box_hand_margin 이상 떨어지는 가장 낮은 z 올림 (spot.lift 이상, highest 이하,
+        step mm 단위) 또는 None. 수평으로 놓는 방법(upright/drop)은 release_options가 이미 높이를 정하므로 그대로 검사."""
+        width = release_width(self.config, item.width)
+        if mode not in ('lying', 'wall_drop'):
+            ok = any(self.planner.hand_fits(pose, width) for _, pose in release_options(self.config, bag, spot, item,
+                                                                                            held))
+            return spot.lift if ok else None
+        support = above_rim(self.config, bag) if mode == 'wall_drop' else None
+
+        def clear(lift):
+            raised = replace(spot, lift=lift)
+            return any(self.planner.hand_fits(pose, width) for _, pose in lying_options(self.config, raised, item,
+                                                                                          held, support))
+        low, high = spot.lift, max(spot.lift, highest)
+        if clear(low):
+            return low
+        if mode == 'wall_drop' or not clear(high):
+            return None
+        while high-low > step:  # monotone in z: the hand only leaves the walls going up
+            middle = (low+high)/2
+            low, high = (low, middle) if clear(middle) else (middle, high)
+        return high
 
     def make_room(self, bag, plan, item, shape, mode):
         """자리가 없어 안의 물건을 옮긴다 (main prepare_basket) -> 다시 찍은 (bag, spot)"""
@@ -908,7 +966,7 @@ class Place:
                 self.planner.execute(self.robot, plan.transfer[::-1])
                 response.success = True
                 response.message = (f'{pid} placed {mode} at ({spot.x:.0f}, {spot.y:.0f})'
-                                    + (f', dropped {plan.drop:.0f} mm' if plan.drop > 1 else ''))
+                                    + (f', released {plan.drop:.0f} mm above its support' if plan.drop > 1 else ''))
             except Exception as error:
                 response.at_home = False
                 response.message = f'Place failed after reaching the bag: {error}'
