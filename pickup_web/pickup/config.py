@@ -36,6 +36,7 @@ INVENTORY_FILE = RUNTIME / "inventory.json"    # 재고 (진열·창고)
 ORDERS_FILE = RUNTIME / "orders.json"          # 주문·픽업 기록 (token 포함)
 HISTORY_FILE = RUNTIME / "customer_history.db" # 고객 구매 이력·추천 반응
 USERS_FILE = RUNTIME / "users.json"            # 로그인 계정 (비밀번호는 해시)
+BAG_PHOTO_DIR = RUNTIME / "bag_photos"         # 봉투 '담긴 모습' 사진 {photo_token}.jpg (수령 · 만료 때 지움)
 
 # ---- 재고
 LOW_STOCK = 1                   # 진열 재고가 이 개수 이하이면 보충 필요
@@ -47,6 +48,14 @@ QR_PREFIX = "ROKEY-PICKUP:"     # QR 내용 = QR_PREFIX + pickup_token
 EXPIRED_SHOW_MIN = 180          # 직원 화면 "픽업 대기"에 만료된 주문을 보여 주는 시간(분)
 FAIL_MAX = 10                   # verify / manual: FAIL_WINDOW_SEC 초 안에 이만큼 틀리면
 FAIL_WINDOW_SEC = 60            #   그 IP 는 잠시 막음 (429). 로그인 실패에도 같은 기준 사용
+
+# ---- 봉투 사진 (로봇 /order_photo, pickup/photos.py). 없거나 실패해도 주문 완료 · QR 은 그대로
+PHOTO_MAX_BYTES = 1_000_000     # 로봇이 보낸 이미지가 이보다 크면 버림
+PHOTO_MAX_PIXELS = 4096 * 4096  # 압축 폭탄 막기 (픽셀을 풀기 전에 크기 확인)
+PHOTO_MAX_SIDE = 1280           # 웹이 다시 인코딩할 때 긴 변 (px)
+PHOTO_QUALITY = 80              # JPEG 품질 (PHOTO_TARGET_BYTES 를 넘으면 70 · 60 으로 낮춤)
+PHOTO_TARGET_BYTES = 200_000
+PHOTO_PENDING_SEC = 300         # done 보다 먼저 온 사진을 기다려 주는 시간 (초)
 
 # ---- 로그인
 SESSION_HOURS = 12              # 로그인 유지 시간

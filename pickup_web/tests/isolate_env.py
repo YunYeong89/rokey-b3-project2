@@ -7,6 +7,7 @@
 - PICKUP_RUNTIME_DIR → 임시 폴더 (테스트 setUp 이 그 폴더 파일을 지우므로 실제 폴더면 기록이 사라짐)
 - packing_planner 기록 plan_log.jsonl → 같은 임시 폴더 (plan_order 의 log_file 기본값을 바꿈 — 로봇 코드는 그대로)
 - 주문 때 담는 순서 계획은 무게 순서 · 응답 전에 (실제 OpenAI 를 부르지 않게. LLM 은 test_plan.py 에서 가짜로)
+- MockRobot 샘플 봉투 사진은 끔 (RUNTIME/bag_photos 폴더가 생기지 않게 — 사진은 test_bag_photo.py 에서만 켬)
 - 끝나면 임시 폴더를 지움 (atexit)
 """
 import atexit
@@ -31,6 +32,7 @@ else:
 os.environ.setdefault("PACKING_RESULTS_DIR", str(TMP / "no_packing_results"))
 os.environ.setdefault("PICKUP_PLAN_PRIORITY", "weight")
 os.environ.setdefault("PICKUP_PLAN_ASYNC", "0")          # 주문 응답 전에 /order 까지 (기존 테스트가 바로 확인함)
+os.environ.setdefault("PICKUP_MOCK_PHOTO", "0")          # 다른 테스트의 setUp 이 RUNTIME 파일을 unlink 로 지움 (폴더면 실패)
 
 PLAN_LOG = TMP / "plan_log.jsonl"
 try:                                                      # pick_place._packing_planner 와 같은 모듈 (pickplace_LLM 을 sys.path 뒤에)

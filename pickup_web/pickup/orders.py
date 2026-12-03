@@ -3,6 +3,7 @@
 status: in_progress(로봇 작업 중) -> ready_for_pickup -> picked_up / expired
         (로봇이 취소·오류를 보내면 cancelled / error)
 QR 내용: QR_PREFIX + pickup_token  (order_id 는 넣지 않음)
+봉투 사진: photo_token (수령 대기 중에만 있음, 파일은 pickup/photos.py · 수령 · 만료 때 지움)
 """
 import hashlib
 import json
@@ -54,6 +55,7 @@ class Orders:
             if o["status"] == "in_progress":
                 o.update(status="error", message="서버가 다시 켜져서 주문이 중단되었어요")
         self.by_token = {o["pickup_token"]: o for o in self.orders.values() if o.get("pickup_token")}
+        self.by_photo = {o["photo_token"]: o for o in self.orders.values() if o.get("photo_token")}
         self.save()
 
     def save(self):
@@ -105,6 +107,22 @@ class Orders:
         self.save()
         return o
 
+    def set_photo(self, o, token):
+        """봉투 사진 token 을 붙임 (예전 token 이 있으면 바꿈)"""
+        self.by_photo.pop(o.get("photo_token"), None)
+        o["photo_token"] = token
+        self.by_photo[token] = o
+        self.save()
+
+    def clear_photo(self, o):
+        """사진 token 을 지우고 그 token 을 돌려줌 (없으면 None) — 파일 삭제는 부르는 쪽에서"""
+        token = o.get("photo_token")
+        if token:
+            self.by_photo.pop(token, None)
+            o["photo_token"] = None
+            self.save()
+        return token
+
     def finish(self, oid, status, message=""):
         o = self.orders.get(oid)
         if o and o["status"] == "in_progress":
@@ -154,7 +172,7 @@ class Orders:
     @staticmethod
     def view(o, now):
         """손님 / 키오스크에 보여 줄 내용 (pickup_token, client_secret 등은 빼고)"""
-        out = {k: v for k, v in o.items() if k not in ("pickup_token", "client_secret", "uid", "rec_attrib")}
+        out = {k: v for k, v in o.items() if k not in ("pickup_token", "client_secret", "uid", "rec_attrib", "photo_token")}
         out["check"] = check_code(o["pickup_token"]) if o.get("pickup_token") else None
         out["now"] = now
         return out

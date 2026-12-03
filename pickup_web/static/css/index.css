@@ -155,6 +155,12 @@
   .pk-meta b{display:block;font-size:22px;color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:.06em}
   .pk-meta b.late{color:var(--danger)}
   .pk-hint{text-align:center;font-size:12px;color:var(--muted);margin:0 0 4px}
+  .bagphoto{margin:10px 0 4px;background:#fff;border:1px solid var(--line);border-radius:16px;overflow:hidden}
+  .bagphoto figcaption{display:flex;align-items:center;gap:6px;padding:8px 12px;font-size:13px;font-weight:700;color:var(--ink)}
+  .bagphoto figcaption small{margin-left:auto;font-weight:400;color:var(--muted);font-size:11px}
+  .bagphoto .bp-slot{background:#f1ede3;border-radius:8px;padding:1px 8px;font-size:12px}  /* 나중에 "N번 칸" */
+  .bagphoto img{display:block;width:100%;max-height:200px;object-fit:cover;cursor:zoom-in;background:#f1ede3}
+  .bagphoto.big img{max-height:none;object-fit:contain;cursor:zoom-out}
   /* 고객번호 · 개인화 추천 */
   .hbtns{margin-left:auto;display:flex;align-items:center;gap:6px}.hbtns .mode{margin-left:0}
   @media (max-width:480px){.hbtns .mode{display:none}}

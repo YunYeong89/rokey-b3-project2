@@ -481,6 +481,12 @@ function startCountdown(exp){
   f();countdown=setInterval(f,1000);
 }
 
+/* 봉투 '담긴 모습' 사진 카드 (QR 아래). 사진이 없으면 아무것도 그리지 않음 — 늦게 오면 다음 확인(2초) 때 나타남
+   .bp-slot: 나중에 "N번 칸"(픽업대 칸 번호)을 넣을 자리 — 지금은 비워 두고 숨김 */
+const bagPhotoHtml=o=>o.photo_url?`<figure class="bagphoto" id="bagPhoto">
+    <figcaption>📷 담긴 모습<span class="bp-slot" hidden></span><small>눌러서 크게 보기</small></figcaption>
+    <img src="${o.photo_url}" alt="봉투에 담긴 상품 사진"></figure>`:"";
+
 function renderOrder(o){
   const st=o.status, prev=seenStatus;seenStatus=st;
   clearInterval(countdown);
@@ -500,7 +506,7 @@ function renderOrder(o){
       <p class="pk-hint" style="margin:0 0 10px">🔆 키오스크에 보여 줄 때 화면 밝기를 높여 주세요</p>
       <div class="pk-meta"><div>확인번호<b>${o.check}</b></div><div>만료까지<b id="pkLeft">-</b></div></div>
       <p class="pk-hint">QR이 안 되면 키오스크에 픽업 번호와 확인번호를 입력하세요</p>
-      ${lists}${closeBtn("닫기")}`;
+      ${bagPhotoHtml(o)}${lists}${closeBtn("닫기")}`;
   }else if(st==="picked_up"){
     body=`<div class="robot">🎉</div><div class="st-title">수령 완료</div>
       <div class="st-msg">${o.pickup_code} 주문을 ${hhmm(o.picked_up_at)}에 받아 가셨어요. 감사합니다!</div>${lists}${ok}`;
@@ -515,6 +521,10 @@ function renderOrder(o){
   $("#sheet").innerHTML=body;
   const img=$("#qrImg");
   if(img) img.onerror=()=>{img.parentNode.innerHTML=`<div class="empty">QR을 불러오지 못했어요<br>확인번호를 대신 쓰세요</div>`};
+  const bp=$("#bagPhoto");
+  if(bp){const bi=bp.querySelector("img");
+    bi.onerror=()=>bp.remove();                                    // 사진을 못 불러오면 카드째 숨김 (QR 은 그대로)
+    bi.onclick=()=>bp.classList.toggle("big")}                     // 눌러서 크게 / 다시 작게
   if(st==="ready_for_pickup") startCountdown(o.expires_at);
 }
 

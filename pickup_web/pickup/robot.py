@@ -2,6 +2,8 @@
 
 둘 다 같은 메서드를 가짐: send_order, send_choice, request_scan, send_pickup
 로봇이 보내는 상태는 svc.handle_status / svc.handle_vision 으로 넘김
+봉투 사진: /order_photo (sensor_msgs/CompressedImage, header.frame_id = 주문 번호) → svc.handle_photo
+  (MockRobot 은 done 직전에 샘플 사진. PICKUP_MOCK_PHOTO=0 이면 사진 없이 — 사진 없는 화면 확인용)
 """
 import json
 import os
@@ -14,6 +16,12 @@ from .planner import describe_ko
 
 # 로봇 명령 서비스 (vision_project bridge 노드, rokey_interfaces/srv/RobotCommand). "off" 면 예전 토픽 (/order · /scan_request · /bag_command)
 ROBOT_SERVICE = os.environ.get("PICKUP_ROBOT_SERVICE", "/robot_command")
+# 봉투 사진 토픽 (vision_project place 노드가 마지막 상품을 넣은 뒤 찍어서 냄)
+PHOTO_TOPIC = os.environ.get("PICKUP_PHOTO_TOPIC", "/order_photo")
+
+
+def mock_photo_enabled():
+    return os.environ.get("PICKUP_MOCK_PHOTO", "1") != "0"
 
 
 class RobotLink:
@@ -36,6 +44,13 @@ class RobotLink:
         self.node.create_subscription(String, "/bag_status", lambda m: svc.handle_bag_status(json.loads(m.data)), 10)
         self.node.create_subscription(String, "/order_status", lambda m: svc.handle_status(json.loads(m.data)), 10)
         self.node.create_subscription(String, "/vision_count", lambda m: svc.handle_vision(json.loads(m.data)), 10)
+        try:                                                                # 봉투 사진 (없어도 주문 · QR 은 그대로)
+            from rclpy.qos import QoSProfile, ReliabilityPolicy
+            from sensor_msgs.msg import CompressedImage
+            self.node.create_subscription(CompressedImage, PHOTO_TOPIC, self._on_photo,
+                                          QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE))
+        except ImportError as e:
+            print(f"[web] ⚠️ sensor_msgs 가 없어 봉투 사진({PHOTO_TOPIC})을 받지 않아요 ({e})")
         from .keywords_service import COMPLETE_BY_SERVICE, KeywordsCaller    # 팀원 잡기 코드에 키워드 (ROS2 서비스)
         self.keywords = KeywordsCaller(self.node, svc.handle_keywords_result)
         self.bridge = None
@@ -52,6 +67,15 @@ class RobotLink:
 
     def _pub(self, pub, data):
         pub.publish(self.String(data=json.dumps(data, ensure_ascii=False)))
+
+    def _on_photo(self, msg):
+        """/order_photo: header.frame_id 가 주문 번호"""
+        try:
+            oid = int(msg.header.frame_id)
+        except ValueError:
+            print(f"[web] 봉투 사진 버림: frame_id 가 주문 번호가 아님 ({msg.header.frame_id!r})")
+            return
+        self.svc.handle_photo(oid, bytes(msg.data))
 
     def _command(self, command, order_id, payload, failed):
         """bridge 서비스로 명령 (비동기). 연결 안 됨 · 거절이면 failed(이유) — 진행 · 결과는 기존 토픽으로 옴"""
@@ -186,8 +210,18 @@ class MockRobot:
                 time.sleep(2.0)
                 picked[pid] = picked.get(pid, 0) + 1
                 done += 1
+        if picked and mock_photo_enabled():   # 실제 로봇처럼 done 보다 먼저 사진 (웹은 기다렸다가 붙임)
+            self._photo(oid, picked)
         self._st(order_id=oid, state="done", done=done, total=total, picked=picked, staff_items=staff,
                  message="담기 완료! 픽업대에서 가져가세요")
+
+    def _photo(self, oid, picked):
+        try:
+            from .catalog import NAMES
+            from .photos import sample_bag_photo
+            self.svc.handle_photo(oid, sample_bag_photo(picked, NAMES))
+        except Exception as e:   # 샘플 사진 실패도 주문에는 영향 없음
+            print(f"[mock] 샘플 봉투 사진 실패: {e}")
 
 
 def connect_robot(svc, mock=False):
