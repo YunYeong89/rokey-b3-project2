@@ -17,12 +17,12 @@
   },
   "tuna_can": {
     "name": "참치캔", "category": "canned_food",
-    "prompts": ["Dongwon tuna can", "round gold tin can of tuna with a Korean label"], "sam3_prompts": ["tuna can"],
+    "prompts": ["Dongwon tuna can", "round gold tin can of tuna with a Korean label"], "sam3_prompts": ["dongone tuna can"],
     "size_mm": [86, 86, 45], "weight_g": 180, "fragile": false
   },
   "spam_can": {
     "name": "스팸 통조림", "category": "canned_food",
-    "prompts": ["SPAM can", "rectangular gold can of SPAM luncheon meat"], "sam3_prompts": ["Spam can"],
+    "prompts": ["SPAM can", "rectangular gold can of SPAM luncheon meat"], "sam3_prompts": ["spam caned meat"],
     "size_mm": [100, 60, 75], "weight_g": 340, "fragile": false
   },
   "cup_ramen": {

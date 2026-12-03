@@ -36,6 +36,7 @@ class Sam2Segmenter:
 
     def __call__(self, rgb):
         result = self.evaluator.predict(rgb)
+        self.last_scores = result.scores
         return result.masks, result.boxes
 
 

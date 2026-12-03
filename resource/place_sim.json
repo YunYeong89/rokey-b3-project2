@@ -4,6 +4,7 @@
   "center": [0.0, 550.0, 5.0],
   "size": [300, 240],
   "yaw": 0.0,
+  "auto_locate": false,
   "wall_height": 75,
   "wall_thickness": 5,
   "table_bounds_mm": [[-250, -100, -500], [250, 900, 0]]

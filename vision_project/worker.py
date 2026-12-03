@@ -13,10 +13,14 @@ inventory_check: SCAN_J 상위 범주 -> 범주 시점 접근 -> SAM3.1 단독 �
     ros2 run vision_project worker --headless
 """
 from dataclasses import dataclass, field
+import json
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 import time
 
+import cv2
+import numpy as np
 import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -45,7 +49,7 @@ class Job:
 class Worker(InventoryCheck, GraspDetector):
     def __init__(self, args):
         from rokey_interfaces.action import InventoryCheck as InventoryAction, PickPlace
-        from rokey_interfaces.srv import PlaceItem, PreparePlace
+        from rokey_interfaces.srv import PlaceItem, PreparePlace, RobotCommand
         super().__init__(args)
         self.direct = True  # Ordered picks keep the existing direct SAM3 flow; inventory uses scan() separately.
         self.PickPlace, self.InventoryAction = PickPlace, InventoryAction
@@ -62,7 +66,48 @@ class Worker(InventoryCheck, GraspDetector):
                          callback_group=ReentrantCallbackGroup(), **options)]
         self.prepare_client = self.node.create_client(PreparePlace, 'place/prepare', callback_group=self.callback_group)
         self.place_client = self.node.create_client(PlaceItem, 'place/item', callback_group=self.callback_group)
+        self.node.create_service(RobotCommand, 'place/locate', self.locate_basket, callback_group=self.callback_group)
         print('Worker: actions /pick_and_place, /inventory_check (idle at HOME_J)', flush=True)
+
+    def locate_basket(self, request, response):
+        """Read-only localization at the settled bag view, reusing the worker's existing SAM3 model."""
+        response.accepted = False
+        if request.command != 'locate_basket':
+            response.message = 'Expected locate_basket'
+            return response
+        if self.job is not None and not (self.job.kind == 'order' and self.state == 'order_next'):
+            response.message = 'Worker is not waiting for place preparation'
+            return response
+        try:
+            from vision_project.basket import basket_location
+            config = SimpleNamespace(**json.loads(request.payload))
+            prompts = config.basket_prompts
+            motion = self.robot.call('motion/check_motion', self.robot.srv.CheckMotion.Request()).status
+            if motion != 0 or np.max(abs(np.asarray(self.robot.joints())-config.view_joints)) > 1.:
+                raise ValueError('Basket localization requires the stationary taught view pose')
+            after = self.node.get_clock().now().nanoseconds
+            deadline = time.monotonic()+10.
+            while True:
+                try:
+                    _, stamp, (bgr, depth) = self.source.read(timeout=1.)
+                    if stamp >= after:
+                        break
+                except TimeoutError:
+                    pass
+                if time.monotonic() > deadline:
+                    raise TimeoutError('No fresh RGB-D frame for basket localization')
+                time.sleep(.01)
+            pose, intrinsics = self.robot.pose(), self.camera_intrinsics()
+            result = self.pipeline.segmenter.detect(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), prompts)
+            found = basket_location(result, depth, intrinsics, pose, self.pipeline.geometry, config)
+            if self.robot.call('motion/check_motion', self.robot.srv.CheckMotion.Request()).status != 0:
+                raise ValueError('Robot moved during basket localization')
+            found.update(prompt=prompts[found['prompt_index']], stamp_unix=time.time())
+            response.accepted, response.message = True, json.dumps(found)
+            print(f'Basket located: {found["center"]} mm ({found["prompt"]}, {found["score"]:.2f})', flush=True)
+        except Exception as error:
+            response.message = str(error)
+        return response
 
     # 수동 입력 · 직접 이동 서비스는 쓰지 않음 (작업은 액션으로만)
     def _read_input(self):

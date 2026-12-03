@@ -1,6 +1,7 @@
 """place 노드: 봉투 넣을 자리 확인(/place/prepare)과 쥔 상품 넣기(/place/item) (pickplace_sam2 봉투 로직 포팅).
 
-봉투 위치는 티칭한 고정 값 (resource/place.json, $ROS_HOME/vision_project/place.json이 덮어씀):
+봉투 촬영 자세는 티칭하고, auto_locate이면 새 빈 바구니의 바닥 중심을 worker의 SAM3.1로 인식해 place.json에 저장합니다.
+auto_locate=false이면 티칭한 고정 중심을 사용합니다 (resource/place.json, $ROS_HOME/vision_project/place.json이 덮어씀):
   ros2 run vision_project place --teach view     # 지금 관절 = 봉투 촬영 자세 (카메라가 봉투 바로 위에서 내려다봄)
   ros2 run vision_project place --teach center   # 지금 TCP = 봉투 바닥 중심 (TCP 끝을 바닥 가운데에)
 prepare (HOME_J, 빈 그리퍼): 봉투 촬영 자세에서 깊이 -> 높이 지도 -> 평소 채움 높이, 없으면 최대 높이까지 자리 -> HOME_J.
@@ -118,8 +119,9 @@ class PlacePlanner:
 
         length, width = c.size
         wall, thick = getattr(c, 'wall_height', 0.), getattr(c, 'wall_thickness', 5.)
-        box('bag_floor', [0, 0, -thick/2], [length/2+thick, width/2+thick, thick/2])
-        if wall > 0:
+        if c.center is not None:
+            box('bag_floor', [0, 0, -thick/2], [length/2+thick, width/2+thick, thick/2])
+        if c.center is not None and wall > 0:
             for sign in (-1, 1):
                 box(f'bag_wall_x{sign}', [sign*(length+thick)/2, 0, wall/2],
                     [thick/2, width/2+thick, wall/2])
@@ -349,21 +351,24 @@ class PlacePlanner:
 
 class Place:
     def __init__(self, args):
-        from rokey_interfaces.srv import PlaceItem, PreparePlace
+        from rokey_interfaces.srv import PlaceItem, PreparePlace, RobotCommand
         from vision_project.realsense import RosCamera
         self.args, self.config = args, load_config(args.config)
-        if self.config.view_joints is None or self.config.center is None:
-            raise SystemExit(f'Bag pose not taught: run `ros2 run vision_project place --teach view` and '
-                             f'`--teach center` ({USER_CONFIG})')
+        if self.config.view_joints is None:
+            raise SystemExit(f'Bag view not taught: run `ros2 run vision_project place --teach view` ({USER_CONFIG})')
+        if self.config.center is None and not self.config.auto_locate:
+            raise SystemExit(f'Bag center not taught: use auto_locate=true or `place --teach center` ({USER_CONFIG})')
         self.products = products(args.products)
         self.node = rclpy.create_node('place')
         group = ReentrantCallbackGroup()
         self.executor = spin(self.node)
         self.robot = ObservationRobot(self.node, group, args.robot_namespace, args.motion_timeout, configure=False)
+        self.RobotCommand = RobotCommand
+        self.locate_client = self.node.create_client(RobotCommand, 'place/locate', callback_group=group)
         self.geometry = CameraGeometry(calibration.load())
         self.planner = PlacePlanner(self.config, self.geometry)
         self.camera = RosCamera()
-        self.placed, self.reserved, self.lock = [], None, Lock()
+        self.placed, self.reserved, self.lock, self.located = [], None, Lock(), False
         self.node.create_service(PreparePlace, 'place/prepare', self.prepare, callback_group=group)
         self.node.create_service(PlaceItem, 'place/item', self.place, callback_group=group)
         print(f'Place: /place/prepare, /place/item; bag center {self.config.center} size {self.config.size}', flush=True)
@@ -382,6 +387,7 @@ class Place:
             try:
                 if request.new_bag:
                     self.placed, self.reserved = [], None
+                    self.located = False
                 item, bag, spot = self.item(request.product_id), self.scan(), None
                 for limit in self.config.fill:  # 평소 채움 높이, 없으면 최대 높이까지
                     bag.fill_limit = limit
@@ -424,6 +430,8 @@ class Place:
             if time.monotonic() > deadline:
                 raise TimeoutError('No fresh RGB-D frame at the bag view pose')
         pose, k = self.robot.pose(), self.camera.intrinsics
+        if self.config.auto_locate and not self.located:
+            self.locate_basket()
         sampled = np.zeros(depth.shape, bool)
         sampled[::2, ::2] = True
         sampled &= np.isfinite(depth) & (depth > .15) & (depth < 2.)
@@ -434,6 +442,35 @@ class Place:
         if not bag.points_inside:
             raise RuntimeError('Bag not visible from the view pose; reteach view/center')
         return bag
+
+    def locate_basket(self):
+        """Update only the floor center; the taught view, interior dimensions and yaw are preserved."""
+        if not self.locate_client.wait_for_service(timeout_sec=5.):
+            raise ValueError('Basket localization unavailable: worker /place/locate is not running')
+        request = self.RobotCommand.Request(command='locate_basket', payload=json.dumps(vars(self.config)))
+        future = self.locate_client.call_async(request)
+        deadline = time.monotonic()+self.args.motion_timeout
+        while not future.done():
+            if time.monotonic() > deadline:
+                raise TimeoutError('Basket localization timed out')
+            time.sleep(.02)
+        response = future.result()
+        if response is None or not response.accepted:
+            raise ValueError(f'Basket localization failed: {response.message if response else "empty reply"}')
+        found = json.loads(response.message)
+        center = np.asarray(found['center'], float)
+        if center.shape != (3,) or not np.isfinite(center).all():
+            raise ValueError('Basket localization returned an invalid center')
+        path = (USER_CONFIG.with_name('place_sim.json') if self.args.config is not None
+                and Path(self.args.config).name == 'place_sim.json' else USER_CONFIG)
+        saved = json.loads(path.read_text()) if path.exists() else {}
+        saved.update(center=center.tolist(), basket_detection=found)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(saved, indent=2, ensure_ascii=False)+'\n')
+        temporary.replace(path)
+        self.config.center, self.located = center.tolist(), True
+        print(f'Basket center updated: {self.config.center} mm -> {path}', flush=True)
 
     def place(self, request, response):
         with self.lock:

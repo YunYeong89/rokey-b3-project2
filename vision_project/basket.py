@@ -10,9 +10,62 @@
 from dataclasses import dataclass
 import math
 
+import cv2
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view as windows
 from scipy import ndimage
+
+
+def basket_location(detections, depth, intrinsics, pose, geometry, config):
+    """Estimate an empty basket's floor center from SAM3 masks and calibrated metric depth.
+
+    The configured size/yaw remain user-controlled. Only a broad, horizontal interior floor supports a new Z;
+    walls/handles and sparse depth must not turn into a guessed floor. Call on a new empty basket, not after filling.
+    """
+    cell, tolerance = float(config.cell), float(config.support_tol)
+    failures = []
+    for index in np.argsort(-detections.scores, kind='stable'):
+        mask = np.asarray(detections.masks[index], bool)
+        y, x = np.nonzero(mask)
+        if not len(x):
+            continue
+        kernel = max(3, int(min(np.ptp(x)+1, np.ptp(y)+1)*.05) | 1)
+        interior = cv2.erode(mask.astype(np.uint8), np.ones((kernel, kernel), np.uint8)).astype(bool)
+        valid = np.isfinite(depth) & (depth > .15) & (depth < 2.)
+        if not interior.any() or (interior & valid).sum()/max(int(interior.sum()), 1) < config.min_support_ratio:
+            failures.append('insufficient interior depth')
+            continue
+        points = geometry.mask_to_base(depth, interior & valid, intrinsics, pose)*1000
+        if len(points) < 20:
+            failures.append('insufficient floor samples')
+            continue
+        bins, counts = np.unique(np.round(points[:, 2]/cell), return_counts=True)
+        level = bins[counts.argmax()]*cell
+        floor = points[abs(points[:, 2]-level) <= tolerance]
+        fraction = len(floor)/len(points)
+        if fraction < config.min_support_ratio:
+            failures.append('no dominant empty floor plane')
+            continue
+        _, _, axes = np.linalg.svd(floor-floor.mean(0), full_matrices=False)
+        if abs(axes[-1, 2]) < math.cos(math.radians(10)):
+            failures.append('basket floor is not horizontal')
+            continue
+        level = float(np.median(floor[:, 2]))
+        all_points = geometry.mask_to_base(depth, mask & valid, intrinsics, pose)*1000
+        surface = all_points[abs(all_points[:, 2]-level) <= tolerance]
+        angle = math.radians(config.yaw)
+        rotation = np.array([[math.cos(angle), math.sin(angle)], [-math.sin(angle), math.cos(angle)]])
+        uv = surface[:, :2] @ rotation.T
+        low, high = np.percentile(uv, (1, 99), axis=0)
+        if (high-low).min() < 2*cell:
+            failures.append('floor has no measurable footprint')
+            continue
+        center = ((low+high)/2) @ rotation
+        return dict(center=[round(float(center[0]), 1), round(float(center[1]), 1), round(level, 1)],
+                    score=round(float(detections.scores[index]), 4), mask_index=int(index),
+                    prompt_index=int(detections.prompts[index]), floor_support_ratio=round(fraction, 4),
+                    observed_floor_size_mm=np.round(high-low, 1).tolist(), floor_samples=len(surface))
+    raise ValueError('Basket not localized: '+('; '.join(dict.fromkeys(failures)) if failures else 'no SAM3 basket mask'))
 
 
 @dataclass

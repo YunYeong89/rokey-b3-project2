@@ -14,8 +14,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vision_project.hierarchy import DinoClipHierarchy, UNKNOWN
-from vision_project.inventory_check import InventoryCheck
-from vision_project.perception import DetectionPipeline, DetectionResult, boxes_of, create_parser
+from vision_project.inventory_check import InventoryCheck, InventoryObjects
+from vision_project.perception import DetectionPipeline, DetectionResult, boxes_of, create_parser, same_mask, unique_masks
 from vision_project.robot import CameraGeometry, SCAN_J
 
 
@@ -238,6 +238,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_multiple_categories_each_get_a_close_view_via_scan_pose(self):
         inventory = self.make_inventory()
+        inventory.robot.pose.side_effect = lambda: [2000., 0., 0., 0., 0., 0.] if inventory.robot.approach.call_count > 1 else [0]*6
         saved = json.loads(inventory.args.category_map.read_text())
         saved['categories'][1]['observed'] = True
         inventory.args.category_map.write_text(json.dumps(saved))
@@ -251,6 +252,111 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(inventory.robot.move.call_count, 3)
         self.assertEqual([visit['status'] for visit in inventory.visits], ['counted', 'counted'])
         self.assertEqual(inventory.counts, dict(cola=2, cider=0, tuna=1))
+
+    def duplicate_inventory(self, with_new_spam=False):
+        inventory = self.make_inventory()
+        inventory.products = dict(pepsi=dict(category='drinks', sam3_prompts=['Pepsi can']),
+                                  spam=dict(category='canned_food', sam3_prompts=['spam caned meat']))
+        saved = json.loads(inventory.args.category_map.read_text())
+        saved['categories'][1]['observed'] = True
+        inventory.args.category_map.write_text(json.dumps(saved))
+        masks = np.zeros((2, 60, 80), bool)
+        masks[0, 18:40, 20:32], masks[1, 18:40, 48:60] = True, True
+        coarse = np.array([masks[0], masks[0]]+([masks[1]] if with_new_spam else []))
+        inventory.pipeline.scan.return_value = DetectionResult(coarse, boxes_of(coarse),
+            np.array([-3, -4]+([-4] if with_new_spam else [])), ['scan']*len(coarse),
+            np.ones(len(coarse)), np.ones(len(coarse)), 'scan')
+        inventory.camera_intrinsics = lambda: (200., 200., 40., 30.)
+        def location(category, fit=False):
+            selected = masks[0] if category == 2 or not with_new_spam else np.any(masks, axis=0)
+            points = inventory.pipeline.geometry.mask_to_base(np.ones((60, 80)), selected,
+                inventory.camera_intrinsics(), [0]*6)
+            low, high = points.min(0), points.max(0)
+            return np.array(np.meshgrid(*zip(low, high))).reshape(3, -1).T if fit else points
+        inventory.pipeline.hierarchy.location.side_effect = location
+        def fine(*args):
+            if inventory.pipeline.instruction == 'Pepsi can':
+                return SimpleNamespace(masks=masks[:1], scores=np.array([.9]))
+            if inventory.pipeline.parent == 2:
+                return SimpleNamespace(masks=masks[:1], scores=np.array([.7]))
+            if not with_new_spam:
+                raise AssertionError('No second detection/approach for a fully counted category')
+            return SimpleNamespace(masks=masks, scores=np.array([.7, .95]))
+        inventory.pipeline.fine.side_effect = fine
+        return inventory, (np.zeros((60, 80, 3), np.uint8), np.ones((60, 80)))
+
+    def test_same_pepsi_in_spam_category_skips_repeated_approach(self):
+        inventory, frame = self.duplicate_inventory()
+        inventory.start_inventory([])
+        for _ in range(10):
+            if inventory.state == 'inventory_done':
+                break
+            inventory.inventory_step(frame)
+        inventory.robot.approach.assert_called_once()
+        self.assertEqual(inventory.pipeline.fine.call_count, 2)
+        self.assertEqual(inventory.counts, dict(pepsi=1, spam=0))
+        self.assertEqual(inventory.visits[1]['status'], 'duplicate_skipped')
+        self.assertEqual(inventory.visits[0]['object_ids'], inventory.visits[1]['object_ids'])
+        self.assertEqual(len(inventory.instances), 1)
+
+    def test_conflicting_coarse_categories_compete_before_skipping_revisit(self):
+        inventory, frame = self.duplicate_inventory()
+        mask = inventory.pipeline.scan.return_value.masks[:1]
+        inventory.pipeline.fine.side_effect = lambda *args: SimpleNamespace(
+            masks=mask, scores=np.array([.95 if inventory.pipeline.instruction == 'spam caned meat' else .8]))
+        inventory.start_inventory([])
+        for _ in range(10):
+            if inventory.state == 'inventory_done':
+                break
+            inventory.inventory_step(frame)
+        inventory.robot.approach.assert_called_once()
+        self.assertEqual(inventory.counts, dict(pepsi=0, spam=1))
+        self.assertEqual(len(inventory.instances), 1)
+
+    def test_new_inventory_run_resets_physical_identity_history(self):
+        inventory, frame = self.duplicate_inventory()
+        for _ in range(2):
+            inventory.start_inventory([])
+            for _ in range(10):
+                if inventory.state == 'inventory_done':
+                    break
+                inventory.inventory_step(frame)
+            self.assertEqual(inventory.counts, dict(pepsi=1, spam=0))
+            self.assertEqual(len(inventory.instances), 1)
+        self.assertEqual(inventory.robot.approach.call_count, 2)
+
+    def test_direct_baseline_preserves_separate_objects_in_one_query(self):
+        inventory = self.make_inventory()
+        inventory.args.coarse_backend = 'direct'
+        masks = np.zeros((3, 20, 20), bool)
+        masks[0, 1:5, 1:5], masks[1, 7:11, 1:5], masks[2, 13:17, 13:17] = True, True, True
+        raw = SimpleNamespace(masks=masks, scores=np.array([.9, .8, .7]), prompts=np.array([0, 0, 1]))
+        inventory.pipeline.segmenter.detect.side_effect = None
+        inventory.pipeline.segmenter.detect.return_value = raw
+        inventory.pipeline.foreground.side_effect = lambda result, *args: result
+        frame = np.zeros((20, 20, 3), np.uint8), np.ones((20, 20))
+        inventory.start_inventory([])
+        inventory.inventory_step(frame)
+        inventory.inventory_step(frame)
+        self.assertEqual(inventory.counts, dict(cola=2, cider=1, tuna=0))
+        inventory.pipeline.segmenter.detect.assert_called_once()
+        inventory.pipeline.scan.assert_not_called()
+        inventory.pipeline.fine.assert_not_called()
+
+    def test_category_with_new_spam_still_visited_and_pepsi_is_not_counted_twice(self):
+        inventory, frame = self.duplicate_inventory(with_new_spam=True)
+        inventory.start_inventory([])
+        for _ in range(12):
+            if inventory.state == 'inventory_done':
+                break
+            inventory.inventory_step(frame)
+        self.assertEqual(inventory.robot.approach.call_count, 2)
+        self.assertEqual(inventory.counts, dict(pepsi=1, spam=1))
+        self.assertEqual(len(inventory.instances), 2)
+        # The second approach frames the uncounted spam, rather than centering again on the pepsi.
+        corners = inventory.robot.approach.call_args.args[0]
+        self.assertGreater(corners[:, 0].min(), 0.)
+        self.assertTrue(any(row['duplicate'] for row in inventory.visits[1]['instances']))
 
     def test_fresh_frame_required_after_category_motion(self):
         inventory = self.make_inventory()
@@ -286,6 +392,46 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(inventory.counts, dict(cola=0))
         self.assertEqual(inventory.instances[0]['item'], 'cider')
         self.assertFalse(inventory.instances[0]['counted'])
+
+
+class IdentityTests(unittest.TestCase):
+    def cloud(self, shift=(0., 0., 0.)):
+        x, z = np.meshgrid(np.arange(-.03, .031, .004), np.arange(0., .12, .004))
+        return np.c_[x.ravel(), np.zeros(x.size), z.ravel()]+shift
+
+    def test_identity_matches_changed_camera_and_label_without_adding_a_count(self):
+        geometry, objects = CameraGeometry(), InventoryObjects()
+        masks = np.zeros((2, 60, 80), bool)
+        masks[0, 18:40, 20:32], masks[1, 18:40, 12:24] = True, True
+        depth, k = np.ones((60, 80)), (200., 200., 40., 30.)
+        a = geometry.mask_to_base(depth, masks[0], k, [0]*6)
+        b = geometry.mask_to_base(depth, masks[1], k, [40., 0., 0., 0., 0., 0.])
+        original, duplicate = objects.observe(a, dict(item='pepsi', category='drinks', score=.9))
+        again, duplicate = objects.observe(b, dict(item='spam', category='canned_food', score=.8))
+        self.assertTrue(duplicate)
+        self.assertEqual(original, again)
+        self.assertEqual(len(objects.winners()), 1)
+        self.assertEqual(objects.winners()[0]['item'], 'pepsi')
+
+    def test_adjacent_stacked_and_rear_objects_keep_separate_identities(self):
+        objects = InventoryObjects()
+        ids = [objects.seed(self.cloud(shift), 'drinks') for shift in
+               ((0., 0., 0.), (.066, 0., 0.), (0., 0., .125), (0., .06, 0.))]
+        self.assertEqual(len(set(ids)), 4)
+
+    def test_stronger_later_label_replaces_winner_instead_of_counting_twice(self):
+        objects = InventoryObjects()
+        objects.observe(self.cloud(), dict(item='pepsi', category='drinks', score=.7))
+        _, duplicate = objects.observe(self.cloud((.002, 0., 0.)), dict(item='spam', category='canned_food', score=.9))
+        self.assertTrue(duplicate)
+        self.assertEqual([row['item'] for row in objects.winners()], ['spam'])
+
+    def test_duplicate_masks_are_class_agnostic_and_distinct_instances_survive(self):
+        masks = np.zeros((3, 40, 80), bool)
+        masks[0, 5:30, 5:25], masks[1, 6:29, 6:24], masks[2, 5:30, 27:47] = True, True, True
+        self.assertTrue(same_mask(masks[0], masks[1]))
+        np.testing.assert_array_equal(unique_masks(masks, [.8, .9, .85]), [1, 2])
+        self.assertFalse(same_mask(masks[0], masks[2]))
 
 
 def replay(root, output):

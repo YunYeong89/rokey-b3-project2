@@ -24,6 +24,27 @@ def boxes_of(masks):
 CONTAINED = .8
 
 
+def same_mask(a, b, threshold=.5):
+    """Class-agnostic duplicate test; also catches a slightly clipped copy inside the same mask."""
+    area_a, area_b = int(a.sum()), int(b.sum())
+    if min(area_a, area_b) == 0:
+        return False
+    intersection = int((a & b).sum())
+    return (intersection/max(area_a+area_b-intersection, 1) >= threshold
+            or (intersection/min(area_a, area_b) >= .9 and min(area_a, area_b)/max(area_a, area_b) > .6))
+
+
+def unique_masks(masks, scores=None, threshold=.65):
+    """Proposal indices after class-agnostic suppression, before semantic grouping."""
+    order = (np.argsort(-np.asarray(scores), kind='stable') if scores is not None
+             else sorted(range(len(masks)), key=lambda k: -int(masks[k].sum())))
+    kept = []
+    for index in order:
+        if all(not same_mask(masks[index], masks[other], threshold) for other in kept):
+            kept.append(int(index))
+    return np.asarray(kept, int)
+
+
 def single_objects(masks, within):
     """Masks (N, H, W) -> the ones within(mask) holds for, minus those lying CONTAINED or more inside a larger one
     (parts of it); largest first."""
@@ -170,7 +191,9 @@ class DetectionPipeline:
                 categories.append(category['id'])
         result = self.segmenter.detect(rgb, prompts)
         result.prompts = np.asarray(categories, int)[result.prompts]
-        return self.foreground(result, depth, intrinsics, pose)
+        result = self.foreground(result, depth, intrinsics, pose)
+        kept = unique_masks(result.masks, result.scores)
+        return type(result)(result.masks[kept], result.boxes[kept], result.scores[kept], result.prompts[kept])
 
     def scan(self, rgb, depth, intrinsics, pose):
         if pose is None:
@@ -196,9 +219,15 @@ class DetectionPipeline:
             result = self.result(raw.masks, raw.boxes, -raw.prompts-1, depth, 'scan', raw.scores)
         else:
             masks, _ = self.segmenter(rgb)
-            masks, boxes, _ = self.filter(masks, depth, intrinsics, pose)
+            quality = getattr(self.segmenter, 'last_scores', None)
+            masks, boxes, selected = self.filter(masks, depth, intrinsics, pose)
+            quality = np.asarray(quality)[selected] if quality is not None else None
             if self.merger is not None:
                 masks, boxes, _ = self.merger(depth, masks, boxes)
+                quality = None
+            proposed = len(masks)
+            kept = unique_masks(masks, quality)
+            masks, boxes = masks[kept], boxes[kept]
             features = self.features(rgb, masks, boxes)
             groups = self.hierarchy.coarse(features)
             confidence, metadata = None, None
@@ -207,6 +236,7 @@ class DetectionPipeline:
                 metadata = self.hierarchy.metadata
             else:
                 parents = self.hierarchy.parent_ids(features, groups)
+            metadata = dict(metadata or {}, proposal_masks=proposed, suppressed_duplicate_masks=proposed-len(kept))
             self.hierarchy.record(rgb, masks, boxes, features, groups, depth, intrinsics, pose, self.geometry,
                                   parents=parents, metadata=metadata, scores=confidence)
             result = self.result(masks, boxes, -parents-1, depth, 'scan', confidence)

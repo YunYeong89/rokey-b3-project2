@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import sys
+from threading import RLock
 
 import numpy as np
 from PIL import Image
@@ -59,10 +60,16 @@ class Sam3Detector:
         self._image_key, self._state = None, None
         self._predictions = {}
         self.image_encodings = 0
+        self._lock = RLock()
         print(f'SAM3.1 multiplex: {self.checkpoint.name} | {self.device} | score > {confidence}', flush=True)
 
     @torch.inference_mode()
     def detect(self, rgb, prompts):
+        # The worker's read-only basket service shares this model with its inference thread.
+        with self._lock:
+            return self._detect(rgb, prompts)
+
+    def _detect(self, rgb, prompts):
         """RGB HWC -> original-pixel masks / inclusive XYXY boxes / native scores / prompt indices."""
         prompts = list(prompts)
         key = (rgb.shape, hashlib.blake2b(np.ascontiguousarray(rgb).tobytes(), digest_size=16).digest())
