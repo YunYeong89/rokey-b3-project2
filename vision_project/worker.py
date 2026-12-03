@@ -336,7 +336,7 @@ class Worker(InventoryCheck, GraspDetector):
     def held(self, job, pid):
         """쥔 상품의 TCP 기준 위치: 쥔 면 폭(손가락 방향), 상품 중심까지 거리, 바닥에서 TCP 높이 (mm)."""
         tcp, terms = self.selected.tcp, self.selected.terms
-        if terms.get('backend') == 'mesh':
+        if terms.get('backend') == 'mesh' or (terms.get('backend') == 'foundationpose' and not terms.get('fallback')):
             prediction = self.engine.predictions[terms['label']]
             local = (prediction.model_points-tcp[:3, 3])@tcp[:3, :3]
             center = (local.min(0)+local.max(0))/2
@@ -344,14 +344,18 @@ class Worker(InventoryCheck, GraspDetector):
                 order_id=job.goal.order_id, product_id=pid, approach=tcp[:3, 2].tolist(),
                 center_offset=float(-center[2]*1000),
                 grasp_height=float((tcp[2, 3]-prediction.model_points[:, 2].min())*1000),
-                face_width=float(terms['width_m']*1000))
+                face_width=float(terms.get('contact_width_m', terms['width_m'])*1000))
         approach = tcp[:3, 2]
         face_width = terms['face_width_m']*1000
         length, width, height = self.products[pid]['size_mm']
         depth = width if abs(face_width-length) <= abs(face_width-width) else length  # 쥔 면이 아닌 수평 변
+        center_offset = float((tcp[:3, 3]@approach-terms['face_projection_m'])*1000-depth/2)
+        if terms.get('backend') == 'foundationpose':
+            assumed_center = np.asarray(terms['grasp_frontal_center_base_m'])
+            center_offset = float((tcp[:3, 3]-assumed_center)@approach*1000)
         return self.PlaceItem.Request(
             order_id=job.goal.order_id, product_id=pid, approach=approach.tolist(),
-            center_offset=float((tcp[:3, 3] @ approach - terms['face_projection_m'])*1000 - depth/2),
+            center_offset=center_offset,
             grasp_height=float(min(max((tcp[2, 3]-terms['bottom_base_m'])*1000, 0.), height)),
             face_width=float(face_width))
 
@@ -401,7 +405,7 @@ class Worker(InventoryCheck, GraspDetector):
 def main():
     parser = create_parser()
     parser.description = 'pick_and_place and inventory_check action servers (SAM3.1 direct frontal grasp).'
-    parser.set_defaults(normal=True, headless=True)
+    parser.set_defaults(normal=False, headless=True)
     parser.add_argument('--products', type=Path, default=package_resource('products.json'))
     parser.add_argument('--place-timeout', type=float, default=300., help='Seconds to wait for /place/item.')
     args = parse_args(parser)

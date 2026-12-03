@@ -130,12 +130,14 @@ class GraspRecorder:
         variant = (Path(self.args.sam3_checkpoint).name if self.args.model == 'sam3' else
                    self.args.variant or {'sam2': 'sam2.1_small', 'fastsam': 'FastSAM-s'}[self.args.model])
         backend = 'normal' if getattr(self.args, 'normal', False) else self.args.grasp_backend
-        planner = {'normal': 'mask center + 80mm horizontal insertion + IK (no scene collision checks)',
+        planner = {'normal': 'frontal bbox mid-height + 20mm pad insertion + IK (no scene collision checks)',
+                   'foundationpose': 'FoundationPose + pointcloud ICP; frontal bounds mid-height + 20mm pad insertion + IK (no scene collision checks)',
                    'mesh': 'registered mesh + JSON center/top grasps, global score + MuJoCo IK/collision'}.get(
                        backend, 'geometric + MuJoCo IK/collision')
         models = dict(grasp={'normal': 'Mask-center frontal heuristic', 'octmae': 'OctMAE', 'geometric': 'Measured geometric completion',
                              'superquadric': 'Superquadric fitting (nonlearned)', 'obb': 'Measured 3D OBB queries',
-                             'mesh': 'Mesh-library registration (product_scan_3d)'}.get(
+                             'mesh': 'Mesh-library registration (product_scan_3d)',
+                             'foundationpose': 'FoundationPose + measured pointcloud ICP'}.get(
                           backend, 'DINOv3'), grasp_backend=backend,
                       segmentation=self.args.model, segmentation_variant=variant, robot=ROBOT_MODEL,
                       robot_collision_model=str(ROBOT), planner=planner)

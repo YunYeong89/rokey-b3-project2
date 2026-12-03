@@ -77,3 +77,14 @@ def load_affordance():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+@lru_cache(maxsize=1)
+def load_foundationpose():
+    """Official networks with portable CUDA/MPS/CPU inference and Open3D rendering."""
+    path = MODEL_DIR / 'FoundationPose' / 'runtime.py'
+    spec = importlib.util.spec_from_file_location('_vision_project_foundationpose', path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module

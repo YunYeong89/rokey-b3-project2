@@ -975,10 +975,18 @@ class Place:
 
     def reachable(self, bag, spot, item, held=None, start=None, mode='upright'):
         """Complete checked place/return plan; prepare evaluates it from HOME_J + 150 mm, where the worker carries
-        the grasped item and item execution starts. Before the grasp, the item is assumed held across its short side
-        (face = width) with the fingertips 80 mm past the front face, so the item depth along the approach is its length."""
-        held = held or SimpleNamespace(approach=[spot.x, spot.y, 0.], center_offset=80.-item.length/2,
-                                       grasp_height=item.height/2, face_width=item.width)
+        the grasped item and item execution starts. Before the grasp, assume pads
+        20 mm beyond the frontal half-height center, with the RG2 pad/TCP offset.
+        Actual execution uses the worker's registered/box-relative held geometry."""
+        if held is None:
+            from vision_project.planning import fingers
+            _, _, _, gaps, (_, low, high) = fingers()
+            order = np.argsort(gaps)
+            contact = np.clip(item.width/1000, gaps.min(), gaps.max())
+            pad_offset = (np.interp(contact, gaps[order], low[order])+
+                          np.interp(contact, gaps[order], high[order]))/2
+            held = SimpleNamespace(approach=[spot.x, spot.y, 0.], center_offset=20.-pad_offset*1000,
+                                   grasp_height=item.height/2, face_width=item.width)
         return self.planner.plan(bag, spot, item, held, home_lift(self.planner.tf)[-1] if start is None else start, mode)
 
     def move_empty(self, joints, bag=None):

@@ -14,7 +14,7 @@ import numpy as np
 import open3d as o3d
 from scipy.spatial import cKDTree
 
-from vision_project.mesh_grasp import MeshPipeline, transform_points
+from vision_project.mesh_grasp import FoundationPosePipeline, MeshPipeline, transform_points
 from vision_project.model_loader import model_directory, package_resource, products
 from vision_project.perception import create_parser
 
@@ -123,8 +123,8 @@ def save_registration_images(folder, row, result, points, pipeline, rgb, mask, i
 
 class RegistrationReport:
     """The same label-independent matcher as grasp, with labels used only for evaluation afterward."""
-    def __init__(self, config, output):
-        self.pipeline = MeshPipeline(config)
+    def __init__(self, config, output, backend='mesh', device='auto'):
+        self.pipeline = FoundationPosePipeline(config, device) if backend == 'foundationpose' else MeshPipeline(config)
         self.thresholds = {**json.loads(package_resource('mesh_grasp.json').read_text())['validation'],
                            **self.pipeline.config.get('validation', {})}
         self.output = Path(output)
@@ -217,7 +217,7 @@ def live_check(args, catalog):
         def __init__(self):
             super().__init__(args)
             self.products = catalog
-            self.registration = RegistrationReport(args.mesh_grasp_config, args.output)
+            self.registration = RegistrationReport(args.mesh_grasp_config, args.output, args.grasp_backend, args.device)
             self.start_inventory(args.product_ids)
             if args.stationary:
                 self.state = 'inventory_count'
@@ -273,7 +273,7 @@ def main():
         paths = sorted(args.replay.rglob('input.npz')) if args.replay.is_dir() else [args.replay]
         if not paths:
             parser.error('No input.npz files found for replay')
-        report = RegistrationReport(args.mesh_grasp_config, args.output)
+        report = RegistrationReport(args.mesh_grasp_config, args.output, args.grasp_backend, args.device)
         for path in paths:
             with np.load(path, allow_pickle=False) as data:
                 report.evaluate(str(data['product'].item()), data['points_base_m'], data['base_camera'],

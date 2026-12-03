@@ -50,6 +50,15 @@ class MeshCheckTests(unittest.TestCase):
         self.assertAlmostEqual(result.center_offset, 40.)
         self.assertAlmostEqual(result.face_width, 60.)
         self.assertAlmostEqual(result.grasp_height, (tcp[2, 3]-points[:, 2].min())*1000)
+        fake.selected.terms.update(backend='foundationpose', fallback=False, contact_width_m=.055)
+        result = scope['held'](fake, SimpleNamespace(goal=SimpleNamespace(order_id='order')), 'cola')
+        self.assertAlmostEqual(result.center_offset, 40.)
+        self.assertAlmostEqual(result.face_width, 55.)
+        fake.products = {'cola': dict(size_mm=[66.,66.,122.])}
+        fake.selected.terms.update(fallback=True, face_width_m=.06, face_projection_m=0.,
+            bottom_base_m=.4, grasp_frontal_center_base_m=transform_points(np.array([[0.,0.,-.045]]),tcp)[0].tolist())
+        result = scope['held'](fake, SimpleNamespace(goal=SimpleNamespace(order_id='order')), 'cola')
+        self.assertAlmostEqual(result.center_offset, 45.)
 
     def test_live_stationary_has_no_motion_or_gripper_and_reports_absence(self):
         fixture = InventoryTests().make_inventory()
@@ -108,7 +117,7 @@ class MeshCheckTests(unittest.TestCase):
                 self.assertGreater(float(picture.std()), 5.)
             self.assertEqual(cv2.imread(row['images']['summary']).shape, (1260, 1200, 3))
             replay = Path(directory)/'replay'
-            subprocess.run([sys.executable, '-m', 'vision_project.mesh_check', '--dry-run',
+            subprocess.run([sys.executable, '-m', 'vision_project.mesh_check', '--dry-run', '--grasp-backend', 'mesh',
                             '--replay', str(report.output), '--output', str(replay)], check=True, cwd=ROOT)
             saved = json.loads((replay/'report.json').read_text())
             self.assertEqual(saved['observations'][0]['registration'], row['registration'])
@@ -139,7 +148,7 @@ class MeshCheckTests(unittest.TestCase):
         modules = {name: ModuleType(name) for name in ('launch', 'launch.actions', 'launch.substitutions',
                                                       'launch_ros', 'launch_ros.actions')}
         modules['launch'].LaunchDescription = list
-        modules['launch.actions'].DeclareLaunchArgument = lambda *a, **k: None
+        modules['launch.actions'].DeclareLaunchArgument = lambda name, **kw: SimpleNamespace(name=name, **kw)
         modules['launch.actions'].OpaqueFunction = lambda **k: None
         modules['launch.substitutions'].LaunchConfiguration = lambda name: SimpleNamespace(perform=lambda c: c[name])
         modules['launch_ros.actions'].Node = lambda **kw: SimpleNamespace(**kw)
@@ -147,6 +156,9 @@ class MeshCheckTests(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('robot_launch', ROOT/'launch/robot.launch.py')
             launch = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(launch)
+            defaults = launch.generate_launch_description()
+            self.assertEqual(next(row.default_value for row in defaults
+                                  if getattr(row, 'name', None) == 'grasp_backend'), 'foundationpose')
             values = dict(sim='false', robot_namespace='/test/', gripper_ip='test', grasp_backend='mesh',
                           mesh_grasp_config='', dry_run='true', coarse_backend='sam3', stationary='true',
                           mesh_products='cola pepsi cup_ramen pepero', mesh_output='/tmp/mesh-check', bridge='true')
@@ -159,6 +171,13 @@ class MeshCheckTests(unittest.TestCase):
             worker = next(n for n in launch.nodes(values) if n.executable == 'worker')
             self.assertIn('--no-normal', worker.arguments)
             self.assertIn('mesh', worker.arguments)
+            values.update(grasp_backend='foundationpose', dry_run='true')
+            args = create_check_parser().parse_args(launch.nodes(values)[0].arguments)
+            self.assertEqual(args.grasp_backend, 'foundationpose')
+            values.update(dry_run='false')
+            worker = next(n for n in launch.nodes(values) if n.executable == 'worker')
+            self.assertIn('foundationpose', worker.arguments)
+            self.assertIn('--no-normal', worker.arguments)
 
 
 def real_scans(scan_root, output):

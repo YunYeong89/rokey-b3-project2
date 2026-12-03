@@ -55,7 +55,8 @@ class GraspDetector(ObjectDetector):
             self.joint_subscription = self.node.create_subscription(JointState, topic, self.joint_history.callback,
                 qos_profile_sensor_data, callback_group=self.callback_group)
             print(f'Continuous observation joint states: {topic}', flush=True)
-        profile = dict(velocity=NORMAL_VELOCITY, acceleration=NORMAL_ACC) if getattr(args, 'normal', False) else {}
+        frontal = getattr(args, 'normal', False) or args.grasp_backend == 'foundationpose'
+        profile = dict(velocity=NORMAL_VELOCITY, acceleration=NORMAL_ACC) if frontal else {}
         self.robot = ObservationRobot(self.node, self.callback_group, args.robot_namespace, args.motion_timeout,
                                       configure=getattr(args, 'configure_tool', True), **profile)
         self.services = [
@@ -162,7 +163,8 @@ class GraspDetector(ObjectDetector):
                     self.far = self.engine.surfaces([depth], intrinsics, pose, stride=8), base_camera[:3, 3]
                     if not getattr(self.args, 'normal', False):
                         validator = self.engine.observation_validator([depth], intrinsics, pose, joints)
-                options = {'horizontal': True} if getattr(self.args, 'normal', False) else {}
+                options = {'horizontal': True} if (getattr(self.args, 'normal', False) or
+                                                   self.args.grasp_backend == 'foundationpose') else {}
                 distance = self.robot.approach(corners, intrinsics, self.pipeline.geometry, validator, **options)
                 print(f'Category {self.pipeline.parent}: observation distance {distance:.3f} m; scores {scores}', flush=True)
                 self.settle_after_motion('fine')
@@ -197,7 +199,8 @@ class GraspDetector(ObjectDetector):
                     normal = getattr(self.args, 'normal', False)
                     depths = [depth] if normal else self.still_depths(depth, joints)
                     views = ()
-                    if not normal and not refining and self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb', 'mesh') and getattr(self.args, 'orbit', False):
+                    if not normal and not refining and (self.args.grasp_backend == 'foundationpose' or
+                            self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb', 'mesh') and getattr(self.args, 'orbit', False)):
                         # Observe a single physical instance; never mix same-product neighbors' views.
                         index = max(range(len(result.masks)), key=lambda i: (result.scores[i], result.masks[i].sum()))
                         result = replace(result, masks=result.masks[[index]], boxes=result.boxes[[index]],
@@ -233,7 +236,7 @@ class GraspDetector(ObjectDetector):
                     if not refining:
                         index = self.selected.terms['mask_index'] if normal else result.labels.index(self.selected.terms['label'])
                         self.pipeline.focus(result.masks[index], depth, intrinsics, pose)
-                        if normal or (self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb', 'mesh') and getattr(self.args, 'orbit', False)):
+                        if normal or self.args.grasp_backend == 'foundationpose' or (self.args.grasp_backend in ('octmae', 'geometric', 'superquadric', 'obb', 'mesh') and getattr(self.args, 'orbit', False)):
                             from vision_project.grasp import View
                             target = result.masks[index]
                             core = cv2.erode(target.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
@@ -528,7 +531,7 @@ def parse_args(parser=None):
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
     args.grasp = args.grasp or args.pick
     args.scan = args.scan or args.grasp
-    if args.normal:
+    if args.normal or args.grasp_backend == 'foundationpose':
         args.orbit = False
     if min(args.top_k, args.positions, args.grasp_frames) < 1:
         parser.error('--top-k, --positions and --grasp-frames must be positive')

@@ -109,6 +109,8 @@ class Source:
 
 def fake_node(pick=False):
     detector = GraspDetector.__new__(GraspDetector)
+    detector.direct, detector.focus_view = False, None
+    detector.target_views, detector.target_label = [], None
     detector.args = SimpleNamespace(scan=True, grasp=True, pick=pick, settle=0., grasp_frames=2,
                                     motion_timeout=1., gripper_ip='unused', gripper_port=502, grasp_backend='octmae')
     detector.source = source = Source()
@@ -117,7 +119,7 @@ def fake_node(pick=False):
     def move(joints):
         q[:] = np.radians(joints)
         events.append(('move', np.array(joints)))
-    def path(joints):
+    def path(joints, speed=1.):
         rows = np.array(joints).reshape(-1, 6)
         q[:] = rows[-1]
         events.append(('path', rows.copy()))

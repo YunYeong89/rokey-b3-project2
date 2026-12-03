@@ -263,6 +263,10 @@ class MeshPipeline:
             winners.append((metrics['similarity'], asset, pose))
         ranking.sort(key=lambda row: -row['similarity'])
         _, asset, pose = max(winners, key=lambda row: row[0])
+        return self.result(asset, pose, ranking, observed, start)
+
+    def result(self, asset, pose, ranking, observed, start):
+        camera = self.processor.camera
         model = transform_points(asset.points, pose)
         normals = asset.normals@pose[:3, :3].T
         fit = dict(shape=asset.shape_class, depth_prior=None, selection='mesh_score', asset=asset.key,
@@ -279,6 +283,75 @@ class MeshPipeline:
                                  mesh_parts=[(transform_points(v, pose), f) for v, f in asset.parts])
         print(f'Mesh match: {asset.key}, similarity {fit["similarity"]:.3f}, '
               f'margin {fit["similarity_margin"] or 0.:.3f}, {latency["registration_ms"]/1000:.1f} s', flush=True)
+        return result
+
+
+def bounding_box_center(points):
+    """Center of the visible masked 3D OBB, never the point-density mean.
+
+    A planar/linear mask has no unique 3D OBB; use its measured AABB center.
+    No product dimensions or assumed hidden depth enter this fallback.
+    """
+    points = np.asarray(points, float)
+    points = points[np.isfinite(points).all(1)]
+    if len(points) < 3:
+        raise ValueError('Bounding-box center needs at least three finite points')
+    if len(points) >= 4 and np.linalg.matrix_rank(points-points.mean(0), tol=1e-7) == 3:
+        cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(points))
+        box = cloud.get_oriented_bounding_box()
+        return np.asarray(box.center), 'masked_pointcloud_obb_center'
+    return (points.min(0)+points.max(0))/2, 'masked_pointcloud_aabb_center_degenerate'
+
+
+class FoundationPosePipeline(MeshPipeline):
+    """FoundationPose RGB-D initialization, measured-cloud ICP and quality gate."""
+    def __init__(self, path=None, device='auto'):
+        super().__init__(path)
+        self.device, self.estimator = device, None
+
+    def __call__(self, input_points):
+        from vision_project.model_loader import load_foundationpose
+        start = time.perf_counter()
+        if self.view is None or self.depths is None or len(self.depths) == 0:
+            raise ValueError('FoundationPose requires the current RGB-D/mask/camera view')
+        if self.view[0] is None:
+            raise ValueError('FoundationPose requires RGB; pointcloud-only replays must use --grasp-backend mesh')
+        if self.estimator is None:
+            self.estimator = load_foundationpose().FoundationPose(device=self.device, iterations=3)
+        rgb, mask, intrinsics, camera = self.view
+        observed = np.asarray(input_points, float)
+        observed = voxelize(observed[np.isfinite(observed).all(1)], .003)
+        if len(observed) < 12:
+            raise ValueError('FoundationPose requires at least 12 measured cloud points')
+        distance = cKDTree(observed).query(observed, k=min(8, len(observed)))[0][:, 1:].mean(1)
+        median = np.median(distance)
+        observed = observed[distance <= median+4.5*max(np.median(abs(distance-median)), .001)]
+        depth = np.ma.median(np.ma.masked_equal(np.asarray(self.depths), 0), axis=0).filled(0).astype(np.float32)
+        ranking, winners = [], []
+        neural_timings = {}
+        for asset in self.assets:
+            optical, timing = self.estimator.register(asset, rgb, depth, intrinsics, mask, iterations=3)
+            pose = align(asset, observed, camera[:3, 3], camera@optical, 12, .015, point_plane=True)
+            metrics = self.metrics(asset, pose, observed)
+            ranking.append(dict(asset=asset.key, shape_class=asset.shape_class, **metrics,
+                                T_base_object=pose.tolist()))
+            winners.append((metrics['similarity'], asset, pose))
+            neural_timings[asset.key] = timing
+        ranking.sort(key=lambda row: -row['similarity'])
+        _, asset, pose = max(winners, key=lambda row: row[0])
+        result = self.result(asset, pose, ranking, observed, start)
+        thresholds = self.config['validation']
+        best = ranking[0]
+        checks = dict(similarity=best['similarity'] >= thresholds['min_similarity'],
+                      inlier_ratio=best['inlier_ratio'] >= thresholds['min_inlier_ratio'],
+                      rmse=best['rmse_m'] <= thresholds['max_rmse_m'],
+                      margin=result.fit['similarity_margin'] is None or
+                             result.fit['similarity_margin'] >= thresholds['min_similarity_margin'])
+        result.fit.update(selection='foundationpose_pointcloud_icp', registration_accepted=all(checks.values()),
+                          quality_checks=checks, thresholds=thresholds,
+                          center_source='registered_full_mesh_center' if all(checks.values()) else 'bounding_box_fallback',
+                          runtime='portable official networks; Open3D CPU renderer; not upstream CUDA-equivalent')
+        result.latency['foundationpose'] = neural_timings
         return result
 
 

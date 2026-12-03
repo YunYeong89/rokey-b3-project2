@@ -9,7 +9,7 @@ package_name = 'vision_project'
 def model_data():
     """Keep source and installed-space model loading identical, including optional local checkpoints."""
     result = []
-    for component in ('CLIP', 'DINOv3', 'fastsam', 'octmae', 'sam2', 'sam3'):
+    for component in ('CLIP', 'DINOv3', 'fastsam', 'octmae', 'sam2', 'sam3', 'FoundationPose'):
         for folder, directories, files in os.walk(os.path.join('model', component)):
             directories[:] = [name for name in directories if name not in ('.git', '__pycache__', 'build', 'dist')]
             paths = [os.path.join(folder, name) for name in files if not name.endswith(('.pyc', '.DS_Store'))]

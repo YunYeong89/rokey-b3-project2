@@ -28,10 +28,10 @@ def nodes(context):
     backend = value('grasp_backend')
     mesh = ['--mesh-grasp-config', value('mesh_grasp_config')] if value('mesh_grasp_config') else []
     if value('dry_run').lower() in ('true', '1'):
-        if backend != 'mesh':
-            raise ValueError('dry_run:=true requires grasp_backend:=mesh')
+        if backend not in ('mesh', 'foundationpose'):
+            raise ValueError('dry_run:=true requires grasp_backend:=mesh or foundationpose')
         arguments = ['--dry-run', '--headless', '--coarse-backend', value('coarse_backend'),
-                     '--product-ids', *value('mesh_products').split()]+robot+mesh
+                     '--product-ids', *value('mesh_products').split(), '--grasp-backend', backend]+robot+mesh
         if value('stationary').lower() in ('true', '1'):
             arguments.append('--stationary')
         if value('mesh_output'):
@@ -53,8 +53,8 @@ def generate_launch_description():
         DeclareLaunchArgument('gripper_ip', default_value='192.168.1.1'),
         DeclareLaunchArgument('sim', default_value='false', description='MuJoCo sim_robot: local RG2, simulated box.'),
         DeclareLaunchArgument('bridge', default_value='true', description='Start the web command bridge.'),
-        DeclareLaunchArgument('grasp_backend', default_value='normal', choices=['normal', 'mesh'],
-                              description='normal frontal heuristic or vision_with_ur5e mesh registration/grasp policy.'),
+        DeclareLaunchArgument('grasp_backend', default_value='foundationpose', choices=['normal', 'mesh', 'foundationpose'],
+                              description='FoundationPose + cloud ICP (default), pointcloud mesh ICP, or bounding-box frontal grasp.'),
         DeclareLaunchArgument('mesh_grasp_config', default_value='', description='Optional mesh policy JSON path.'),
         DeclareLaunchArgument('dry_run', default_value='false',
                               description='Mesh diagnostics only; scan/category motion allowed, no grasp or RG2 commands.'),

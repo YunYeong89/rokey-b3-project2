@@ -1,0 +1,7 @@
+{
+  "upstream": "https://github.com/NVlabs/FoundationPose",
+  "commit": "a1b694b83e633c2cb6115b9063d940a687759392",
+  "runtime": "runtime.py: official FP32 networks, Open3D CPU rasterization and OpenCV depth preprocessing; not the upstream CUDA runtime",
+  "rotation_views": "42 trimesh icosphere subdivisions=1 views, stored to avoid a runtime trimesh dependency",
+  "weights_url": "https://drive.google.com/drive/folders/1DFezOAD0oD1BblsXVxqDsl8fj0qzB82i"
+}

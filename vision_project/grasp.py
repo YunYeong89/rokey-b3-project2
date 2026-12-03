@@ -1,4 +1,4 @@
-"""Nonlearned superquadric fitting (default), moving RGB-D fusion and checked M0609/RG2 grasps."""
+"""FoundationPose/pointcloud frontal grasps (default), RGB-D fusion and M0609/RG2 planning."""
 from argparse import Namespace
 from dataclasses import dataclass
 import json
@@ -15,7 +15,8 @@ from scipy.optimize import least_squares
 from scipy.special import betaln
 from scipy.spatial.transform import Rotation
 
-from vision_project.mesh_grasp import MeshGraspPlanner, MeshPipeline, mesh_scene
+from vision_project.mesh_grasp import (FoundationPosePipeline, MeshGraspPlanner, MeshPipeline, bounding_box_center,
+                                       mesh_scene)
 from vision_project.model_loader import load_affordance, load_completion
 from vision_project.robot import CameraGeometry, ModelKinematics, GRIPPER_BASE
 from vision_project.planning import (GraspPlanner, PlanningScene, scene_clouds, geom_points,
@@ -23,6 +24,19 @@ from vision_project.planning import (GraspPlanner, PlanningScene, scene_clouds, 
                                      grasp_centroids, voxelize, UP, local_normals, spline_samples)
 
 SCENE_DEPTH = 1.5
+
+
+def frontal_center(points, depth_center, inward):
+    """Mid-height and mid-width from the front, retaining the estimated depth."""
+    points = np.asarray(points, float)
+    inward = np.asarray(inward, float)
+    inward = inward/np.linalg.norm(inward)
+    across = np.cross(inward, UP)
+    center = np.asarray(depth_center, float).copy()
+    lateral = points@across
+    center += ((lateral.min()+lateral.max())/2-center@across)*across
+    center[2] = (points[:, 2].min()+points[:, 2].max())/2
+    return center
 
 
 @dataclass
@@ -487,6 +501,9 @@ class GraspEngine:
         self.tf = ModelKinematics(geometry)
         self.planner = GraspPlanner(self.tf, args.top_k, 'shelf', args.shelf_normal)
         self.pipeline, self.gripper, self.scene = None, None, None
+        if getattr(args, 'grasp_backend', None) == 'foundationpose':
+            self.pipeline = FoundationPosePipeline(getattr(args, 'mesh_grasp_config', None),
+                                                   getattr(args, 'device', 'auto'))
         if getattr(args, 'grasp_backend', None) == 'mesh':  # vision_with_ur5e mesh library registration and scoring
             self.pipeline = MeshPipeline(getattr(args, 'mesh_grasp_config', None))
             self.planner = MeshGraspPlanner(self.tf, args.top_k, self.pipeline.config, args.shelf_normal)
@@ -595,9 +612,11 @@ class GraspEngine:
         return lambda q: all(GraspPlanner.clear(scene, eased(joints, q, s), ARM_GAP, start)
                              for s in np.linspace(1, 0, PATH_SAMPLES))
 
-    def normal_plan(self, depth, result, intrinsics, pose, joints, observe_only=False):
-        """Center the individual frontal view, then remeasure before 80 mm horizontal entry, both on the shelf axis
-        through the mask center (approach = inward shelf normal, base -y by default).
+    def normal_plan(self, depth, result, intrinsics, pose, joints, observe_only=False, registration=None):
+        """Frontal entry with pads 20 mm beyond the estimated object center.
+
+        Use accepted registration, otherwise the visible masked 3D box center.
+        Convert the requested pad center to TCP at the estimated contact width.
 
         Explicit --normal comparison mode: no completion, orbit scan, contact-fit
         scoring or scene collision rejection. IK and joint bounds remain enforced.
@@ -614,13 +633,13 @@ class GraspEngine:
         if len(v) < 10:
             raise ValueError('Normal grasp needs at least 10 valid masked depth pixels')
         mv, mu = np.nonzero(mask)
-        pixel = np.array([mu.mean(), mv.mean()])
-        radii = (u-pixel[0])**2+(v-pixel[1])**2
-        nearby = np.argsort(radii)[:min(25, len(v))]
-        z = float(np.median(depth[v[nearby], u[nearby]]))
-        center_camera = self.geometry.pixel_to_camera(*pixel, z, intrinsics)
-        center = camera[:3, :3] @ center_camera+camera[:3, 3]
+        pixel = np.array([(mu.min()+mu.max())/2, (mv.min()+mv.max())/2])
         points = self.geometry.mask_to_base(depth, valid, intrinsics, pose)
+        center, center_source = bounding_box_center(points)
+        registered = registration is not None and registration.fit.get('registration_accepted', False)
+        if registered:
+            center = registration.object_pose[:3, 3].copy()
+            center_source = 'registered_full_mesh_center'
         # Axis-aligned frontal grasp: approach along the inward shelf normal (base -y by default), not the camera ray,
         # so the observation view and the pre-grasp sit straight in front of the item on that axis and the entry is
         # a straight move along it.
@@ -629,12 +648,27 @@ class GraspEngine:
         if np.linalg.norm(direction) < 1e-6:
             raise ValueError('Normal grasp needs a horizontal shelf normal')
         direction /= np.linalg.norm(direction)
+        # Frontal grasp means the midpoint of the silhouette's width/height,
+        # never a mass center or point-density average. Keep the registered/OBB
+        # depth estimate, but derive height from complete base-Z bounds.
+        bounds_points = (np.concatenate([v for v, _ in registration.mesh_parts]) if registered else points)
+        depth_source = center_source
+        center = frontal_center(bounds_points, center, direction)
+        center_source = 'registered_frontal_bounds_midpoint' if registered else 'masked_pointcloud_frontal_bbox_midpoint'
         face = float(np.percentile(points @ direction, 5))
         tcp = np.eye(4)
         tcp[:3, :3] = np.column_stack([UP, np.cross(direction, UP), direction])
-        tcp[:3, 3] = center+(face+.08-center @ direction)*direction
-        self.predictions[label] = SimpleNamespace(points=points, completed=None)
-        self.proposals[label] = tcp[None, :3, 3]
+        pad_center = center+.02*direction
+        modeled = registration.model_points if registered else points
+        width = float(np.ptp(np.percentile(modeled@tcp[:3, 1], (2, 98))))
+        _, _, _, gaps, (_, low, high) = fingers()
+        order = np.argsort(gaps)
+        contact_width = float(np.clip(width, gaps.min(), gaps.max()))
+        pad_offset = float((np.interp(contact_width, gaps[order], low[order])+
+                            np.interp(contact_width, gaps[order], high[order]))/2)
+        tcp[:3, 3] = pad_center-pad_offset*direction
+        self.predictions[label] = registration if registered else SimpleNamespace(points=points, completed=None)
+        self.proposals[label] = pad_center[None]
         self.scene = None
         gap = float(fingers()[3].max())
         if observe_only:
@@ -679,21 +713,55 @@ class GraspEngine:
             samples = np.concatenate([spline_samples(path)[0] for path in paths.values()])
             if ((samples < self.tf.lo) | (samples > self.tf.hi)).any():
                 continue
-            terms = dict(backend='normal', mode='mask_center_front_80mm', rank=1, label=label, owner=0,
+            terms = dict(backend='normal', mode='object_center_plus_20mm', rank=1, label=label, owner=0,
                          mask_index=index, pick_allowed=True, heat=1., width_m=gap, joint=float(abs(q-joints).max()),
-                         collision_checks=False, insertion_mm=80., face_percentile=5.,
+                         collision_checks=False, insertion_mm=20., insertion_reference='object_center',
                          face_projection_m=face, mask_center_pixel=pixel.tolist(),
                          observed_center_base_m=center.tolist(),
+                         center_source=center_source, pad_center_base_m=pad_center.tolist(),
+                         depth_center_source=depth_source, grasp_frontal_center_base_m=center.tolist(),
+                         height_bounds_base_m=[float(bounds_points[:, 2].min()), float(bounds_points[:, 2].max())],
+                         tcp_pad_offset_m=pad_offset, contact_width_m=contact_width,
                          # place 노드용: 손가락이 닫히는 방향(TCP +y)의 마스크 폭, 상품 바닥 높이
                          face_width_m=float(np.ptp(np.percentile(points @ tcp[:3, 1], (2, 98)))),
                          bottom_base_m=float(np.percentile(points[:, 2], 2)),
                          execution_motion='continuous_joint_splines',
                          execution_phases=['entry_through_pre_grasp', 'close', 'lift', 'retreat'])
-            plans.append(GraspPose(center, tcp[:3, 3].copy(), tcp, gap, 0., q, reach, leave, 1., terms))
+            plans.append(GraspPose(center, pad_center, tcp, gap, 0., q, reach, leave, 1., terms))
             break
         self.diagnostics[label] = dict(mode='normal', measured_points=len(points),
                                       failure=None if plans else 'normal_ik_or_joint_limit')
         self.stats[label] = self.diagnostics[label]
+        return plans
+
+    def registered_plan(self, rgb, depths, result, intrinsics, pose, joints, observe_only=False):
+        """Register once at the reached frontal view; fallback only for no geometric match."""
+        if observe_only:
+            plans = self.normal_plan(depths[0], result, intrinsics, pose, joints, observe_only=True)
+            for plan in plans:
+                plan.terms['backend'] = 'foundationpose'
+            return plans
+        index = max(range(len(result.masks)), key=lambda i:(result.scores[i], result.masks[i].sum()))
+        depth = np.ma.median(np.ma.masked_equal(np.asarray(depths), 0), axis=0).filled(0).astype(np.float32)
+        mask = result.masks[index] & np.isfinite(depth) & (depth > 0) & ~self.gripper(depth)
+        camera = self.geometry.base_camera(pose)
+        self.pipeline.view, self.pipeline.depths = (rgb, mask, intrinsics, camera), depths
+        self.pipeline.processor.camera = camera[:3, 3]
+        points = self.geometry.mask_to_base(depth, mask, intrinsics, pose)
+        registration, error = None, None
+        try:
+            registration = self.pipeline(points)
+        except ValueError as failure:
+            error = str(failure)
+        # File/dependency/checkpoint/device failures must propagate. A deployment
+        # failure must not masquerade as a low-similarity fallback.
+        plans = self.normal_plan(depth, result, intrinsics, pose, joints, registration=registration)
+        diagnostic = dict(error=error, registration=registration.fit if registration is not None else None,
+                          accepted=registration is not None and registration.fit['registration_accepted'])
+        for plan in plans:
+            plan.terms.update(backend='foundationpose', registration=diagnostic,
+                              fallback=not diagnostic['accepted'])
+        self.diagnostics[result.labels[index]]['registration'] = diagnostic
         return plans
 
     def plan(self, rgb, depths, result, intrinsics, pose, joints, region=None, far=None, observe_only=False,
@@ -702,6 +770,8 @@ class GraspEngine:
         self.proposals = {}
         self.predictions = {}
         backend = self.args.grasp_backend
+        if backend == 'foundationpose':
+            return self.registered_plan(rgb, depths, result, intrinsics, pose, joints, observe_only)
         if not observe_only and self.pipeline is None and backend == 'obb':
             self.pipeline = ObbQueries()
         elif not observe_only and self.pipeline is None and backend == 'superquadric':
