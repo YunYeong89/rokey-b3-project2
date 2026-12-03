@@ -21,6 +21,7 @@ M0609 + RealSense D435로 상품을 여러 방향에서 촬영해 Point Cloud와
 | test04 실측값과 결과 | `results/test04/` | [results/test04/README.md](results/test04/README.md) |
 | 자동 교시 실물 촬영: 캔 | `results/can_20261202/` | [README](results/can_20261202/README.md) |
 | 자동 교시 실물 촬영: 빼빼로 | `results/pepero_20261202/` | [README](results/pepero_20261202/README.md) |
+| 자동 교시 실물 촬영: 신라면 작은컵 | `results/shin_ramen_sc_20261202/` | [README](results/shin_ramen_sc_20261202/README.md) |
 
 ## 설치와 테스트
 
@@ -37,7 +38,7 @@ python3 -m venv .venv
 ## 검증 상태
 
 - 자동 교시: 두산 가상 컨트롤러에서 캔 계획 34곳을 완주했다. 이후 **실물 로봇과 RealSense D435i**로
-  캔(32곳 × 정방향·뒤집음)과 빼빼로(28곳 × 2)를 촬영했다(2026-12-02, `results/`).
+  캔(32곳 × 정방향·뒤집음), 빼빼로(28곳 × 2), 신라면 작은컵(32곳 × 2)을 촬영했다(2026-12-02, `results/`).
 - `orbit_cli run`은 기본이 dry-run이다. 실물은 확인 문구와 이동마다 Enter가 필요하다.
   케이블·주변 설비·사람은 검사하지 않으며 비상정지를 대신하지 않는다.
 - Mesh 치수: 카메라 TF에 약 20 mm·1도 오차가 있어 임시 보정을 사용했다. 로봇 이동에 쓰지 않는다.

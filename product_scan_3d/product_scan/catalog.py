@@ -11,11 +11,16 @@ import tomllib
 
 import numpy as np
 
+# Bag (pillow): seal fin length when the catalog gives none, and the deepest puff a
+# flat film tube of the given width can reach (a round tube: 2/pi = 0.64).
+DEFAULT_SEAL_MM = 10.0
+MAX_BAG_DEPTH_RATIO = 0.6
+
 FAMILIES = {
     'can': ('cylinder', ('diameter', 'height')),
     'box': ('box', ('width', 'depth', 'height')),
     'cup': ('frustum', ('top_diameter', 'bottom_diameter', 'height')),
-    'bag': ('rounded_box', ('width', 'depth', 'height')),
+    'bag': ('pillow', ('width', 'depth', 'height')),
 }
 
 
@@ -27,6 +32,7 @@ class Product:
     dimensions_mm: dict
     slack_mm: dict
     fit_tolerance_mm: float = 6.0
+    seal_mm: float = None  # bag only: length of the flat seal fin at each end
 
     def __post_init__(self):
         if (not isinstance(self.id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', self.id)
@@ -52,8 +58,28 @@ class Product:
                 if (not isinstance(value, (int, float)) or isinstance(value, bool)
                         or not np.isfinite(value) or not 0 < value < self.dimensions_mm[key]):
                     raise ValueError('Bag slack must be positive and smaller than the corresponding dimension')
-        elif self.slack_mm:
-            raise ValueError('Rigid products use fixed measured dimensions; slack_mm is only for bags')
+            if self.seal_mm is None:
+                object.__setattr__(self, 'seal_mm', DEFAULT_SEAL_MM)
+            seal = self.seal_mm
+            low = {k: self.dimensions_mm[k] - self.slack_mm[k] for k in keys}
+            high = {k: self.dimensions_mm[k] + self.slack_mm[k] for k in keys}
+            if (not isinstance(seal, (int, float)) or isinstance(seal, bool) or not np.isfinite(seal)
+                    or not 2 <= seal < low['height'] / 4):
+                raise ValueError('Bag seal_mm must be at least 2 mm and under a quarter of the smallest height')
+            if high['depth'] > MAX_BAG_DEPTH_RATIO * low['width']:
+                raise ValueError(f'A bag {low["width"]:g} mm wide cannot puff to {high["depth"]:g} mm; '
+                                 f'depth + slack must stay within {MAX_BAG_DEPTH_RATIO} x (width - slack)')
+            if low['depth'] <= 2:
+                raise ValueError('Bag depth - slack must exceed the 2 mm seal thickness')
+        else:
+            if self.slack_mm:
+                raise ValueError('Rigid products use fixed measured dimensions; slack_mm is only for bags')
+            if self.seal_mm is not None:
+                raise ValueError('seal_mm is only for bags')
+
+    @property
+    def seal_m(self):
+        return None if self.seal_mm is None else self.seal_mm / 1000
 
     @property
     def model(self):
@@ -76,18 +102,21 @@ class Product:
         return (np.array(size) / 1000).tolist()
 
     def snapshot(self):
-        return {'format': 1, 'id': self.id, 'name': self.name, 'family': self.family,
+        data = {'format': 1, 'id': self.id, 'name': self.name, 'family': self.family,
                 'model': self.model, 'dimensions_mm': dict(self.dimensions_mm),
                 'slack_mm': dict(self.slack_mm), 'fit_tolerance_mm': self.fit_tolerance_mm,
                 'dimension_policy': 'bounded' if self.family == 'bag' else 'fixed',
                 'geometry_role': 'deformable_envelope' if self.family == 'bag' else 'ideal_reference'}
+        if self.family == 'bag':
+            data['seal_mm'] = self.seal_mm
+        return data
 
 
 def from_snapshot(data):
     if data.get('format') != 1:
         raise ValueError('Unknown product snapshot format')
     p = Product(data['id'], data['name'], data['family'], data['dimensions_mm'],
-                data.get('slack_mm', {}), data.get('fit_tolerance_mm', 6.0))
+                data.get('slack_mm', {}), data.get('fit_tolerance_mm', 6.0), data.get('seal_mm'))
     if p.snapshot() != data:
         raise ValueError('Invalid/inconsistent product snapshot')
     return p
@@ -102,11 +131,12 @@ def read_catalog(path):
     for key, item in data['products'].items():
         if not isinstance(item, dict):
             raise ValueError(f'{key}: product entry must be a table')
-        allowed = {'name', 'family', 'dimensions_mm', 'slack_mm', 'fit_tolerance_mm'}
+        allowed = {'name', 'family', 'dimensions_mm', 'slack_mm', 'fit_tolerance_mm', 'seal_mm'}
         if set(item) - allowed:
             raise ValueError(f'{key}: unknown catalog fields {sorted(set(item) - allowed)}')
         result[key] = Product(key, item['name'], item['family'], item['dimensions_mm'],
-                              item.get('slack_mm', {}), item.get('fit_tolerance_mm', 6.0))
+                              item.get('slack_mm', {}), item.get('fit_tolerance_mm', 6.0),
+                              item.get('seal_mm'))
     return result
 
 
@@ -152,6 +182,7 @@ def add_product(path, product):
     quote = lambda text: json.dumps(text, ensure_ascii=False)
     lines = [f'\n[products.{product.id}]', f'name = {quote(product.name)}',
              f'family = {quote(product.family)}', f'fit_tolerance_mm = {product.fit_tolerance_mm}',
+             *([f'seal_mm = {float(product.seal_mm)}'] if product.family == 'bag' else []),
              f'[products.{product.id}.dimensions_mm]']
     lines += [f'{key} = {float(value)}' for key, value in product.dimensions_mm.items()]
     if product.slack_mm:

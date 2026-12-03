@@ -223,17 +223,38 @@ def test_invalid_search():
         Search(-1.0, 15.0)
 
 
-def test_bag_has_no_reference_shape():
-    with pytest.raises(ValueError, match="bag"):
-        reference_mesh(
-            Product(
-                "b",
-                "b",
-                "bag",
-                {"width": 100.0, "depth": 30.0, "height": 150.0},
-                {"width": 5.0, "depth": 5.0, "height": 5.0},
-            )
-        )
+def bag(width=90.0, depth=30.0, height=130.0, seal=None):
+    slack = {"width": 10.0, "depth": 6.0, "height": 10.0}
+    dims = {"width": width, "depth": depth, "height": height}
+    return Product("b", "b", "bag", dims, slack, seal_mm=seal)
+
+
+def test_bag_reference_is_a_closed_pillow_standing_on_its_seal():
+    mesh = reference_mesh(bag())
+    prepare(mesh.vertices, mesh.faces)  # closed and oriented
+    v = mesh.vertices
+    assert v[:, 2].min() == pytest.approx(0) and v[:, 2].max() == pytest.approx(0.130)
+    seal = v[v[:, 2] < 1e-9]
+    assert np.ptp(seal[:, 1]) == pytest.approx(0.090, abs=2e-4)  # across: the seal
+    assert np.ptp(seal[:, 0]) < 0.0025  # flat seal fin
+    middle = v[np.abs(v[:, 2] - 0.065) < 0.002]
+    assert np.ptp(middle[:, 0]) == pytest.approx(0.030, abs=5e-4)  # front: the puff
+    assert np.ptp(middle[:, 1]) < 0.085  # the film went into the puff
+
+
+def test_bag_is_held_at_its_waist_from_the_front():
+    result = grip_point(reference_mesh(bag()), GENERIC)
+    assert result["grasp"] == "front_horizontal"
+    assert result["grip_width"] < 85  # narrower than the 90 mm seal
+    assert result["grip_height"] > result["cm"][2]
+
+
+def test_longer_seal_is_a_catalog_value():
+    short, long = (reference_mesh(bag(seal=s)) for s in (5.0, 25.0))
+    # 20 mm below the top the long seal is still a flat fin; the short one has puffed.
+    thickness = lambda m: 2 * np.abs(m.vertices[m.vertices[:, 2] > 0.110, 0]).max()
+    assert thickness(long) == pytest.approx(0.002, abs=1e-6)
+    assert thickness(short) > 0.010
 
 
 # --- command line ---------------------------------------------------------

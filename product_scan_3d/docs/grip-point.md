@@ -46,6 +46,11 @@
 .venv/bin/python -m product_scan.grip_point --mesh results/test04/round_merge_unverified/mesh.ply --id narangd_cider --output can_grip.json
 ```
 
+`--product`는 카탈로그 치수로 만든 모양을 쓴다. 상자는 넓은 면(가로)이 정면, 봉지는 부푼 면이 정면이고
+봉합선(가로)이 좌우(y)로 가게 세운다. 봉지는 가운데 허리가 봉합선보다 좁아서 그 높이를 잡을 수 있다.
+예: 가로 90, 두께 30, 높이 130 봉지는 CM + 5 mm 높이에서 폭 79 mm로 정면 집기. 가로 120 봉지는 정면이 너무
+넓고, 위쪽 봉합 날개는 얇고 비스듬해 위에서 집기도 거부된다(봉합 날개를 집는 방식은 아직 없다).
+
 메시의 정면이 +x가 아니면 `--front`, 위가 +z가 아니면 `--up`으로 메시 좌표의 방향을 준다.
 `--front-only`는 위에서 집기를 시도하지 않고, `--top-only`는 위에서 집기만 계산한다(둘 다 보고 싶을 때 각각 실행).
 결과의 `product_frame_in_mesh`로 메시 좌표로 되돌릴 수 있다.

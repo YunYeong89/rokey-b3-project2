@@ -69,6 +69,8 @@ def parser():
             p.add_argument('--dimensions-mm', nargs='+', type=float, required=True,
                            help='can: D H; box/bag: W D H; cup: top-D bottom-D H')
             p.add_argument('--slack-mm', nargs=3, type=float, help='bag only: width/depth/height variation')
+            p.add_argument('--seal-mm', type=float,
+                           help='bag only: length of the flat seal fin at each end (default 10)')
             p.add_argument('--fit-tolerance-mm', type=float, default=6.0)
     # Preview only: a temporary correction must not reach the product database.
     preview.add_argument("--camera-correction")
@@ -175,7 +177,8 @@ def main(argv=None):
                     raise ValueError(f'{args.family}: --dimensions-mm order is {keys}')
                 value = Product(args.product_id, args.name, args.family,
                                 dict(zip(keys, args.dimensions_mm)),
-                                dict(zip(keys, args.slack_mm)) if args.slack_mm else {}, args.fit_tolerance_mm)
+                                dict(zip(keys, args.slack_mm)) if args.slack_mm else {}, args.fit_tolerance_mm,
+                                args.seal_mm)
                 add_product(args.catalog, value)
                 print(f'Added {value.id}: {value.dimensions_mm} mm')
             else:

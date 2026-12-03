@@ -23,3 +23,21 @@ fit_tolerance_mm = 6.0
 width = 88.0
 depth = 24.0
 height = 163.0
+
+[products.shin_ramen_sc]
+name = "신라면 작은컵"
+family = "cup"
+fit_tolerance_mm = 6.0
+[products.shin_ramen_sc.dimensions_mm]
+top_diameter = 100
+bottom_diameter = 70
+height = 110
+
+[products.coke_bc]
+name = "코카콜라 큰 캔"
+family = "can"
+fit_tolerance_mm = 6.0
+[products.coke_bc.dimensions_mm]
+diameter = 66.0
+height = 124.0
+

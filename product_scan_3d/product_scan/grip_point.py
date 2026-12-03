@@ -367,6 +367,17 @@ def reference_mesh(product, segments=256):
                 np.c_[ring * high, np.full(segments, d["height"])],
             ]
         )
+    elif product.family == "bag":
+        # Pillow: seals across y, puffed through x (the front), bottom seal on z = 0.
+        from .mass_center import Mesh, prepare
+        from .pillow import mesh
+
+        dims = [d["width"], d["depth"], d["height"]]
+        vertices, faces = mesh(dims, product.seal_m)
+        vertices = vertices[:, [1, 0, 2]] + [0, 0, d["height"] / 2]
+        result = prepare(vertices, faces)  # the axis swap mirrors: re-orients outward
+        note = "catalog pillow bag: idealised puff, folds and lean are not modelled"
+        return Mesh(result.vertices, result.faces, (*result.notes, note))
     else:
         raise ValueError(f"No reference grip shape for the family {product.family}")
     return hull(np.asarray(points, float))
