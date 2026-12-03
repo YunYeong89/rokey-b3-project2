@@ -1,0 +1,7 @@
+{
+  "eligible": 76781,
+  "validation": 38390,
+  "test": 38391,
+  "prior_mapped_lines": 3385907,
+  "note": "27개 대리 상품군, 04번과 같은 test. 학습은 validation 고객만"
+}

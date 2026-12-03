@@ -18,6 +18,8 @@ pickplaceLLM/
 │   ├── robot/               robot_arm (DoosanArm) · onrobot (RG2) · sim_arm (역기구학 · 경로 검사)
 │   ├── vision/              camera (RealSense) · geometry (깊이 → 로봇 좌표) · bag (상자 자리 기록) · external (조원 인식 연결) · detector (공통 형식)
 │   ├── data/                hand_profile (손 · 카메라 크기) · products · T_gripper2camera · fixed_shelf*.json · bag_rect.json (상자 자리 기록, git 제외)
+│   │                        vision_labels.json (상품 id → 조원 잡기 코드 키워드: cola→coke …)
+│   ├── tools/               send_order · order_listener · keywords_service_dummy (웹 없이 /order · 키워드 서비스 연결 시험)
 │   └── tests/               python3 -m pytest tests -q
 ├── LLM_sam2/                음성 ("자비스") 주문 · 끼어들기 → robot_server (main.py --ros / --web)
 └── packing_planner/         LLM 담는 순서 (planner.py · prompts/system_ko.txt)
@@ -73,6 +75,13 @@ def detect(bgr):          # RealSense 컬러 사진 (numpy BGR)
 ```
 연결: `PICKPLACE_EXTERNAL=team_vision.infer:detect` (pickplace_sam2 기준 import 경로 또는 `/절대/경로.py:detect`). 깊이 → 로봇 좌표 · 집기 · 넣기는 이쪽 코드가 합니다.
 결과를 다른 모양(ROS 토픽 · 로봇 좌표)으로 주게 되면 `vision/external.py` 를 그 모양에 맞춰 고치면 됩니다.
+
+### 3-1. 잡기 키워드 서비스 (main 에 들어온 조원 작업, 2026-12-02)
+웹이 담는 순서를 정해 **키워드 목록**(`['coke','coke','cupnoodle']`)을 ROS2 서비스 `/pick_keywords_srv` 로 조원 잡기 코드에 보내는 방식이 main 에 있습니다. 자세한 건 저장소 맨 위 `README_order_keywords.md`.
+- 키워드 표: `pickplace_sam2/data/vision_labels.json` (파인애플 · 스팸처럼 표에 없는 상품은 키워드에서 빠짐)
+- 웹이 이 폴더 코드를 쓰게 하려면 웹을 켜기 전에 `export PICKPLACE_DIR=<저장소>/pickplace_LLM/pickplaceLLM/pickplace_sam2` (기본은 원본 `pickplace_LLM/pickplace_sam2`, 둘 다 같은 결과)
+- ⚠️ 웹을 `PICKUP_COMPLETE_BY_SERVICE=1`(완료 모드)로 켜면 조원 잡기 코드가 주문을 처리합니다 — 이때 `robot_server.py` 는 켜지 않기 (같은 주문으로 팔이 두 번 움직임)
+- 서비스 타입 빌드 (처음 한 번): `cd ros_pkgs && colcon build --packages-select rokey_interfaces` → 터미널마다 `source ros_pkgs/install/setup.bash`
 
 ## 4. 상자에 넣는 방식 (실제 코드)
 1. **상자 자리**: 인식하지 않고 기록으로 — `data/bag_rect.json` → (없거나 200mm 넘게 다르면) `positions.json`. 새 상자 = 바닥 0 · 높이 200mm 빈 상자

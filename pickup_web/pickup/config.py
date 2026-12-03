@@ -5,6 +5,7 @@ from pathlib import Path
 # ---- 경로
 BASE = Path(__file__).resolve().parent.parent   # pickup_web/
 STATIC = BASE / "static"
+PRODUCT_IMG_DIR = STATIC / "img" / "products"   # 상품 사진: {상품 id}.png 를 넣으면 화면에 바로 나옴 (없으면 이모티콘)
 DATA = BASE / "data"
 
 PRODUCTS_FILE = DATA / "products.json"         # 상품 목록 (서버, 로봇 노드, 브라우저 데모가 함께 읽음)
@@ -14,6 +15,19 @@ RECS_FILE = REC_DATA / "our_recs.json"         # 대체 상품, 예비 인기도
 HYBRID_FILE = REC_DATA / "hybrid_scores_optimized.json"
 SAME_FILE = REC_DATA / "same_aisle_scores.json"
 CROSS_FILE = REC_DATA / "cross_aisle_scores.json"
+# 첫 화면 단골 손님 추천: "r" = 재구매율 R (기본) / "lgbm" = LightGBM 랭킹 (data/recommend/lgbm_v1, pickup/rec_lgbm.py)
+#   lightgbm 이 없거나 모델 파일이 없으면 경고만 찍고 "r" 로 동작. 환경변수로도 바꿀 수 있음 (재생 비교용)
+REC_HOME_MODEL = os.environ.get("PICKUP_REC_HOME_MODEL", "r")
+# LGBM 첫 화면은 장바구니가 비어 있음 (학습 때는 1개 이상): "zero" = 장바구니 특징 0 / "fill" = 학습 평균
+REC_LGBM_EMPTY_BASKET = os.environ.get("PICKUP_REC_LGBM_EMPTY_BASKET", "zero")
+# 장바구니 추천 3칸 (비교 실험용, 기본 "A"):
+#   A 지금 (방금 담은 상품 S→C 2 + 장바구니 전체 1)   B 예전에 산 상품(R 순) 먼저, 남는 칸은 A
+#   C 1칸 최근에 산 상품 + 1칸 S→C + 1칸 안 사 본 인기 상품   D C 와 같은데 1칸을 LGBM 상위 예전 구매로
+#   R+sc_new / R+newpop / R+lgbm  R 1칸 (산 상품 R 1위) + 새 상품 후보 2칸 (S→C / item_new_pop / model_newitem)
+REC_CART_MODE = os.environ.get("PICKUP_REC_CART_MODE", "A")
+# 장바구니 칸3 '새 상품 칸' (REC_CART_MODE="A" 일 때, pickup/rec_newitem.py). 칸1 · 칸2 는 그대로
+#   "sc" 장바구니 전체 S→C (지금 그대로, 기본) / "sc_new" 새 상품 후보 중 S→C / "newpop" 새 상품 인기 / "lgbm" model_newitem
+NEWITEM_MODE = os.environ.get("PICKUP_NEWITEM_MODE", "sc")
 
 # 서버가 만드는 파일 (git 제외, /data 로 공개하지 않음)
 # PICKUP_RUNTIME_DIR 로 바꿀 수 있음 (테스트용 DB 를 따로 쓸 때: 운영 데이터에 테스트 주문이 섞이지 않게)

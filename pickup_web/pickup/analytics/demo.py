@@ -58,14 +58,23 @@ def seed_if_empty(runtime_dir, seed=42):
 
 
 class _Seeder:
-    def __init__(self, db, hist, rt, rnd):
+    """기본값 = --demo (data/demo_runtime). seed_history.py 는 실제 기록 폴더용 값으로 바꿔 씀
+    uid_prefix  주문 uid · 추천 rec_id 앞글자,  order_sign  주문 번호 부호 (-1 = 음수, 실제 주문 번호와 안 겹치게)
+    cust_prefix 더미 회원 이름 앞글자,  end_days_ago  마지막 날 (0 = 오늘까지, 1 = 어제까지)
+    inv_source  inventory_history.source 값 (None = 예전처럼 덮어씀, 값이 있으면 빈 칸만 채움)
+    save_inv    inventory.json(현재 재고) 저장 여부"""
+    def __init__(self, db, hist, rt, rnd, uid_prefix="demo-", order_sign=1, cust_prefix="cust", end_days_ago=0,
+                 inv_source=None, save_inv=True):
         self.db, self.hist, self.rt, self.r = db, hist, rt, rnd
+        self.uid_prefix, self.order_sign, self.end_days_ago = uid_prefix, order_sign, end_days_ago
+        self.inv_source, self.save_inv = inv_source, save_inv
+        self.rid_prefix = "" if uid_prefix == "demo-" else uid_prefix      # --demo 의 rec_id 는 예전 그대로
         self.p = {p["id"]: p for p in PRODUCTS if p["id"] != "new_item"}
         self.ids = list(self.p)
         self.w = [POP.get(pid, 1) for pid in self.ids]
         # 진열 · 창고 재고 (로봇 실물 상품은 매대가 작음)
         self.stock = {pid: [6, 10] if p.get("robot") else [10, 15] for pid, p in self.p.items()}
-        self.members = [f"cust{i:02d}" for i in range(1, 41)]
+        self.members = [f"{cust_prefix}{i:02d}" for i in range(1, 41)]
         self.mw = [1 / (i + 1) ** .8 for i in range(40)]            # 앞쪽 회원일수록 단골
         self.fav = {c: self.r.sample(self.ids, 3) for c in self.members}
         self.bought = {}                                            # 회원 -> 산 적 있는 상품
@@ -87,7 +96,11 @@ class _Seeder:
     def run(self):
         today = kst_date(time.time())
         now = time.time()
-        days = [kst_date(now - (DAYS - 1 - i) * 86400) for i in range(DAYS)]
+        if self.end_days_ago:   # 어제까지: now = 오늘 0시 -> 오늘 기록은 만들지 않음
+            now = _day_start(today) - (self.end_days_ago - 1) * 86400
+            days = [kst_date(now - 1 - (DAYS - 1 - i) * 86400) for i in range(DAYS)]
+        else:
+            days = [kst_date(now - (DAYS - 1 - i) * 86400) for i in range(DAYS)]
         for di, d in enumerate(days):
             base = _day_start(d)
             wd = time.gmtime(base + 9 * 3600).tm_wday
@@ -101,19 +114,21 @@ class _Seeder:
             for _ in range(self.r.randint(3, 8)):                  # 주문 없이 둘러본 손님 (추천 노출만)
                 ts = base + self.r.choice(range(9, 22)) * 3600
                 if ts < now:
-                    self.rec("home", "popular", self.pick()[0], ts, None, f"v{d}{_}")
+                    self.rec("home", "popular", self.pick()[0], ts, None, f"{self.rid_prefix}v{d}{_}")
             self.end_of_day(d, base + 23.9 * 3600 if d != today else now)
-        self.save_inventory()
+        if self.save_inv:
+            self.save_inventory()
 
     # ------------------------------------------------------------ 주문 하나
     def order(self, ts, is_today):
         r = self.r
         self.oid += 1
-        uid = f"demo-{self.oid:05d}"
+        uid = f"{self.uid_prefix}{self.oid:05d}"
+        ono = self.order_sign * self.oid                            # 기록에 남는 주문 번호
         cust = r.choices(self.members, self.mw)[0] if r.random() < .65 else None
         items = self.basket(cust)
         attrib = {}
-        rid = f"r{self.oid}"
+        rid = f"{self.rid_prefix}r{self.oid}"
         # 첫 화면 추천 3개 (구매 이력 있는 회원은 R, 아니면 인기)
         home_algo = "R" if cust and self.bought.get(cust) else "popular"
         pool = list(self.bought.get(cust, [])) if home_algo == "R" else self.pick(6)
@@ -128,7 +143,7 @@ class _Seeder:
                 items[pid] = 1
                 attrib[pid] = {"slot": "cart", "algo": algo, "rec_id": rid + "c", "rank": rank}
         prices = {pid: self.p[pid]["price"] for pid in items}
-        self.db.order_created({"uid": uid, "order_id": self.oid, "customer_id": cust, "items": items,
+        self.db.order_created({"uid": uid, "order_id": ono, "customer_id": cust, "items": items,
                                "rec_attrib": attrib}, prices, "mock", created_at=ts)
 
         robot = {k: v for k, v in items.items() if self.p[k].get("robot")}
@@ -145,7 +160,7 @@ class _Seeder:
             t += wait
         if outcome == "cancelled":
             self.db.order_failed(uid, "cancelled", "주문이 취소되었어요", finished_at=t)
-            self.db.log_robot("order", ts=t, order_uid=uid, order_id=self.oid, state="cancelled",
+            self.db.log_robot("order", ts=t, order_uid=uid, order_id=ono, state="cancelled",
                               duration_sec=round(t - ts, 1), wait_sec=round(wait, 1), source="mock")
             return
         picked = dict(robot)
@@ -162,18 +177,18 @@ class _Seeder:
             if i == fail_at:
                 etype, msg = r.choices(ERRORS, [.5, .3, .2])[0]
                 msg = msg.format(name=self.p[pid]["name"])
-                self.db.log_robot("pick", ts=t, order_uid=uid, order_id=self.oid, product_id=pid, success=0,
+                self.db.log_robot("pick", ts=t, order_uid=uid, order_id=ono, product_id=pid, success=0,
                                   duration_sec=round(dur, 1), error_type=etype, message=msg, source="mock")
                 self.db.order_failed(uid, "error", msg, finished_at=t)
-                self.db.log_robot("order", ts=t, order_uid=uid, order_id=self.oid, state="error", success=0,
+                self.db.log_robot("order", ts=t, order_uid=uid, order_id=ono, state="error", success=0,
                                   duration_sec=round(t - ts, 1), wait_sec=round(wait, 1), error_type=etype,
                                   message=msg, source="mock")
                 return
-            self.db.log_robot("pick", ts=t, order_uid=uid, order_id=self.oid, product_id=pid, success=1,
+            self.db.log_robot("pick", ts=t, order_uid=uid, order_id=ono, product_id=pid, success=1,
                               duration_sec=round(dur, 1), source="mock")
         t += r.uniform(5, 12)
         if robot:
-            self.db.log_robot("order", ts=t, order_uid=uid, order_id=self.oid, state="done", success=1,
+            self.db.log_robot("order", ts=t, order_uid=uid, order_id=ono, state="done", success=1,
                               duration_sec=round(t - ts, 1), wait_sec=round(wait, 1), source="mock")
         self.db.order_done(uid, picked, staff, prices, finished_at=t)
         if not is_today:
@@ -183,10 +198,10 @@ class _Seeder:
             self.stock[pid][0] = max(0, self.stock[pid][0] - q)
             if pid in attrib:
                 a = attrib[pid]
-                self.rec(a["slot"], a["algo"], pid, t, cust, a["rec_id"], a["rank"], event="purchase", order_id=self.oid)
+                self.rec(a["slot"], a["algo"], pid, t, cust, a["rec_id"], a["rank"], event="purchase", order_id=ono)
         if cust:
             self.bought.setdefault(cust, set()).update(sold)
-            self.hist.record_order(cust, self.oid, uid, sold, purchased_at=t)
+            self.hist.record_order(cust, ono, uid, sold, purchased_at=t)
 
     def rec(self, slot, algo, pid, ts, cust, rid, rank=1, event="impression", order_id=None):
         """추천 기록. impression 이면 클릭 여부(=장바구니 추가)를 돌려줌"""
@@ -209,7 +224,12 @@ class _Seeder:
                 s[1] -= move
             if di % 3 == 0 and pid != "pineapple":                 # 사흘마다 입고 (파인애플은 입고 끊김 -> 품절)
                 s[1] += self.r.randint(3, 6)
-            self.db._write("INSERT OR REPLACE INTO inventory_history VALUES (?,?,?,?,?)", (d, pid, s[0], s[1], ts))
+            if self.inv_source is None:
+                self.db._write("INSERT OR REPLACE INTO inventory_history (date, product_id, stock, warehouse, updated_at)"
+                               " VALUES (?,?,?,?,?)", (d, pid, s[0], s[1], ts))
+            else:   # 실제 기록이 있는 (날짜, 상품) 칸은 그대로 두고 빈 칸만
+                self.db._write("INSERT OR IGNORE INTO inventory_history (date, product_id, stock, warehouse, updated_at,"
+                               " source) VALUES (?,?,?,?,?,?)", (d, pid, s[0], s[1], ts, self.inv_source))
 
     def save_inventory(self):
         (self.rt / "inventory.json").write_text(json.dumps(

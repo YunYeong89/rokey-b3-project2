@@ -1,0 +1,11 @@
+{
+  "_설명": "우리 상품 id → 팀원 잡기(인식) 코드가 쓰는 키워드. 이 파일 한 곳에서만 관리 (logic/vision_labels.py). 표에 없는 상품은 키워드로 보내지 않고 skipped 로",
+  "labels": {
+    "cola": "coke",
+    "cider": "sprite",
+    "pepsi": "pepsi",
+    "cup_ramen": "cupnoodle",
+    "pepero": "pepero",
+    "snack_bag": "bag_snack"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "narangd_cider",
+  "name": "나랑드 사이다",
+  "family": "can",
+  "model": "cylinder",
+  "dimensions_mm": {
+    "diameter": 53.0,
+    "height": 134.0
+  },
+  "slack_mm": {},
+  "fit_tolerance_mm": 6.0,
+  "dimension_policy": "fixed",
+  "geometry_role": "ideal_reference"
+}

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>추천 LightGBM 옵션 · 재생 비교 정리 (feature/rec-lgbm)</title>
+<style>
+  :root { --brand:#0f766e; --brand-soft:#e6f4f1; --ink:#1f2a28; --muted:#5d6764; --line:#e4ded3;
+           --paper:#f6f3ee; --card:#fffdf8; --amber:#b45309; --amber-soft:#fff4e0; }
+  @media (prefers-color-scheme: dark) {
+    :root { --brand:#2dd4bf; --brand-soft:#123a36; --ink:#e7ecea; --muted:#a3adaa; --line:#34403d;
+             --paper:#141a19; --card:#1c2422; --amber:#fbbf24; --amber-soft:#3a2e12; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Pretendard","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;
+          background:var(--paper); color:var(--ink); line-height:1.7; font-size:16px; }
+  header.top { background:#0f766e; color:#fff; padding:40px 24px 32px; }
+  header.top .in, main, nav.toc .in { max-width:1080px; margin:0 auto; }
+  header.top h1 { margin:0 0 8px; font-size:28px; letter-spacing:-.5px; }
+  header.top p { margin:0; opacity:.9; }
+  nav.toc { position:sticky; top:0; z-index:5; background:var(--card); border-bottom:1px solid var(--line); }
+  nav.toc .in { display:flex; gap:6px; overflow-x:auto; padding:10px 24px; }
+  nav.toc a { flex:none; text-decoration:none; color:var(--ink); font-weight:600; font-size:14px; padding:6px 14px;
+               border-radius:99px; border:1px solid var(--line); background:var(--card); }
+  nav.toc a:hover { border-color:var(--brand); color:var(--brand); }
+  main { padding:8px 24px 80px; }
+  section { margin-top:44px; scroll-margin-top:72px; }
+  h2 { font-size:23px; margin:0 0 6px; letter-spacing:-.3px; }
+  h2 .no { display:inline-block; min-width:32px; height:32px; line-height:32px; text-align:center; border-radius:10px;
+            background:var(--brand); color:var(--paper); font-size:15px; margin-right:10px; vertical-align:2px; }
+  h3 { font-size:17px; margin:24px 0 8px; }
+  .lead { color:var(--muted); margin:0 0 14px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+  .card b.k { display:block; font-size:15px; margin-bottom:4px; }
+  .card p { margin:0; font-size:14.5px; color:var(--muted); }
+  .tw { overflow-x:auto; border:1px solid var(--line); border-radius:12px; background:var(--card); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { padding:8px 12px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+  th { background:var(--brand-soft); font-weight:700; }
+  table.num td:nth-child(n+3) { text-align:right; font-variant-numeric:tabular-nums; }
+  tr.sum td { background:var(--brand-soft); font-weight:600; }
+  tbody tr:last-child td { border-bottom:0; }
+  code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.9em; background:var(--brand-soft);
+          padding:1px 6px; border-radius:6px; }
+  pre { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 16px; overflow-x:auto; font-size:13.5px; }
+  pre code { background:none; padding:0; }
+  .note { background:var(--amber-soft); border-left:4px solid var(--amber); border-radius:8px; padding:10px 14px; margin:12px 0; font-size:14.5px; }
+  .note.wait { background:var(--brand-soft); border-left-color:var(--brand); }
+  ul { padding-left:22px; } li { margin:3px 0; }
+  .bar { display:grid; grid-template-columns:190px 1fr 60px; gap:10px; align-items:center; font-size:14px; margin:4px 0; }
+  .bar .t { background:var(--line); border-radius:4px; height:12px; overflow:hidden; }
+  .bar .t i { display:block; height:100%; background:var(--brand); border-radius:0 4px 4px 0; }
+  .bar .v { text-align:right; font-variant-numeric:tabular-nums; }
+  .bar .k { font-family:ui-monospace,Menlo,monospace; font-size:13px; }
+  .commit { font-family:ui-monospace,Menlo,monospace; font-size:13.5px; }
+</style>
+</head>
+<body>
+<header class="top"><div class="in">
+  <h1>추천 시스템 LightGBM 옵션 · 웹 재생 비교 정리</h1>
+  <p>브랜치 <b>feature/rec-lgbm</b> · 2026-11-30 · 05번 노트북 결과를 첫 화면 '선택 옵션'으로 붙이고, Instacart 손님 재생으로 비교 (표는 해석 없이)</p>
+</div></header>
+<nav class="toc"><div class="in">
+  <a href="#s1">1 한눈에</a><a href="#s2">2 LightGBM 옵션</a><a href="#s3">3 특징</a><a href="#s4">4 모델 밖 상품</a>
+  <a href="#s5">5 05번 결과</a><a href="#s6">6 첫 화면 재생</a><a href="#s7">7 장바구니 재생</a><a href="#s8">8 파일 · 커밋</a>
+</div></nav>
+<main>
+
+<section id="s1"><h2><span class="no">1</span>한눈에</h2>
+<div class="grid">
+  <div class="card"><b class="k">첫 화면 기본값은 그대로 R</b><p><code>REC_HOME_MODEL = "r"</code>. <code>"lgbm"</code> 으로 켜면 단골 손님의 R 3자리만 LightGBM 순서로 (인기 2자리 · 신규 손님 그대로)</p></div>
+  <div class="card"><b class="k">추천 기록 algo = L</b><p>분석 탭 · <code>rec_stats</code> 에서 R 과 나뉘어 보임. 화면 문구는 시간 특징으로</p></div>
+  <div class="card"><b class="k">멈추지 않음</b><p>lightgbm 이 없거나 모델 파일을 못 읽거나 점수 계산이 실패하면 경고만 찍고 R</p></div>
+  <div class="card"><b class="k">장바구니 비교 준비</b><p><code>REC_CART_MODE</code> A(기본) / B / C / D — 비교 실험용</p></div>
+</div>
+</section>
+
+<section id="s2"><h2><span class="no">2</span>LightGBM 첫 화면 옵션</h2>
+<p class="lead">설정은 <code>pickup/config.py</code>, 환경변수로도 바꿀 수 있음</p>
+<div class="tw"><table class=""><thead><tr><th>설정</th><th>값</th><th>환경변수</th></tr></thead><tbody><tr><td><code>REC_HOME_MODEL</code></td><td><code>"r"</code> 재구매율 (기본) / <code>"lgbm"</code></td><td><code>PICKUP_REC_HOME_MODEL</code></td></tr><tr><td><code>REC_LGBM_EMPTY_BASKET</code></td><td><code>"zero"</code> 장바구니 특징 0 (기본) / <code>"fill"</code> 학습 평균</td><td><code>PICKUP_REC_LGBM_EMPTY_BASKET</code></td></tr><tr><td><code>REC_CART_MODE</code></td><td><code>"A"</code> 지금 (기본) / B / C / D</td><td><code>PICKUP_REC_CART_MODE</code></td></tr></tbody></table></div>
+<pre><code>pip install lightgbm
+PICKUP_REC_HOME_MODEL=lgbm python3 web_server.py --mock
+# 서버 로그: [recommender] LightGBM 사용: 첫 화면 lgbm, 장바구니 A (빈 장바구니 zero)</code></pre>
+<ul>
+  <li>화면 문구 예: "지난번 구매 후 2번째 주문 · 12일 — 평소 이맘때 다시 사셨어요" (<code>due_ratio</code> 0.7~1.5), 1.5 넘으면 "— 평소보다 오래됐어요", 산 적 없으면 "처음 사 보는 상품 · 구매 패턴 추천"</li>
+  <li>빈 장바구니: 학습 때는 장바구니에 1개 이상 있었음 → <code>zero</code> 는 basket_size=0 (학습에 없던 값), <code>fill</code> 은 학습 평균 (<code>lgbm_basket_means.json</code>, 노트북 출력 <code>describe()</code> 의 mean, 소수 셋째 자리)</li>
+  <li>cold 모델은 비교용으로만 읽어 둠. 처음 온 손님 첫 화면은 지금처럼 인기순</li>
+</ul>
+</section>
+
+<section id="s3"><h2><span class="no">3</span>특징 20개 (노트북과 같은 정의)</h2>
+<p class="lead">주문 1..n = 이 웹의 구매 완료 · 수령 주문, 지금 = n+1번째 주문. 손 계산한 주문 4번짜리 이력으로 테스트</p>
+<div class="tw"><table class=""><thead><tr><th>묶음</th><th>특징</th><th>뜻</th></tr></thead><tbody><tr><td>상품</td><td><code>item (범주형)</code></td><td>27개 상품군 번호</td></tr><tr><td>상품</td><td><code>popularity</code></td><td>Instacart 주문 중 그 상품군이 든 비율</td></tr><tr><td>이력</td><td><code>R</code></td><td>그 상품을 산 주문 수 / 지난 주문 수</td></tr><tr><td>이력</td><td><code>cnt</code></td><td>그 상품을 산 주문 수</td></tr><tr><td>이력</td><td><code>n_prior_orders</code></td><td>지난 주문 수 n</td></tr><tr><td>이력</td><td><code>user_mapped_per_order</code></td><td>주문마다 모델 상품군 수의 평균</td></tr><tr><td>시간</td><td><code>last_gap</code></td><td>지금 주문 번호 − 마지막으로 산 주문 번호</td></tr><tr><td>시간</td><td><code>days_since</code></td><td>마지막으로 산 뒤 지난 날짜</td></tr><tr><td>시간</td><td><code>mean_interval</code></td><td>(마지막 − 처음 산 날) / (산 횟수 − 1), 2번 이상 산 경우만</td></tr><tr><td>시간</td><td><code>due_ratio</code></td><td>days_since / mean_interval</td></tr><tr><td>시간</td><td><code>days_since_prior_order · dow · hour</code></td><td>지난 주문 뒤 날짜, 요일(0=일요일), 시간</td></tr><tr><td>장바구니</td><td><code>S · C · S_evidence · C_evidence</code></td><td>04번 같은 코너 / 다른 코너 점수 평균과 근거 수</td></tr><tr><td>장바구니</td><td><code>lift_max · same_aisle_in_basket · basket_size</code></td><td>다른 코너 lift 최댓값, 같은 코너 상품 수, 담은 수</td></tr></tbody></table></div>
+<ul>
+  <li>날짜: Instacart <code>days_since_prior_order</code> 처럼 주문 사이 간격을 하루 단위로 반올림, 30일에서 자르고 누적</li>
+  <li>산 적 없는 상품: <code>cnt</code> 0, <code>R</code> 0, 시간 특징 NaN</li>
+  <li>S · C · lift: <code>hybrid_scores_optimized.json</code> / <code>cross_aisle_scores.json</code> — 노트북 공식으로 다시 계산해 S 8개 · C 434개 모두 같음을 확인</li>
+</ul>
+</section>
+
+<section id="s4"><h2><span class="no">4</span>모델 27개에 없는 상품</h2>
+<div class="tw"><table class=""><thead><tr><th>상품</th><th>처리</th><th>상품군 특징</th><th>이력 특징</th></tr></thead><tbody><tr><td>cider 사이다</td><td>proxy → <code>cola</code></td><td>콜라 (item · popularity · S · C)</td><td>사이다 자기 구매 이력</td></tr><tr><td>pepero 빼빼로</td><td>proxy → <code>choco_box</code></td><td>초콜릿</td><td>빼빼로 자기 구매 이력</td></tr><tr><td>pineapple 파인애플</td><td>R 끼워 넣기</td><td>-</td><td>-</td></tr><tr><td>new_item</td><td>R 끼워 넣기</td><td>-</td><td>-</td></tr></tbody></table></div>
+<ul>
+  <li>proxy 는 <code>products.json</code> 의 <code>lgbm_proxy</code> 칸</li>
+  <li>점수가 같으면 (예: 사이다 · 콜라 둘 다 산 적 없어 특징이 같을 때) 인기도(특징값) → 재고 많은 쪽 → 상품 id 순</li>
+  <li>장바구니 특징도 상품군 단위. 후보와 같은 상품군(사이다 후보 + 콜라를 담음)은 장바구니에서 뺌 — 학습 때 후보 상품군은 장바구니에 없었음</li>
+  <li>R 끼워 넣기: 그 상품의 R 이 LGBM 3자리 중 R 이 가장 낮은 상품보다 높으면 그 자리를 바꿈 (같으면 안 바꿈)</li>
+</ul>
+</section>
+
+<section id="s5"><h2><span class="no">5</span>05번 노트북 결과 (Instacart test 38,391건)</h2>
+<div class="tw"><table class=""><thead><tr><th>대상</th><th>방법</th><th>Hit@1</th><th>Hit@3</th><th>MRR@3</th></tr></thead><tbody><tr><td>이력 있는 손님</td><td>R (지금)</td><td>37.18%</td><td>62.94%</td><td>0.4841</td></tr><tr><td>이력 있는 손님</td><td>LightGBM full</td><td>39.32%</td><td><b>64.91%</b></td><td>0.5054</td></tr><tr><td>이력 있는 손님</td><td>LightGBM 시간 특징 뺌</td><td>37.54%</td><td><b>63.39%</b></td><td>0.4879</td></tr><tr><td>처음 온 손님 (모의)</td><td>인기순 (지금)</td><td>13.76%</td><td>35.92%</td><td>0.2310</td></tr><tr><td>처음 온 손님 (모의)</td><td>LightGBM cold</td><td>16.17%</td><td><b>36.55%</b></td><td>0.2484</td></tr></tbody></table></div>
+<h3>중요 특징 (LightGBM full, gain 비율 상위 8)</h3>
+<div class="card"><div class="bar"><span class="k">last_gap</span><span class="t"><i style="width:100.0%"></i></span><span class="v">37.3%</span></div><div class="bar"><span class="k">R</span><span class="t"><i style="width:75.9%"></i></span><span class="v">28.3%</span></div><div class="bar"><span class="k">days_since</span><span class="t"><i style="width:24.2%"></i></span><span class="v">9.0%</span></div><div class="bar"><span class="k">item</span><span class="t"><i style="width:17.7%"></i></span><span class="v">6.6%</span></div><div class="bar"><span class="k">user_mapped_per_order</span><span class="t"><i style="width:14.0%"></i></span><span class="v">5.2%</span></div><div class="bar"><span class="k">popularity</span><span class="t"><i style="width:7.8%"></i></span><span class="v">2.9%</span></div><div class="bar"><span class="k">mean_interval</span><span class="t"><i style="width:4.9%"></i></span><span class="v">1.8%</span></div><div class="bar"><span class="k">C</span><span class="t"><i style="width:4.7%"></i></span><span class="v">1.8%</span></div></div>
+</section>
+
+<section id="s6"><h2><span class="no">6</span>첫 화면 웹 재생 비교 (R / LGBM(zero) / LGBM(fill))</h2>
+<div class="note"><b>재생 조건</b><br>
+손님 300명, seed 1 · 2 · 3 (같은 seed 안에서는 세 방식이 같은 손님 · 같은 주문 시각, <code>--keep-gaps</code>)<br>
+과거 주문 반영: Instacart 과거 주문 중 우리 상품 2개 이상인 주문만 웹 이력에 들어감 — seed 1 기준 4,630건 중 3,088건 (66.7%).
+그래서 <code>n_prior_orders</code> · <code>last_gap</code> · <code>R</code> 은 노트북과 정의는 같지만 세는 주문이 다름<br>
+클릭 = 첫 화면 추천 상품이 그 손님의 실제 마지막 주문에 있음</div>
+<h3>첫 화면 전체 (5자리: 단골 3 + 인기 2, 처음 온 손님은 인기 3)</h3>
+<div class="tw"><table class="num"><thead><tr><th>방식</th><th>seed</th><th>첫 화면 수</th><th>노출</th><th>클릭</th><th>CTR</th><th>묶음 적중</th><th>적중(예전에 산)</th><th>적중(처음)</th></tr></thead><tbody><tr><td>R</td><td>1</td><td>300</td><td>1468</td><td>515</td><td>35.1%</td><td>92.3%</td><td>465</td><td>50</td></tr><tr><td>R</td><td>2</td><td>300</td><td>1477</td><td>529</td><td>35.8%</td><td>93.0%</td><td>480</td><td>49</td></tr><tr><td>R</td><td>3</td><td>300</td><td>1485</td><td>544</td><td>36.6%</td><td>93.3%</td><td>476</td><td>68</td></tr><tr class="sum"><td><b>R</b></td><td>범위</td><td>300</td><td>1468 ~ 1485</td><td>515 ~ 544</td><td>35.1% ~ 36.6%</td><td>92.3% ~ 93.3%</td><td>465 ~ 480</td><td>49 ~ 68</td></tr><tr><td>LGBM(zero)</td><td>1</td><td>300</td><td>1482</td><td>512</td><td>34.5%</td><td>92.0%</td><td>462</td><td>50</td></tr><tr><td>LGBM(zero)</td><td>2</td><td>300</td><td>1490</td><td>544</td><td>36.5%</td><td>93.3%</td><td>493</td><td>51</td></tr><tr><td>LGBM(zero)</td><td>3</td><td>300</td><td>1492</td><td>561</td><td>37.6%</td><td>93.0%</td><td>491</td><td>70</td></tr><tr class="sum"><td><b>LGBM(zero)</b></td><td>범위</td><td>300</td><td>1482 ~ 1492</td><td>512 ~ 561</td><td>34.5% ~ 37.6%</td><td>92.0% ~ 93.3%</td><td>462 ~ 493</td><td>50 ~ 70</td></tr><tr><td>LGBM(fill)</td><td>1</td><td>300</td><td>1482</td><td>511</td><td>34.5%</td><td>92.0%</td><td>461</td><td>50</td></tr><tr><td>LGBM(fill)</td><td>2</td><td>300</td><td>1490</td><td>544</td><td>36.5%</td><td>92.7%</td><td>493</td><td>51</td></tr><tr><td>LGBM(fill)</td><td>3</td><td>300</td><td>1492</td><td>566</td><td>37.9%</td><td>93.3%</td><td>496</td><td>70</td></tr><tr class="sum"><td><b>LGBM(fill)</b></td><td>범위</td><td>300</td><td>1482 ~ 1492</td><td>511 ~ 566</td><td>34.5% ~ 37.9%</td><td>92.0% ~ 93.3%</td><td>461 ~ 496</td><td>50 ~ 70</td></tr></tbody></table></div>
+<h3>단골 3자리만 (algo R / L)</h3>
+<div class="tw"><table class="num"><thead><tr><th>방식</th><th>seed</th><th>첫 화면 수</th><th>노출</th><th>클릭</th><th>CTR</th><th>묶음 적중</th><th>적중(예전에 산)</th><th>적중(처음)</th></tr></thead><tbody><tr><td>R</td><td>1</td><td>291</td><td>859</td><td>465</td><td>54.1%</td><td>89.3%</td><td>465</td><td>0</td></tr><tr><td>R</td><td>2</td><td>295</td><td>872</td><td>480</td><td>55.0%</td><td>89.8%</td><td>480</td><td>0</td></tr><tr><td>R</td><td>3</td><td>296</td><td>881</td><td>476</td><td>54.0%</td><td>89.2%</td><td>476</td><td>0</td></tr><tr class="sum"><td><b>R</b></td><td>범위</td><td>291 ~ 296</td><td>859 ~ 881</td><td>465 ~ 480</td><td>54.0% ~ 55.0%</td><td>89.2% ~ 89.8%</td><td>465 ~ 480</td><td>0</td></tr><tr><td>LGBM(zero)</td><td>1</td><td>291</td><td>873</td><td>462</td><td>52.9%</td><td>89.0%</td><td>462</td><td>0</td></tr><tr><td>LGBM(zero)</td><td>2</td><td>295</td><td>885</td><td>496</td><td>56.0%</td><td>91.2%</td><td>493</td><td>3</td></tr><tr><td>LGBM(zero)</td><td>3</td><td>296</td><td>888</td><td>492</td><td>55.4%</td><td>89.9%</td><td>491</td><td>1</td></tr><tr class="sum"><td><b>LGBM(zero)</b></td><td>범위</td><td>291 ~ 296</td><td>873 ~ 888</td><td>462 ~ 496</td><td>52.9% ~ 56.0%</td><td>89.0% ~ 91.2%</td><td>462 ~ 493</td><td>0 ~ 3</td></tr><tr><td>LGBM(fill)</td><td>1</td><td>291</td><td>873</td><td>461</td><td>52.8%</td><td>88.7%</td><td>461</td><td>0</td></tr><tr><td>LGBM(fill)</td><td>2</td><td>295</td><td>885</td><td>496</td><td>56.0%</td><td>90.5%</td><td>493</td><td>3</td></tr><tr><td>LGBM(fill)</td><td>3</td><td>296</td><td>888</td><td>498</td><td>56.1%</td><td>90.2%</td><td>496</td><td>2</td></tr><tr class="sum"><td><b>LGBM(fill)</b></td><td>범위</td><td>291 ~ 296</td><td>873 ~ 888</td><td>461 ~ 498</td><td>52.8% ~ 56.1%</td><td>88.7% ~ 90.5%</td><td>461 ~ 496</td><td>0 ~ 3</td></tr></tbody></table></div>
+</section>
+
+<section id="s7"><h2><span class="no">7</span>장바구니 3칸 웹 재생 비교 (A / B / C / D)</h2>
+<div class="tw"><table class=""><thead><tr><th>방식</th><th>3칸</th></tr></thead><tbody><tr><td>A</td><td>지금: 방금 담은 상품 S→C 2칸 + 장바구니 전체 1칸</td></tr><tr><td>B</td><td>예전에 산 상품(R 순) 무조건 먼저, 남는 칸은 A</td></tr><tr><td>C</td><td>1칸 가장 최근에 산 상품 + 1칸 S→C + 1칸 안 사 본 인기 상품</td></tr><tr><td>D</td><td>1칸 LGBM 상위 예전 구매 (실제 장바구니 특징) + 1칸 S→C + 1칸 안 사 본 인기 상품</td></tr></tbody></table></div>
+<p class="lead" style="margin-top:10px">비회원 · 이력 없는 손님은 모든 방식에서 A. 새 상품 = 그 추천 전에 산 적 없는 상품. 묶음 적중 = 상품을 담을 때마다 나오는 3개 묶음 중 1개 이상 맞은 비율</p>
+<p class="lead">손님 1,000명 × seed 1, 2, 3 × 방식 A/B/C/D. 첫 화면은 모든 방식 R.</p><div class="note"><b>재생 조건</b><br>손님 1,000명, seed 1 · 2 · 3 (같은 seed 안에서는 네 방식이 같은 손님 · 같은 주문 시각, <code>--keep-gaps</code>)<br>과거 주문 반영: 우리 상품 2개 이상인 Instacart 과거 주문만 — seed 1 68.8% (15,606건 중 10,732건), seed 2 70.1% (15,706건 중 11,007건), seed 3 72.8% (16,642건 중 12,112건)</div><div class="tw"><table class="num"><thead><tr><th>방식</th><th>seed</th><th>추천 묶음</th><th>노출</th><th>클릭</th><th>전체 CTR</th><th>새 상품 노출</th><th>새 상품 클릭</th><th>새 상품 CTR</th><th>묶음 적중</th></tr></thead><tbody><tr><td>A</td><td>1</td><td>1521</td><td>4563</td><td>217</td><td>4.8%</td><td>2896</td><td>65</td><td>2.2%</td><td>12.9%</td></tr><tr><td>A</td><td>2</td><td>1549</td><td>4647</td><td>267</td><td>5.7%</td><td>2843</td><td>57</td><td>2.0%</td><td>15.4%</td></tr><tr><td>A</td><td>3</td><td>1542</td><td>4626</td><td>265</td><td>5.7%</td><td>2825</td><td>76</td><td>2.7%</td><td>15.7%</td></tr><tr class="sum"><td><b>A</b></td><td>범위</td><td>1521 ~ 1549</td><td>4563 ~ 4647</td><td>217 ~ 267</td><td>4.8% ~ 5.7%</td><td>2825 ~ 2896</td><td>57 ~ 76</td><td>2.0% ~ 2.7%</td><td>12.9% ~ 15.7%</td></tr><tr><td>B</td><td>1</td><td>1465</td><td>4395</td><td>273</td><td>6.2%</td><td>369</td><td>10</td><td>2.7%</td><td>15.1%</td></tr><tr><td>B</td><td>2</td><td>1479</td><td>4437</td><td>337</td><td>7.6%</td><td>366</td><td>14</td><td>3.8%</td><td>17.5%</td></tr><tr><td>B</td><td>3</td><td>1502</td><td>4506</td><td>305</td><td>6.8%</td><td>272</td><td>14</td><td>5.1%</td><td>16.6%</td></tr><tr class="sum"><td><b>B</b></td><td>범위</td><td>1465 ~ 1502</td><td>4395 ~ 4506</td><td>273 ~ 337</td><td>6.2% ~ 7.6%</td><td>272 ~ 369</td><td>10 ~ 14</td><td>2.7% ~ 5.1%</td><td>15.1% ~ 17.5%</td></tr><tr><td>C</td><td>1</td><td>1571</td><td>4713</td><td>167</td><td>3.5%</td><td>2657</td><td>30</td><td>1.1%</td><td>10.1%</td></tr><tr><td>C</td><td>2</td><td>1607</td><td>4821</td><td>209</td><td>4.3%</td><td>2687</td><td>29</td><td>1.1%</td><td>11.9%</td></tr><tr><td>C</td><td>3</td><td>1619</td><td>4857</td><td>188</td><td>3.9%</td><td>2689</td><td>42</td><td>1.6%</td><td>11.1%</td></tr><tr class="sum"><td><b>C</b></td><td>범위</td><td>1571 ~ 1619</td><td>4713 ~ 4857</td><td>167 ~ 209</td><td>3.5% ~ 4.3%</td><td>2657 ~ 2689</td><td>29 ~ 42</td><td>1.1% ~ 1.6%</td><td>10.1% ~ 11.9%</td></tr><tr><td>D</td><td>1</td><td>1555</td><td>4665</td><td>183</td><td>3.9%</td><td>2660</td><td>33</td><td>1.2%</td><td>11.3%</td></tr><tr><td>D</td><td>2</td><td>1610</td><td>4830</td><td>206</td><td>4.3%</td><td>2726</td><td>29</td><td>1.1%</td><td>11.8%</td></tr><tr><td>D</td><td>3</td><td>1596</td><td>4788</td><td>211</td><td>4.4%</td><td>2687</td><td>43</td><td>1.6%</td><td>12.7%</td></tr><tr class="sum"><td><b>D</b></td><td>범위</td><td>1555 ~ 1610</td><td>4665 ~ 4830</td><td>183 ~ 211</td><td>3.9% ~ 4.4%</td><td>2660 ~ 2726</td><td>29 ~ 43</td><td>1.1% ~ 1.6%</td><td>11.3% ~ 12.7%</td></tr></tbody></table></div>
+</section>
+
+<section id="s8"><h2><span class="no">8</span>파일 · 커밋</h2>
+<div class="tw"><table class=""><thead><tr><th>파일</th><th>내용</th></tr></thead><tbody><tr><td><code>pickup/rec_lgbm.py</code></td><td>특징 계산 · 모델 점수 · proxy (새 모듈)</td></tr><tr><td><code>pickup/recommender.py</code></td><td>home 의 LGBM 자리, R 끼워 넣기, 장바구니 A/B/C/D</td></tr><tr><td><code>data/recommend/lgbm_v1/</code></td><td>model_full.txt · model_cold.txt · lgbm_features.json · lgbm_basket_means.json</td></tr><tr><td><code>analysis/05_LightGBM_Ranking.ipynb</code>, <code>analysis/recommender/lgbm_v1/</code></td><td>노트북과 결과, <code>replay_compare.md</code></td></tr><tr><td><code>replay_instacart.py</code></td><td><code>--keep-gaps</code> · <code>--home-model</code> · <code>--empty-basket</code> · <code>--cart-mode</code> · <code>--customers-cache</code></td></tr><tr><td><code>compare_rec_home.py</code>, <code>compare_rec_cart.py</code></td><td>재생 비교 (표만)</td></tr><tr><td><code>tests/test_rec_lgbm.py</code></td><td>특징 손 계산 · R 대체 · algo L · proxy · 동점 · 끼워 넣기 · 장바구니 방식</td></tr><tr><td><code>requirements.txt</code></td><td>새 파일 (lightgbm 포함)</td></tr></tbody></table></div>
+<h3>커밋 (feature/rec-lgbm)</h3>
+<ul class="commit">
+  <li>410a3d2 첫 화면 추천 선택 옵션: LightGBM 랭킹</li>
+  <li>9797b9e 장바구니 추천 3칸 비교 준비</li>
+  <li>1c261ca 모델 밖 상품 proxy · R 끼워 넣기</li>
+  <li>장바구니 재생 결과 (replay_compare.md '장바구니' 절)</li>
+</ul>
+<p class="lead">테스트 61개 통과 (lightgbm 없는 환경 51개 통과 · 10개 건너뜀). <code>history.py</code> 는 그대로, <code>service.py</code> 는 2줄.
+주의: <code>.sim_venv</code> 에서는 lightgbm 예측 때 OpenMP 라이브러리 충돌로 죽어서, 실행은 별도 Python 3.12 환경에서</p>
+</section>
+</main>
+</body>
+</html>

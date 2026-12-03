@@ -13,6 +13,7 @@
                          rec_slot, rec_algo, rec_id: 추천을 눌러 담은 상품이면 그 추천 정보
   inventory_transactions 재고 변경 (sale 판매 / move 창고->진열 / receive 입고 / adjust 수정 / snapshot 시작 시 기록)
   inventory_history      상품별 하루 마지막 재고 (date, product_id 기본키)
+                         source: 더미 기록(seed_history.py)이 채운 칸만 'mock', 서버가 기록한 칸은 비어 있음
   stockout_events        품절·재고 부족 (shortage: 손님이 원한 만큼 없음 / shelf_empty: 판매 후 진열 0개)
   forecast_history       수요 예측 결과 (상품, 예측 대상일, 예측 수량, 모델, 모델 버전)
   robot_logs             로봇 상태 변화(kind=status) + 상품 집기(pick) / 놓기(place) / 주문(order) 결과
@@ -129,6 +130,10 @@ class AnalyticsDB:
         self.db.row_factory = sqlite3.Row
         with self.lock, self.db:
             self.db.executescript(SCHEMA)
+            # 예전 DB 에는 inventory_history.source 칸이 없음 -> 추가 (기존 행은 NULL = 서버 기록)
+            cols = {r[1] for r in self.db.execute("PRAGMA table_info(inventory_history)")}
+            if "source" not in cols:
+                self.db.execute("ALTER TABLE inventory_history ADD COLUMN source TEXT")
         self.version = 0          # 쓸 때마다 +1 -> 대시보드 캐시·자동 갱신 기준
         self.started = time.time()
 
@@ -225,8 +230,8 @@ class AnalyticsDB:
                 "INSERT INTO inventory_transactions (ts, product_id, kind, shelf_change, wh_change, stock_after, wh_after,"
                 " order_uid, source, note) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (ts, pid, kind, shelf_change, wh_change, stock_after, wh_after, order_uid, source, note))
-            self.db.execute("INSERT OR REPLACE INTO inventory_history VALUES (?,?,?,?,?)",
-                            (kst_date(ts), pid, stock_after, wh_after, ts))
+            self.db.execute("INSERT OR REPLACE INTO inventory_history (date, product_id, stock, warehouse, updated_at)"
+                            " VALUES (?,?,?,?,?)", (kst_date(ts), pid, stock_after, wh_after, ts))
             self.version += 1
 
     def snapshot(self, products, source=None):
@@ -237,8 +242,8 @@ class AnalyticsDB:
             have = {r[0] for r in self.db.execute("SELECT product_id FROM inventory_history WHERE date=?", (today,))}
             for p in products:
                 if p["id"] not in have:
-                    self.db.execute("INSERT INTO inventory_history VALUES (?,?,?,?,?)",
-                                    (today, p["id"], p["stock"], p["warehouse"], ts))
+                    self.db.execute("INSERT INTO inventory_history (date, product_id, stock, warehouse, updated_at)"
+                                    " VALUES (?,?,?,?,?)", (today, p["id"], p["stock"], p["warehouse"], ts))
             self.version += 1
 
     def stockout(self, pid, kind, unmet_qty=0, order_uid=None, source=None):

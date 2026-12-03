@@ -129,6 +129,11 @@
   .clist{list-style:none;margin:6px 0 0;padding:0;max-height:52vh;overflow:auto}
   .clist li{display:flex;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px dashed var(--line)}
   .clist .ce{font-size:26px;width:40px;height:40px;display:grid;place-items:center;background:#f1ede3;border-radius:12px;flex:none}
+  /* 상품 사진: 칸 크기는 이모티콘 때와 같게, 비율 유지 */
+  /*   grid 칸 안의 height:100% 는 사진 원래 크기(512px)로 계산돼 넘치므로, 칸에 절대 위치로 맞춤 */
+  .emoji,.clist .ce{position:relative}
+  .emoji .pimg,.ce .pimg{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+  .pimg-i{width:1.2em;height:1.2em;object-fit:contain;vertical-align:-.25em}
   .clist .cn{flex:1;min-width:0}.clist .cn b{display:block;font-size:14px}.clist .cn small{color:var(--muted);font-size:12px}
   .clist .qty{padding:3px;gap:2px}.clist .qty button{width:30px;height:30px;font-size:18px}
   .del{color:var(--danger);font-size:12px;font-weight:700;padding:6px 4px}
@@ -168,3 +173,8 @@
   .olist .oi{display:flex;flex-wrap:wrap;gap:6px}
   .olist .oi span{background:#f6f3ec;border-radius:99px;padding:3px 9px;font-size:13px}
   .chist small{color:var(--muted)}
+
+/* 담는 순서 (웹 계획) — 직원 화면 픽업 표 */
+details.plan{margin-top:4px;font-size:12px;font-weight:400}
+details.plan summary{cursor:pointer}
+details.plan ol{margin:4px 0 0 18px;padding:0}

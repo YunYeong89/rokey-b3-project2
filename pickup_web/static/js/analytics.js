@@ -189,6 +189,8 @@ const Dash = (() => {
       $("#anBody").innerHTML = "";
       if (d.replay)   // 서버가 판단: 지금 화면에 Instacart 재생 데이터가 보일 때만 (로봇 · 실험 탭은 없음)
         body(`<div class="banner sim">🧪 시뮬레이션 데이터 (Instacart 손님 재생) — 실제 매장 기록이 아니에요</div>`);
+      if (d.mock)     // 서버가 판단: 데모(mock) 기록이 섞여 있을 때 (seed_history 더미, --mock · --demo 서버 주문)
+        body(`<div class="banner sim">🧪 시연 데이터 포함 — 데모(mock) 기록이 섞여 있어요. 실제 기록만 보려면 위 '데이터'에서 '실제 로봇'을 고르세요</div>`);
       RENDER[tab](d);
       $("#anUpd").textContent = `마지막 갱신 ${hms(d.generated_at)}`;
       if (manual) toast("최신 데이터로 갱신했어요");

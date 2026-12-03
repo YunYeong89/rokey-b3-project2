@@ -1,0 +1,56 @@
+# 자동 궤도 스캔
+
+물체 둘레의 시점을 계획하고(plan), 그림으로 확인하고(preview), 로봇을 움직이며 촬영한다(run).
+`run`은 `--execute`가 없으면 로봇에 연결하지 않는다. 뒤집기는 사람이 하고 두 번째 세션으로 다시 실행한다.
+
+## 1. URDF 준비 (한 번)
+
+```bash
+source /opt/ros/jazzy/setup.bash && source ~/cobot2_ws/install/setup.bash
+xacro ~/cobot2_ws/src/m0609_rg2_bringup/urdf/m0609_with_rg2_camera.urdf.xacro -o config/robot.urdf
+```
+
+## 2. 계획 (로봇 불필요, 36곳에 약 13분)
+
+```bash
+.venv/bin/python -m product_scan.orbit_cli plan --urdf config/robot.urdf --output config/my_plan.json --diameter-mm 53 --height-mm 134
+```
+
+`--views`(고도마다 시점 수), `--elevations 60,50,40`, `--centre-mm 400,0`, `--distances-mm`을 바꿀 수 있다.
+둥글지 않은 물체는 지름에 대각선 길이를 넣는다. 만들지 못한 시점은 이유와 함께 표시된다.
+
+손목은 뒤집지 않고(J5 부호 고정) J4 ±90도, J6 ±180도 안에서만 움직인다. 시점마다 여러 자세를 두고
+전체 이동량이 작은 순서를 고르므로, 마지막 시점이 나온 뒤에도 몇 분 동안 출력이 없을 수 있다.
+
+## 3. 미리보기
+
+```bash
+.venv/bin/python -m product_scan.orbit_cli preview --plan config/my_plan.json --urdf config/robot.urdf --output config/my_plan.png
+```
+
+## 4. 가상 컨트롤러
+
+```bash
+.venv/bin/python -m product_scan.orbit_cli run --plan config/my_plan.json --urdf config/robot.urdf --execute --no-step --velocity 30
+```
+
+## 5. 실물
+
+처음에는 **물체 없이, 촬영 없이(`--session` 없이), 낮은 속도로** 실행한다.
+
+```bash
+.venv/bin/python -m product_scan.orbit_cli run --plan config/my_plan.json --urdf config/robot.urdf --execute --mode real --velocity 5 --acceleration 5
+```
+
+촬영까지 할 때는 `--config config/scan.toml --session data/새이름`을 추가한다. `--product ID`도 쓸 수 있다.
+
+- 확인 문구를 입력해야 하고, 이동마다 Enter를 눌러야 한다. 속도·가속도 상한은 15이다.
+- 컨트롤러가 실물·자동 모드·STANDBY가 아니거나 컨트롤러가 둘이면 거부한다.
+- 현재 자세에서 홈까지의 경로도 검사하며, 막혀 있으면 티치펜던트로 홈 근처에 옮겨야 한다.
+- 이상이 있거나 Ctrl+C를 누르면 정지 명령을 보내고 끝낸다. 재시도와 자동 홈 복귀는 하지 않는다.
+
+## 검사하지 않는 것
+
+케이블, 주변 설비, 사람, 테이블 밖의 물건, 실제 물체의 위치, 카메라 TF 오차.
+정지 명령은 통신에 의존하므로 **비상정지 버튼을 대신하지 않는다.**
+base와 link 1은 테이블과의 충돌을 검사하지 않는다. 손가락은 모든 벌림을 감싼 형상으로 검사한다.

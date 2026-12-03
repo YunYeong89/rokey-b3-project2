@@ -112,7 +112,13 @@ async function verify(url, body, manual = false) {
   else showFail(d.reason === "unknown" && manual ? "unknown_manual" : d.reason || "network");
 }
 
-const label = (id, n) => { const p = names[id]; return `${p ? p.emoji + " " + p.name : id} ${n}개` };
+/* 상품 그림: image(사진 URL)가 있으면 <img>, 없거나 로딩 실패하면 이모티콘 */
+const escA = v => String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+window.picFail = el => el.replaceWith(document.createTextNode(el.dataset.e || ""));
+const pic = p => p.image
+  ? `<img class="pimg-i" src="${escA(p.image)}" alt="${escA(p.name)}" data-e="${escA(p.emoji)}" onerror="picFail(this)">`
+  : (p.emoji ?? "");
+const label = (id, n) => { const p = names[id]; return `${p ? pic(p) + " " + p.name : id} ${n}개` };
 
 function showOk(o) {
   const picked = Object.entries(o.picked || {}), staff = Object.entries(o.staff_items || {});

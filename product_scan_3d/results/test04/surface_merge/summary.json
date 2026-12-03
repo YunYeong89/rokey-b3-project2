@@ -1,0 +1,85 @@
+{
+  "volume_m3": null,
+  "method": "surface",
+  "size_m": [
+    0.07893183783571672,
+    0.06478779466759527,
+    0.14597034954181642
+  ],
+  "points": 16340,
+  "triangles": 65539,
+  "outlier_filtering": {
+    "up_excluded_views": 0,
+    "down_excluded_views": 0,
+    "rejected_sample_observations": 6349
+  },
+  "registration": {
+    "source_overlap": 0.6950623982637005,
+    "target_overlap": 0.7813712807244502,
+    "source_p90_mm": 7.527239935993014,
+    "target_p90_mm": 6.1481439271363065,
+    "trimmed_mean_mm": 3.231310017599284,
+    "point_to_plane_mean_mm": 1.9343403561563535,
+    "down_yaw_hint_deg": null,
+    "ambiguous_yaw": true,
+    "yaw_free_requested": true,
+    "yaw_status": "undetermined_accepted",
+    "candidates_evaluated": 24,
+    "selection_point_to_plane_mean_mm": 2.0128800541341456,
+    "alignment_surface": "outward_side_normals_without_support_contact_bands",
+    "note": "Independent holdout overlap, not absolute dimensional accuracy; no scale adjustment."
+  },
+  "surface": {
+    "algorithm": "screened_poisson_observed_support",
+    "poisson_depth": 7,
+    "components_before": 38,
+    "components_retained": 16,
+    "unsupported_components_removed": 22,
+    "connected": false,
+    "low_density_vertices": 331,
+    "unsupported_vertices_removed": 84,
+    "watertight": false,
+    "unsupported_triangles_removed": 6,
+    "cloud_to_mesh_p90_mm": 2.252878365106881,
+    "mesh_to_cloud_p90_mm": 1.6694203263323846,
+    "cloud_points_within_2_voxels": 0.9878212974296205,
+    "note": "Unobserved surfaces are not validated. Open/disconnected meshes have no reported volume.",
+    "normal_method": "post_fusion_pca",
+    "reconstruction_attempts": [
+      {
+        "normal_method": "camera_oriented",
+        "accepted": false,
+        "covered_fraction": 0.9677478580171359,
+        "cloud_to_mesh_p90_mm": 2.800768124870956,
+        "components_retained": 28
+      },
+      {
+        "normal_method": "post_fusion_pca",
+        "accepted": true,
+        "covered_fraction": 0.9878212974296205,
+        "cloud_to_mesh_p90_mm": 2.252878365106881,
+        "components_retained": 16
+      }
+    ]
+  },
+  "coverage": {
+    "observed_azimuth_fraction": 1.0,
+    "largest_empty_arc_deg": 0
+  },
+  "warnings": [
+    "Yaw is undetermined; relative azimuth of asymmetric details is unverified."
+  ],
+  "problems": [
+    "Mesh is open; volume is unavailable",
+    "Mesh has disconnected observed patches; volume is unavailable"
+  ],
+  "coordinate_frame": "upright_table_aligned_base",
+  "voxel_m": 0.002,
+  "up": "data/test4_scan",
+  "down": "data/test4_1_scan",
+  "camera_correction_up": "config/camera_correction_test4.json",
+  "camera_correction_down": "config/camera_correction_test4.json",
+  "robot_removed": false,
+  "robot_padding_mm": null,
+  "note": "Observed surface reconstruction; no rotational-symmetry or convex-hull assumption. Unobserved details and absolute dimensions are not validated. Not for robot motion."
+}
