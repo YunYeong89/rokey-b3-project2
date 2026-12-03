@@ -5,6 +5,7 @@ Rendering and the OpenCV windows run in a spawned process: on macOS mjpython kee
 thread for the MuJoCo viewer, and OpenCV windows need a main thread of their own.
 """
 import multiprocessing
+import os
 import signal
 import time
 
@@ -18,12 +19,38 @@ WIDTH, HEIGHT = 640, 480
 RATE = 15.0               # Hz of simulation time
 DEPTH_RANGE = (0.1, 2.0)  # m, colormap span of the depth window
 SHM_NAME = 'ur_vision_rgbd'
+CALIBRATION_ENV = 'UR_VISION_CAMERA_CALIBRATION'  # .npy 4x4 mm: controller TCP <- color optical (real hand-eye)
 
 
 def focal_px(model, camera):
     """(fx, fy) in pixels of a camera defined by focalpixel/sensorsize/resolution."""
     c = model.camera(camera).id
     return model.cam_intrinsic[c][:2] / model.cam_sensorsize[c] * model.cam_resolution[c]
+
+
+def mount_camera(model, path=None):
+    """Move wrist_camera_link (the D435i body with both optical frames) so that the color optical frame sits at the
+    Doosan controller TCP GripperDA_v1 (link_6 + 237.5 mm along z) times the calibration in UR_VISION_CAMERA_CALIBRATION
+    (e.g. the real robot's T_gripper2camera.npy, mm). Without one the model's own mount stays."""
+    path = path or os.environ.get(CALIBRATION_ENV)
+    if not path:
+        return
+    calibration = np.load(path).astype(float)
+    calibration[:3, 3] /= 1000
+    data = mujoco.MjData(model)
+    mujoco.mj_kinematics(model, data)
+
+    def pose(body):
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = data.xmat[body].reshape(3, 3), data.xpos[body]
+        return T
+    link = model.body('wrist_camera_link').id
+    tcp = pose(model.body('link_6').id)
+    tcp[:3, 3] += tcp[:3, 2] * 0.2375
+    link_optical = np.linalg.inv(pose(link)) @ pose(model.body('wrist_camera_color_optical_frame').id)
+    local = np.linalg.inv(pose(model.body_parentid[link])) @ tcp @ calibration @ np.linalg.inv(link_optical)
+    model.body_pos[link] = local[:3, 3]
+    mujoco.mju_mat2Quat(model.body_quat[link], local[:3, :3].ravel())
 
 
 def camera_pose(model, data, camera):
@@ -176,6 +203,7 @@ def show(model_path, camera, noise, windows, states):
     """
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # terminal Ctrl+C hits the whole group; the parent stops us via the pipe
     model = mujoco.MjModel.from_xml_path(model_path)
+    mount_camera(model)
     data = mujoco.MjData(model)
     rgbd = RgbdRenderer(model, camera, noise=noise)
     intrinsics = (*focal_px(model, camera), (WIDTH - 1) / 2, (HEIGHT - 1) / 2)  # principal point at the image center

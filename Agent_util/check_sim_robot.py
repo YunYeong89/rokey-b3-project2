@@ -7,6 +7,7 @@
 3. mock controller services on a fake simulation: blocking timed moves, reported joints/posx, stop
 4. RG2 Modbus registers (pymodbus 3.6, slave 65) drive the simulated gripper command and the busy bit
 5. camera topics: rgb8, 16UC1 mm, camera_info K
+6. sim/camera.py mount_camera puts the color optical frame at the real hand-eye result
 """
 import argparse
 from multiprocessing import shared_memory
@@ -227,6 +228,29 @@ def check_mock(port):
         sim.close()
 
 
+def check_mount(package):
+    import os
+    os.environ.setdefault('UR_VISION_ROBOT', 'm0609')
+    sys.path.insert(0, str(ROOT))
+    import mujoco
+    from sim import robot
+    from sim.camera import camera_pose, mount_camera
+    real = package/'resource/T_gripper2camera.npy'
+    model = mujoco.MjModel.from_xml_path(str(robot.SCENE))
+    mount_camera(model, real)
+    data = mujoco.MjData(model)
+    kin = Kinematics(MODEL)
+    q = np.radians([10, -20, 100, 10, 70, 40])
+    for k, name in enumerate(f'joint_{i}' for i in range(1, 7)):
+        data.qpos[model.joint(name).qposadr[0]] = q[k]
+    mujoco.mj_forward(model, data)
+    optical = camera_pose(model, data, 'wrist_color')
+    optical[:3, 3] *= 1000
+    got = np.linalg.inv(kin.tcp(q)) @ optical
+    assert np.abs(got[:3, 3]-np.load(real)[:3, 3]).max() < .01, got
+    print('PASS camera mounted at the real hand-eye calibration')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--package', type=Path,
@@ -235,3 +259,4 @@ if __name__ == '__main__':
     check_kinematics(args.package)
     check_ik()
     check_mock(15020)
+    check_mount(args.package)

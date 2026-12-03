@@ -8,7 +8,8 @@ Started next to launch/launch.sh (sim.launch.py starts both), so robot code runs
                       the reported joints are the commanded ones once a move is over, like the controller.
   RG2                 Modbus TCP on gripper_host:gripper_port (default 127.0.0.1:502, slave 65, Compute Box registers)
   RealSense D435i     /camera/color/image_raw (rgb8), /camera/aligned_depth_to_color/image_raw (16UC1 mm),
-                      /camera/color/camera_info, stamped with ROS time at publication
+                      /camera/color/camera_info, stamped with ROS time at publication; the simulated camera sits
+                      at the real hand-eye result (sim.launch.py camera_calibration)
 """
 from pathlib import Path
 from threading import Event, Lock, Thread

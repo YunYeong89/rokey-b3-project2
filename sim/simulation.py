@@ -20,7 +20,7 @@ import mujoco
 import mujoco.viewer
 
 from sim import robot
-from sim.camera import CameraWindows
+from sim.camera import CameraWindows, mount_camera
 from sim.teleop import ARM, JOINTS, Teleop, load_pose
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class Simulation:
     def __init__(self, pose):
         self.model = mujoco.MjModel.from_xml_path(str(robot.SCENE))
+        mount_camera(self.model)  # UR_VISION_CAMERA_CALIBRATION: real hand-eye mount
         self.data = mujoco.MjData(self.model)
         for joint, actuator, value in zip(JOINTS, ARM, load_pose(pose)):
             self.data.qpos[self.model.joint(joint).qposadr[0]] = value
