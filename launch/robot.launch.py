@@ -25,8 +25,21 @@ def nodes(context):
         place = robot+['--config', f'{get_package_share_directory("vision_project")}/resource/place_sim.json']
     common = dict(package='vision_project', output='screen', emulate_tty=True,
                   additional_env={'PYTHONUNBUFFERED': '1'})
+    backend = value('grasp_backend')
+    mesh = ['--mesh-grasp-config', value('mesh_grasp_config')] if value('mesh_grasp_config') else []
+    if value('dry_run').lower() in ('true', '1'):
+        if backend != 'mesh':
+            raise ValueError('dry_run:=true requires grasp_backend:=mesh')
+        arguments = ['--dry-run', '--headless', '--coarse-backend', value('coarse_backend'),
+                     '--product-ids', *value('mesh_products').split()]+robot+mesh
+        if value('stationary').lower() in ('true', '1'):
+            arguments.append('--stationary')
+        if value('mesh_output'):
+            arguments += ['--output', value('mesh_output')]
+        return [Node(executable='mesh_check', arguments=arguments, **common)]
+    grasp = ['--normal'] if backend == 'normal' else ['--no-normal', '--grasp-backend', backend]+mesh
     actions = [Node(executable='supervisor', arguments=robot, **common),
-               Node(executable='worker', arguments=['--headless', '--coarse-backend', value('coarse_backend')]+robot,
+               Node(executable='worker', arguments=['--headless', '--coarse-backend', value('coarse_backend')]+robot+grasp,
                     **common),
                Node(executable='place', arguments=place, **common)]
     if value('bridge').lower() in ('true', '1'):
@@ -40,6 +53,15 @@ def generate_launch_description():
         DeclareLaunchArgument('gripper_ip', default_value='192.168.1.1'),
         DeclareLaunchArgument('sim', default_value='false', description='MuJoCo sim_robot: local RG2, simulated box.'),
         DeclareLaunchArgument('bridge', default_value='true', description='Start the web command bridge.'),
+        DeclareLaunchArgument('grasp_backend', default_value='normal', choices=['normal', 'mesh'],
+                              description='normal frontal heuristic or vision_with_ur5e mesh registration/grasp policy.'),
+        DeclareLaunchArgument('mesh_grasp_config', default_value='', description='Optional mesh policy JSON path.'),
+        DeclareLaunchArgument('dry_run', default_value='false',
+                              description='Mesh diagnostics only; scan/category motion allowed, no grasp or RG2 commands.'),
+        DeclareLaunchArgument('stationary', default_value='false', description='Dry run at the current pose; no observation motion.'),
+        DeclareLaunchArgument('mesh_products', default_value='cola pepsi cup_ramen pepero',
+                              description='Space-separated product IDs for mesh dry run.'),
+        DeclareLaunchArgument('mesh_output', default_value='', description='Optional mesh report/artifact directory.'),
         DeclareLaunchArgument('coarse_backend', default_value='dino-reference',
                               choices=['dino-clip', 'dino-reference', 'sam3', 'direct'],
                               description='Inventory category scan; fine counting uses SAM3. Ordered picks stay direct.'),

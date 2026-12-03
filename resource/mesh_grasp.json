@@ -132,8 +132,8 @@
     "tcp_vs_pad_center": "pad_center_at_profile_anchor_tcp_shifted_along_approach_by_rg2_pad_offset_at_contact_width"
   },
   "objects": {
-    "narangd_cider": {
-      "mesh": "mesh/narangd_cider.ply",
+    "cup": {
+      "mesh": "mesh/cup.ply",
       "shape_class": "rotational",
       "up_mesh": [
         0,
@@ -145,45 +145,88 @@
         -1,
         0
       ],
+      "products": [
+        "cup_ramen"
+      ],
       "source": {
         "repository": "YunYeong89/rokey-b3-project2",
         "branch": "feature/product-scan-3d",
-        "commit": "f382912383b05b47ec7f03fc2741a67a81e93257",
-        "path": "product_scan_3d/results/can_20261202/round_merge/mesh.ply",
-        "sha256": "78f2025a174a1e8de34da525ac449b279de3e2a00d94d38b41ddd2c9ed4daab9",
-        "geometry": "real D435i orbit scan, solid of revolution; axis x=y=0, bottom z=0",
+        "commit": "caf6f88cd31349bbfcf39bee58f397393ee3add8",
+        "path": "product_scan_3d/results/shin_ramen_sc_20261202/merge/mesh.ply",
+        "sha256": "5b42cc6255148556d9a386732c97fab0c404f5406e356b11bd02d9e682b2da0f",
         "size_mm": [
-          55.6,
-          55.6,
-          134.6
-        ]
+          101.0433424045885,
+          101.0433424045885,
+          108.2146540961576
+        ],
+        "problems": [],
+        "geometry": "exterior_solid_of_revolution"
       }
     },
     "pepero": {
       "mesh": "mesh/pepero.ply",
       "shape_class": "non_rotational",
       "up_mesh": [
-        0.0258,
-        0.005791,
-        0.99965
+        0.025800122156613994,
+        0.005790503119313315,
+        0.9996503507578681
       ],
       "front_mesh": [
-        0.998642,
-        -0.045432,
-        -0.025511
+        0.9986416348578522,
+        -0.04543212551704458,
+        -0.0255109211797464
+      ],
+      "products": [
+        "pepero"
       ],
       "source": {
         "repository": "YunYeong89/rokey-b3-project2",
         "branch": "feature/product-scan-3d",
-        "commit": "f382912383b05b47ec7f03fc2741a67a81e93257",
-        "path": "product_scan_3d/results/pepero_20261202/reference_model/model_mesh.ply",
+        "commit": "caf6f88cd31349bbfcf39bee58f397393ee3add8",
+        "path": "product_scan_3d/results/pepero_20261202/merge/mesh.ply",
         "sha256": "322a15a5096aca483534192239d53ea52c7cc533cfff17f4ee1a2ffb082a341a",
-        "geometry": "catalog box placed at the scanned pose in the scan base frame; up/front are its height/thickness edges",
         "size_mm": [
           88.0,
           24.0,
           163.0
-        ]
+        ],
+        "problems": [],
+        "geometry": "upright_table_aligned_base"
+      }
+    },
+    "coke_bc": {
+      "mesh": "mesh/coke_bc.ply",
+      "shape_class": "rotational",
+      "up_mesh": [
+        0,
+        0,
+        1
+      ],
+      "front_mesh": [
+        0,
+        -1,
+        0
+      ],
+      "products": [
+        "cola",
+        "pepsi"
+      ],
+      "source": {
+        "repository": "YunYeong89/rokey-b3-project2",
+        "branch": "feature/product-scan-3d",
+        "commit": "caf6f88cd31349bbfcf39bee58f397393ee3add8",
+        "path": "product_scan_3d/results/coke_bc_20261203/merge/mesh.ply",
+        "sha256": "cee4dc8e834e69e5d2ffe993546ea61131ac72347b19f3e64dcdacbc524194b4",
+        "size_mm": [
+          67.51619062072855,
+          67.51619062072855,
+          124.28242716161625
+        ],
+        "problems": [
+          "radius differs by 2.0 mm (median), 2.8 mm (p90)",
+          "second scan looked unflipped (not mirrored 0.9 mm vs mirrored 2.0 mm); flip confirmed by the user"
+        ],
+        "geometry": "exterior_solid_of_revolution"
       }
     }
   },
@@ -265,7 +308,15 @@
     "Revolution azimuths use base Z; tilted revolution objects retain this explicit policy.",
     "Native MuJoCo mesh collisions use a convex hull per asset part.",
     "IK is numerical multistart, not an exhaustive enumeration of all mathematical solutions.",
-    "The library holds only the product_scan_3d meshes; any other product is forced onto the closest of them.",
+    "The library holds only the product_scan_3d meshes; the dry-run reports expected-shape agreement and provisional quality thresholds for the selected target.",
     "Profile positions are the RG2 pad center; the TCP moves by the pad offset at the contact width (deviation from vision_with_ur5e, which fixed the TCP)."
-  ]
+  ],
+  "validation": {
+    "min_similarity": 0.65,
+    "min_inlier_ratio": 0.7,
+    "max_rmse_m": 0.008,
+    "min_similarity_margin": 0.03,
+    "status": "provisional_diagnostic_thresholds_not_physical_grasp_approval",
+    "identity": "cola_and_pepsi_share_coke_bc_geometry; labels_are_evaluation_only"
+  }
 }

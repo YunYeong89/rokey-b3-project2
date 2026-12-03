@@ -1,5 +1,32 @@
 # Implementation log
 
+## 2026-12-03 — Launch-selectable scanned mesh grasp and inventory registration dry run
+
+- Worked on the existing `package` checkout; the pre-existing untracked nested `rokey-b3-project2/` checkout was left untouched. The package already had the `vision_with_ur5e` mesh matcher/planner port, but launch always ran the worker's normal heuristic and the library held only cider/pepero.
+- Fetched `origin/feature/product-scan-3d` at `caf6f88cd31349bbfcf39bee58f397393ee3add8`. Copied its exact merge PLY bytes for `shin_ramen_sc_20261202` (registered as `cup`), `pepero_20261202`, and `coke_bc_20261203` into package resources. The default JSON registers exactly those three assets; the old cider resource is no longer registered. Each entry records its source path/commit/SHA256, metric dimensions and source problems. Pepsi and cola both expect the coke_bc shape; geometry does not establish their brand identity. The coke source reports median/p90 up/down radius disagreement of 2.0/2.8 mm, preserved in the config.
+- `robot.launch.py`: added `grasp_backend:=normal|mesh` (default normal), mesh policy path, `dry_run`, `stationary`, target product IDs and output directory. Mesh passes `--no-normal` to the worker so registration is actually used. `dry_run:=true grasp_backend:=mesh` starts only the new `mesh_check` executable; no supervisor, place, bridge or pick worker is started. Normal launch behavior retains its defaults. Worker place handoff now derives mesh-held center/width/height from the registered geometry rather than requiring normal-only face measurements.
+- `mesh_check.py`: reuses InventoryCheck's SCAN_J -> category scan -> category observation -> fine SAM3 instance-mask flow. The inventory inspector receives separate measured instance points. Labels are compared with the selected mesh only after the label-independent three-asset matcher finishes. Only requested products are registered; other category siblings still compete in inventory detection/deduplication. No grasp engine is constructed and no RG2 command or grasp trajectory is issued. Observation motion and calibrated tool/TCP setup are permitted in this dry run. `--stationary` uses the current view and direct SAM3, issuing neither observation motion nor tool/TCP configuration. The run stops after inventory completes; unobserved target products are explicitly listed.
+- Added provisional diagnostic thresholds in `mesh_grasp.json`: similarity >= 0.65, measured inliers within 6 mm >= 0.70, clipped RMSE <= 8 mm, similarity margin >= 0.03, plus agreement with the expected target shape. These are diagnostic PASS/REVIEW rules, not calibrated grasp approval. Existing symmetric visible-surface ICP and selection scores are unchanged; added unclipped RMSE, median and p90 distances for inspection.
+- Per observation: JSON with all three ranks/poses/metrics, measured and registered point-cloud PLY, registered triangle-mesh PLY, orthographic `alignment.png`, RGB `overlay.png` when RGB is available, and an `input.npz` carrying the actual input points, camera transform, mask/depth/intrinsics for deterministic replay. Reports default to `~/.ros/vision_project/mesh_check/<timestamp>/report.json`. Replay runs without ROS imports using `python -m vision_project.mesh_check --dry-run --replay <run-dir> --output <new-dir>`.
+
+Validation:
+- Existing mesh/planner tests: 13 passed, now including noisy partial measurements of cup, pepero and coke_bc. Existing inventory hierarchy/physical-identity tests: 21 passed. Added mesh-check tests: 6 passed across runs, covering launch isolation, stationary no-motion/no-gripper behavior and unobserved products, per-instance inspection, insufficient geometry reporting, identical offline replay, and mesh worker handoff geometry. Syntax and `git diff --check` passed. No ROS/colcon/Docker build or physical robot/Modbus operation was performed on this macOS host.
+- Replayed 18 real D435i source captures (three views from each upright/flipped session), using the source camera corrections and the existing ROI/largest-component mask surrogate with nominal pinhole intrinsics. Expected asset won in 14/18; provisional quality plus expected-shape agreement passed in 13/18. Cola: 5/6 shape matches, 4/6 PASS; cup: 4/6 matches, 4/6 PASS; pepero: 5/6 matches, 5/6 PASS. Upright views matched 9/9; flipped views matched 5/9. Median selected-fit clipped RMSE: cola 2.61 mm, cup 1.95 mm, pepero 2.00 mm. Low distance alone does not prove correct shape/pose: some flipped cup views selected the can.
+- These captures contributed to the meshes, so this is source replay, not held-out performance or live inventory/SAM3 validation. No physical Pepsi capture was available. Reproducible scan replay helper: `Agent_util/validate_mesh_check.py --scan-root <feature-clone>/product_scan_3d`. Committed compact results: `Agent_util/mesh_check_replay.json`; local full inputs/results/projections: ignored `Agent_util/artifacts/mesh_check_real/` and `mesh_check_sources/`. Actual robot pose accuracy and grasp success remain untested. README was not changed.
+
+Operator commands (inside the configured ROS workspace with controller and aligned RealSense streams already running):
+
+```bash
+colcon build --symlink-install --packages-select vision_project
+source install/setup.bash
+# Observation motion allowed; no grasp/gripper commands:
+ros2 launch vision_project robot.launch.py grasp_backend:=mesh dry_run:=true coarse_backend:=sam3
+# Current view only, without observation motion:
+ros2 run vision_project mesh_check --dry-run --stationary --headless
+# Inventory category observations for selected products:
+ros2 run vision_project mesh_check --dry-run --headless --coarse-backend sam3 --product-ids cola pepsi cup_ramen pepero
+```
+
 ## 2026-12-03 — Grasp to the mask width minus 10 mm instead of a full close
 
 - The pick closed the RG2 all the way (target 0 mm, 40 N). It now closes to the frontal mask width across the jaws (`face_width_m`, measured at the frontal grasp view along TCP +y) minus `--grip-squeeze` (10 mm), capped by the pre-grasp opening; plans without a mask width still close fully. Force unchanged (40 N).

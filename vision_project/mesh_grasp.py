@@ -68,6 +68,8 @@ def load_assets(config):
     count = config['registration']['sample_points']
     for key, entry in config['objects'].items():
         mesh = o3d.io.read_triangle_mesh(str(package_resource(entry['mesh'])))
+        if not mesh.has_triangles():
+            raise ValueError(f'Mesh asset {key} has no triangles: {entry["mesh"]}')
         raw = [(np.asarray(mesh.vertices, float), np.asarray(mesh.triangles, int))]
         vertices = np.concatenate([p for p, _ in raw])
         center = (vertices.min(0)+vertices.max(0))/2
@@ -215,6 +217,8 @@ class MeshPipeline:
         return dict(similarity=score, measured_fit=observed_fit, visible_fit=visible_fit,
                     inlier_ratio=float((distance < tolerance).mean()),
                     rmse_m=float(np.sqrt(np.mean(np.minimum(distance, 3*tolerance)**2))),
+                    rmse_unclipped_m=float(np.sqrt(np.mean(distance**2))),
+                    median_error_m=float(np.median(distance)), p90_error_m=float(np.percentile(distance, 90)),
                     visible_model_points=len(visible))
 
     def __call__(self, input_points):

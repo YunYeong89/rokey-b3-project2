@@ -255,6 +255,9 @@ class InventoryCheck:
             observation = dict(item=name, counted=name in self.items, score=round(score, 4),
                 category=self.products[name]['category'],
                 position_base_m=np.median(points, 0).round(4).tolist() if len(points) else None)
+            inspector = getattr(self, 'inspect_inventory_object', None)
+            if inspector is not None:
+                observation['mesh_validation'] = inspector(name, points, rgb, depth, mask, intrinsics, pose)
             index, duplicate = self.inventory_objects.observe(points, observation)
             instances.append(dict(observation, object_id=index, duplicate=duplicate,
                                   counted=not duplicate and name in self.items))

@@ -1,0 +1,1039 @@
+{
+  "source_commit": "caf6f88cd31349bbfcf39bee58f397393ee3add8",
+  "evaluation": "source_scan_replay_with_roi_masks_and_nominal_intrinsics; not held-out/live inventory",
+  "limitations": [
+    "Three views per source session; these captures contributed to the mesh.",
+    "ROI largest-connected-cluster masks replace live SAM3; nominal pinhole intrinsics 383,383,320,240.",
+    "PASS thresholds are provisional diagnostics, not physical grasp approval.",
+    "Pepsi physical captures, live ROS, installed colcon package and physical robot were not tested."
+  ],
+  "total": 18,
+  "shape_matches": 14,
+  "passed": 13,
+  "thresholds": {
+    "min_similarity": 0.65,
+    "min_inlier_ratio": 0.7,
+    "max_rmse_m": 0.008,
+    "min_similarity_margin": 0.03,
+    "status": "provisional_diagnostic_thresholds_not_physical_grasp_approval",
+    "identity": "cola_and_pepsi_share_coke_bc_geometry; labels_are_evaluation_only"
+  },
+  "products": {
+    "cola": {
+      "total": 6,
+      "shape_matches": 5,
+      "passed": 4,
+      "median_similarity": 0.7139262161189495,
+      "median_clipped_rmse_mm": 2.6147292155807804,
+      "median_p90_error_mm": 3.866996138006135
+    },
+    "cup_ramen": {
+      "total": 6,
+      "shape_matches": 4,
+      "passed": 4,
+      "median_similarity": 0.7965793983899218,
+      "median_clipped_rmse_mm": 1.9529827770489194,
+      "median_p90_error_mm": 2.871121573445944
+    },
+    "pepero": {
+      "total": 6,
+      "shape_matches": 5,
+      "passed": 5,
+      "median_similarity": 0.7874180262700724,
+      "median_clipped_rmse_mm": 1.9978906888850314,
+      "median_p90_error_mm": 2.8127281556358312
+    }
+  },
+  "rows": [
+    {
+      "product": "cola",
+      "session": "coke_bc_up",
+      "view": "view-01796264928764888916-7d62d81a.npz",
+      "selected": "coke_bc",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.7120945901921351,
+          "measured_fit": 0.9033899832618716,
+          "visible_fit": 0.5207991971223985,
+          "inlier_ratio": 0.997275204359673,
+          "rmse_m": 0.0019958618198135524,
+          "rmse_unclipped_m": 0.0019958618198135524,
+          "median_error_m": 0.0015179436534666216,
+          "p90_error_m": 0.0029844667999863834,
+          "visible_model_points": 1889
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.5329244421682804,
+          "measured_fit": 0.7606478942320565,
+          "visible_fit": 0.3052009901045043,
+          "inlier_ratio": 0.9209809264305178,
+          "rmse_m": 0.003532682163748327,
+          "rmse_unclipped_m": 0.003532682163748327,
+          "median_error_m": 0.002540870313495703,
+          "p90_error_m": 0.005625884106649503,
+          "visible_model_points": 2302
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.4230123393282999,
+          "measured_fit": 0.639541121190804,
+          "visible_fit": 0.20648355746579586,
+          "inlier_ratio": 0.7997275204359673,
+          "rmse_m": 0.006784108056731015,
+          "rmse_unclipped_m": 0.007560330945096404,
+          "median_error_m": 0.003201686209404758,
+          "p90_error_m": 0.013802604574290734,
+          "visible_model_points": 2611
+        }
+      ]
+    },
+    {
+      "product": "cola",
+      "session": "coke_bc_up",
+      "view": "view-01796265016967628418-e89bbb07.npz",
+      "selected": "coke_bc",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.7842411585652758,
+          "measured_fit": 0.8616057284321957,
+          "visible_fit": 0.7068765886983557,
+          "inlier_ratio": 0.992964824120603,
+          "rmse_m": 0.002429644225237902,
+          "rmse_unclipped_m": 0.002429644225237902,
+          "median_error_m": 0.001998860200985591,
+          "p90_error_m": 0.003437899804513777,
+          "visible_model_points": 1665
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.6566518317928596,
+          "measured_fit": 0.7953257005535834,
+          "visible_fit": 0.5179779630321357,
+          "inlier_ratio": 0.9587939698492463,
+          "rmse_m": 0.003115909437172036,
+          "rmse_unclipped_m": 0.003115909437172036,
+          "median_error_m": 0.0024232250427409373,
+          "p90_error_m": 0.004764179294682142,
+          "visible_model_points": 1832
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.4514944736342541,
+          "measured_fit": 0.6430377022799711,
+          "visible_fit": 0.259951244988537,
+          "inlier_ratio": 0.7969849246231155,
+          "rmse_m": 0.006436967654074644,
+          "rmse_unclipped_m": 0.0077008988887718845,
+          "median_error_m": 0.003207002224734345,
+          "p90_error_m": 0.010818288505722728,
+          "visible_model_points": 2039
+        }
+      ]
+    },
+    {
+      "product": "cola",
+      "session": "coke_bc_up",
+      "view": "view-01796265135260763184-89780351.npz",
+      "selected": "coke_bc",
+      "expected_shape_match": true,
+      "passed": false,
+      "checks": {
+        "similarity": false,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.5750125033929991,
+          "measured_fit": 0.7454106421568024,
+          "visible_fit": 0.40461436462919576,
+          "inlier_ratio": 0.9073660714285714,
+          "rmse_m": 0.003630376107499459,
+          "rmse_unclipped_m": 0.003630376107499459,
+          "median_error_m": 0.002829917781716128,
+          "p90_error_m": 0.005893471012317311,
+          "visible_model_points": 2010
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.5251106861722753,
+          "measured_fit": 0.6722801115614543,
+          "visible_fit": 0.37794126078309626,
+          "inlier_ratio": 0.8470982142857143,
+          "rmse_m": 0.004398498446090672,
+          "rmse_unclipped_m": 0.004398498446090672,
+          "median_error_m": 0.003342740881786753,
+          "p90_error_m": 0.007011430609651252,
+          "visible_model_points": 1753
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.42252624523222226,
+          "measured_fit": 0.5751328890548543,
+          "visible_fit": 0.2699196014095902,
+          "inlier_ratio": 0.7008928571428571,
+          "rmse_m": 0.006925465741952579,
+          "rmse_unclipped_m": 0.007438055368961874,
+          "median_error_m": 0.0038614556860805394,
+          "p90_error_m": 0.012261139385682485,
+          "visible_model_points": 2037
+        }
+      ]
+    },
+    {
+      "product": "cola",
+      "session": "coke_bc_down",
+      "view": "view-01796265430090470947-9d570df8.npz",
+      "selected": "cup",
+      "expected_shape_match": false,
+      "passed": false,
+      "checks": {
+        "similarity": false,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.6026479045219467,
+          "measured_fit": 0.8225994628854819,
+          "visible_fit": 0.3826963461584115,
+          "inlier_ratio": 0.9790940766550522,
+          "rmse_m": 0.002799814205923659,
+          "rmse_unclipped_m": 0.002799814205923659,
+          "median_error_m": 0.0022699652241926957,
+          "p90_error_m": 0.004204221436268374,
+          "visible_model_points": 2104
+        },
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.5259394279115319,
+          "measured_fit": 0.6780455626801538,
+          "visible_fit": 0.37383329314291014,
+          "inlier_ratio": 0.7979094076655052,
+          "rmse_m": 0.004357330554546365,
+          "rmse_unclipped_m": 0.004357330554546365,
+          "median_error_m": 0.002997122279773742,
+          "p90_error_m": 0.007339039169017648,
+          "visible_model_points": 2145
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.47047061453026195,
+          "measured_fit": 0.7019489047940912,
+          "visible_fit": 0.23899232426643266,
+          "inlier_ratio": 0.8617886178861789,
+          "rmse_m": 0.00588316681168721,
+          "rmse_unclipped_m": 0.007497409820149817,
+          "median_error_m": 0.0027869078643788696,
+          "p90_error_m": 0.009217294695248353,
+          "visible_model_points": 2666
+        }
+      ]
+    },
+    {
+      "product": "cola",
+      "session": "coke_bc_down",
+      "view": "view-01796265532047371094-0ab445fd.npz",
+      "selected": "coke_bc",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.7234942746973261,
+          "measured_fit": 0.8669168678703152,
+          "visible_fit": 0.580071681524337,
+          "inlier_ratio": 1.0,
+          "rmse_m": 0.0023527204579824263,
+          "rmse_unclipped_m": 0.0023527204579824263,
+          "median_error_m": 0.0019256582692168628,
+          "p90_error_m": 0.0035297708397438953,
+          "visible_model_points": 1613
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.583582217963102,
+          "measured_fit": 0.7918429772381921,
+          "visible_fit": 0.37532145868801176,
+          "inlier_ratio": 0.9549041713641488,
+          "rmse_m": 0.003131427454500424,
+          "rmse_unclipped_m": 0.003131427454500424,
+          "median_error_m": 0.0024028313533264243,
+          "p90_error_m": 0.005160641790162702,
+          "visible_model_points": 2115
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.44040902852148156,
+          "measured_fit": 0.6434156703501753,
+          "visible_fit": 0.23740238669278782,
+          "inlier_ratio": 0.7869222096956031,
+          "rmse_m": 0.007818167524889272,
+          "rmse_unclipped_m": 0.014635466767370018,
+          "median_error_m": 0.0029546351404605223,
+          "p90_error_m": 0.026587110197731783,
+          "visible_model_points": 2612
+        }
+      ]
+    },
+    {
+      "product": "cola",
+      "session": "coke_bc_down",
+      "view": "view-01796265623768710449-5b44aedb.npz",
+      "selected": "coke_bc",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.7157578420457638,
+          "measured_fit": 0.7875583016012572,
+          "visible_fit": 0.6439573824902703,
+          "inlier_ratio": 0.9161920260374288,
+          "rmse_m": 0.003361344377070257,
+          "rmse_unclipped_m": 0.003361344377070257,
+          "median_error_m": 0.0021508425527180354,
+          "p90_error_m": 0.005668746582055415,
+          "visible_model_points": 2013
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.6117577184840198,
+          "measured_fit": 0.7358782450385863,
+          "visible_fit": 0.48763719192945326,
+          "inlier_ratio": 0.9227013832384052,
+          "rmse_m": 0.0036095164825522674,
+          "rmse_unclipped_m": 0.0036095164825522674,
+          "median_error_m": 0.002990953789303109,
+          "p90_error_m": 0.005619567945870043,
+          "visible_model_points": 2025
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.5300162581934997,
+          "measured_fit": 0.5021798180201054,
+          "visible_fit": 0.557852698366894,
+          "inlier_ratio": 0.6208299430431244,
+          "rmse_m": 0.007947585744253851,
+          "rmse_unclipped_m": 0.008063709456691426,
+          "median_error_m": 0.004457537651326287,
+          "p90_error_m": 0.014350644280510876,
+          "visible_model_points": 700
+        }
+      ]
+    },
+    {
+      "product": "cup_ramen",
+      "session": "shin_ramen_sc_up",
+      "view": "view-01796203133981499756-42865148.npz",
+      "selected": "cup",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.7877964511615827,
+          "measured_fit": 0.9014290181499925,
+          "visible_fit": 0.6741638841731729,
+          "inlier_ratio": 1.0,
+          "rmse_m": 0.0019798594133868,
+          "rmse_unclipped_m": 0.0019798594133868,
+          "median_error_m": 0.00169433040249868,
+          "p90_error_m": 0.002901062647671699,
+          "visible_model_points": 1678
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.6688294241170322,
+          "measured_fit": 0.8814102786382083,
+          "visible_fit": 0.456248569595856,
+          "inlier_ratio": 0.9884009942004971,
+          "rmse_m": 0.00227851656657684,
+          "rmse_unclipped_m": 0.00227851656657684,
+          "median_error_m": 0.001862375302533258,
+          "p90_error_m": 0.0029558245003411497,
+          "visible_model_points": 2661
+        },
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.45255951740437694,
+          "measured_fit": 0.49574172305262143,
+          "visible_fit": 0.4093773117561325,
+          "inlier_ratio": 0.6255178127589064,
+          "rmse_m": 0.00858754489817231,
+          "rmse_unclipped_m": 0.009401750734706903,
+          "median_error_m": 0.004497838418166728,
+          "p90_error_m": 0.016755300238629985,
+          "visible_model_points": 2025
+        }
+      ]
+    },
+    {
+      "product": "cup_ramen",
+      "session": "shin_ramen_sc_up",
+      "view": "view-01796203341903237793-cf22a839.npz",
+      "selected": "cup",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.8053623456182608,
+          "measured_fit": 0.9063369421512525,
+          "visible_fit": 0.704387749085269,
+          "inlier_ratio": 1.0,
+          "rmse_m": 0.0019240975853164685,
+          "rmse_unclipped_m": 0.0019240975853164685,
+          "median_error_m": 0.0016484955282577989,
+          "p90_error_m": 0.0028075819628245414,
+          "visible_model_points": 1714
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.679715490838192,
+          "measured_fit": 0.8717591308832154,
+          "visible_fit": 0.4876718507931686,
+          "inlier_ratio": 0.9848,
+          "rmse_m": 0.002383396169790009,
+          "rmse_unclipped_m": 0.002383396169790009,
+          "median_error_m": 0.0018857893082509115,
+          "p90_error_m": 0.003231440431377201,
+          "visible_model_points": 2370
+        },
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.4458295810549595,
+          "measured_fit": 0.4809673966831859,
+          "visible_fit": 0.41069176542673314,
+          "inlier_ratio": 0.5936,
+          "rmse_m": 0.008890520984131085,
+          "rmse_unclipped_m": 0.009731838229669878,
+          "median_error_m": 0.004853473084075374,
+          "p90_error_m": 0.017842820556435816,
+          "visible_model_points": 2321
+        }
+      ]
+    },
+    {
+      "product": "cup_ramen",
+      "session": "shin_ramen_sc_up",
+      "view": "view-01796203473934993408-9c46a7e3.npz",
+      "selected": "cup",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.8803117922886926,
+          "measured_fit": 0.9165114865565611,
+          "visible_fit": 0.8441120980208241,
+          "inlier_ratio": 1.0,
+          "rmse_m": 0.0018007073923838658,
+          "rmse_unclipped_m": 0.0018007073923838658,
+          "median_error_m": 0.001563950679024967,
+          "p90_error_m": 0.0026167556154774144,
+          "visible_model_points": 2244
+        },
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.6424122042490921,
+          "measured_fit": 0.5583411634732928,
+          "visible_fit": 0.7264832450248915,
+          "inlier_ratio": 0.6498714652956298,
+          "rmse_m": 0.009116090043756738,
+          "rmse_unclipped_m": 0.010851595296599287,
+          "median_error_m": 0.003275461137817819,
+          "p90_error_m": 0.020970240032450155,
+          "visible_model_points": 1817
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.5548870982991395,
+          "measured_fit": 0.6167908755945206,
+          "visible_fit": 0.4929833210037584,
+          "inlier_ratio": 0.6925449871465296,
+          "rmse_m": 0.009707038770899285,
+          "rmse_unclipped_m": 0.025914108083284162,
+          "median_error_m": 0.002275695883255091,
+          "p90_error_m": 0.05417437022197166,
+          "visible_model_points": 2677
+        }
+      ]
+    },
+    {
+      "product": "cup_ramen",
+      "session": "shin_ramen_sc_down",
+      "view": "view-01796203764750855469-c2326954.npz",
+      "selected": "coke_bc",
+      "expected_shape_match": false,
+      "passed": false,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.7796316302105492,
+          "measured_fit": 0.7539578900106916,
+          "visible_fit": 0.8053053704104067,
+          "inlier_ratio": 0.863995782814971,
+          "rmse_m": 0.004182192212318489,
+          "rmse_unclipped_m": 0.004182192212318489,
+          "median_error_m": 0.00221069985538849,
+          "p90_error_m": 0.007419485264378325,
+          "visible_model_points": 1819
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.6754711539018974,
+          "measured_fit": 0.7635222426800871,
+          "visible_fit": 0.5874200651237077,
+          "inlier_ratio": 0.8940432261465472,
+          "rmse_m": 0.0037651046073629464,
+          "rmse_unclipped_m": 0.0037651046073629464,
+          "median_error_m": 0.002366668415900135,
+          "p90_error_m": 0.006186767260346254,
+          "visible_model_points": 2284
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.42087256782346594,
+          "measured_fit": 0.49863607973423635,
+          "visible_fit": 0.3431090559126956,
+          "inlier_ratio": 0.6499736425935688,
+          "rmse_m": 0.008520940472814851,
+          "rmse_unclipped_m": 0.0111922023269043,
+          "median_error_m": 0.004673596987741071,
+          "p90_error_m": 0.021294628861517007,
+          "visible_model_points": 2181
+        }
+      ]
+    },
+    {
+      "product": "cup_ramen",
+      "session": "shin_ramen_sc_down",
+      "view": "view-01796203842608361816-d16f638b.npz",
+      "selected": "coke_bc",
+      "expected_shape_match": false,
+      "passed": false,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.7861288074370738,
+          "measured_fit": 0.759802188965539,
+          "visible_fit": 0.8124554259086085,
+          "inlier_ratio": 0.8729817007534983,
+          "rmse_m": 0.004085524412522248,
+          "rmse_unclipped_m": 0.004085524412522248,
+          "median_error_m": 0.0022528243591963797,
+          "p90_error_m": 0.007065193672288396,
+          "visible_model_points": 1808
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.6740942636153682,
+          "measured_fit": 0.7684346536021274,
+          "visible_fit": 0.579753873628609,
+          "inlier_ratio": 0.9079655543595264,
+          "rmse_m": 0.0036832216284536676,
+          "rmse_unclipped_m": 0.0036832216284536676,
+          "median_error_m": 0.002327057988754957,
+          "p90_error_m": 0.0057844554388256945,
+          "visible_model_points": 2157
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.5422561850280663,
+          "measured_fit": 0.5550627294955954,
+          "visible_fit": 0.5294496405605371,
+          "inlier_ratio": 0.7007534983853606,
+          "rmse_m": 0.007924803520197246,
+          "rmse_unclipped_m": 0.010493385473534707,
+          "median_error_m": 0.004042033139064961,
+          "p90_error_m": 0.018990197510319592,
+          "visible_model_points": 1664
+        }
+      ]
+    },
+    {
+      "product": "cup_ramen",
+      "session": "shin_ramen_sc_down",
+      "view": "view-01796204025577224365-611d4587.npz",
+      "selected": "cup",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.8549042321575031,
+          "measured_fit": 0.9060185702861305,
+          "visible_fit": 0.8037898940288758,
+          "inlier_ratio": 1.0,
+          "rmse_m": 0.0019261061407110384,
+          "rmse_unclipped_m": 0.0019261061407110384,
+          "median_error_m": 0.0016479969043958417,
+          "p90_error_m": 0.002841180499220189,
+          "visible_model_points": 2137
+        },
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.7723142192669675,
+          "measured_fit": 0.7490387834870803,
+          "visible_fit": 0.7955896550468547,
+          "inlier_ratio": 0.8644610458911419,
+          "rmse_m": 0.004257465388923873,
+          "rmse_unclipped_m": 0.004257465388923873,
+          "median_error_m": 0.0022946197245032884,
+          "p90_error_m": 0.007000379098624994,
+          "visible_model_points": 2125
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.49059198118568953,
+          "measured_fit": 0.5019648306904514,
+          "visible_fit": 0.47921913168092767,
+          "inlier_ratio": 0.6035218783351121,
+          "rmse_m": 0.007823709622248631,
+          "rmse_unclipped_m": 0.009418247792578835,
+          "median_error_m": 0.004846997118246425,
+          "p90_error_m": 0.015552697918254137,
+          "visible_model_points": 1856
+        }
+      ]
+    },
+    {
+      "product": "pepero",
+      "session": "pepero_up",
+      "view": "view-01796194133107440186-f1cbd014.npz",
+      "selected": "pepero",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.8443324527784002,
+          "measured_fit": 0.8759846238258618,
+          "visible_fit": 0.8126802817309386,
+          "inlier_ratio": 0.9916536254564423,
+          "rmse_m": 0.00231019974268371,
+          "rmse_unclipped_m": 0.00231019974268371,
+          "median_error_m": 0.0017676511487229364,
+          "p90_error_m": 0.003451432126884776,
+          "visible_model_points": 2036
+        },
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.5078567579039313,
+          "measured_fit": 0.4426214267512323,
+          "visible_fit": 0.5730920890566301,
+          "inlier_ratio": 0.539906103286385,
+          "rmse_m": 0.010590419511051222,
+          "rmse_unclipped_m": 0.01481842828467977,
+          "median_error_m": 0.0051420434075453636,
+          "p90_error_m": 0.0266160954151818,
+          "visible_model_points": 1848
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.4443420945018587,
+          "measured_fit": 0.4652588070458448,
+          "visible_fit": 0.42342538195787255,
+          "inlier_ratio": 0.5858111632759521,
+          "rmse_m": 0.009359182976316514,
+          "rmse_unclipped_m": 0.018663344782378164,
+          "median_error_m": 0.004464661784871371,
+          "p90_error_m": 0.04320175383592621,
+          "visible_model_points": 1973
+        }
+      ]
+    },
+    {
+      "product": "pepero",
+      "session": "pepero_up",
+      "view": "view-01796194226773858154-201dce60.npz",
+      "selected": "pepero",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.6907151653879786,
+          "measured_fit": 0.8884383855900164,
+          "visible_fit": 0.4929919451859407,
+          "inlier_ratio": 1.0,
+          "rmse_m": 0.0021259871162033557,
+          "rmse_unclipped_m": 0.0021259871162033557,
+          "median_error_m": 0.0017988596363087942,
+          "p90_error_m": 0.0030743892280614186,
+          "visible_model_points": 1737
+        },
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.5553465256812653,
+          "measured_fit": 0.6307682739204952,
+          "visible_fit": 0.4799247774420353,
+          "inlier_ratio": 0.7229299363057324,
+          "rmse_m": 0.008706545377007716,
+          "rmse_unclipped_m": 0.01173633253649719,
+          "median_error_m": 0.0024133024635184692,
+          "p90_error_m": 0.02485198544643096,
+          "visible_model_points": 1781
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.4901824399638107,
+          "measured_fit": 0.6408640149730811,
+          "visible_fit": 0.3395008649545404,
+          "inlier_ratio": 0.7717622080679406,
+          "rmse_m": 0.00810815039586879,
+          "rmse_unclipped_m": 0.01741672290571793,
+          "median_error_m": 0.0028461694609185108,
+          "p90_error_m": 0.04121496749675894,
+          "visible_model_points": 1977
+        }
+      ]
+    },
+    {
+      "product": "pepero",
+      "session": "pepero_up",
+      "view": "view-01796194348126803711-ea6753df.npz",
+      "selected": "pepero",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.9331915362583965,
+          "measured_fit": 0.9343833434893234,
+          "visible_fit": 0.9319997290274694,
+          "inlier_ratio": 1.0,
+          "rmse_m": 0.0015835816032563547,
+          "rmse_unclipped_m": 0.0015835816032563547,
+          "median_error_m": 0.0013908313224193511,
+          "p90_error_m": 0.002322418826110087,
+          "visible_model_points": 864
+        },
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.5909315985718766,
+          "measured_fit": 0.7183474871829265,
+          "visible_fit": 0.4635157099608267,
+          "inlier_ratio": 0.7915567282321899,
+          "rmse_m": 0.007248139651102172,
+          "rmse_unclipped_m": 0.008975269684500388,
+          "median_error_m": 0.001828540782618349,
+          "p90_error_m": 0.016954671344571588,
+          "visible_model_points": 2160
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.5051144221545667,
+          "measured_fit": 0.6855914737348273,
+          "visible_fit": 0.3246373705743061,
+          "inlier_ratio": 0.8192612137203166,
+          "rmse_m": 0.007554025498413225,
+          "rmse_unclipped_m": 0.014449416159239382,
+          "median_error_m": 0.0025932556093759608,
+          "p90_error_m": 0.026153837658597728,
+          "visible_model_points": 2421
+        }
+      ]
+    },
+    {
+      "product": "pepero",
+      "session": "pepero_down",
+      "view": "view-01796194625657847900-9c0bc5f6.npz",
+      "selected": "pepero",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.9062095543775228,
+          "measured_fit": 0.9172355763141036,
+          "visible_fit": 0.895183532440942,
+          "inlier_ratio": 0.9943951424567959,
+          "rmse_m": 0.0018697942615667072,
+          "rmse_unclipped_m": 0.0018697942615667072,
+          "median_error_m": 0.0015203321300184289,
+          "p90_error_m": 0.002551067083210243,
+          "visible_model_points": 2228
+        },
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.45878481019071343,
+          "measured_fit": 0.39663526137057026,
+          "visible_fit": 0.5209343590108566,
+          "inlier_ratio": 0.4885567491826249,
+          "rmse_m": 0.011236651805485463,
+          "rmse_unclipped_m": 0.016418168653170723,
+          "median_error_m": 0.006212796090421467,
+          "p90_error_m": 0.029449429120058514,
+          "visible_model_points": 1926
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.40483158130899966,
+          "measured_fit": 0.39623400653394525,
+          "visible_fit": 0.41342915608405406,
+          "inlier_ratio": 0.5137786081270435,
+          "rmse_m": 0.01089356514934175,
+          "rmse_unclipped_m": 0.0198570949225911,
+          "median_error_m": 0.0057736593073768085,
+          "p90_error_m": 0.04070371353855542,
+          "visible_model_points": 2063
+        }
+      ]
+    },
+    {
+      "product": "pepero",
+      "session": "pepero_down",
+      "view": "view-01796194712186239990-6649483e.npz",
+      "selected": "pepero",
+      "expected_shape_match": true,
+      "passed": true,
+      "checks": {
+        "similarity": true,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.7305035997617446,
+          "measured_fit": 0.9153809186290395,
+          "visible_fit": 0.5456262808944499,
+          "inlier_ratio": 0.9957894736842106,
+          "rmse_m": 0.0018484377378473285,
+          "rmse_unclipped_m": 0.0018484377378473285,
+          "median_error_m": 0.0015988245201545492,
+          "p90_error_m": 0.0025296778569162035,
+          "visible_model_points": 1742
+        },
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.5699520958149683,
+          "measured_fit": 0.630697101594483,
+          "visible_fit": 0.5092070900354536,
+          "inlier_ratio": 0.72,
+          "rmse_m": 0.008600618888400762,
+          "rmse_unclipped_m": 0.011375127583226357,
+          "median_error_m": 0.0024736286958969593,
+          "p90_error_m": 0.02407062839390287,
+          "visible_model_points": 1886
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.49242130770176507,
+          "measured_fit": 0.615565125067809,
+          "visible_fit": 0.3692774903357211,
+          "inlier_ratio": 0.7242105263157895,
+          "rmse_m": 0.00890610333328262,
+          "rmse_unclipped_m": 0.018406562500787437,
+          "median_error_m": 0.002768155218188902,
+          "p90_error_m": 0.04135106379657763,
+          "visible_model_points": 2066
+        }
+      ]
+    },
+    {
+      "product": "pepero",
+      "session": "pepero_down",
+      "view": "view-01796194854487765137-515293da.npz",
+      "selected": "coke_bc",
+      "expected_shape_match": false,
+      "passed": false,
+      "checks": {
+        "similarity": false,
+        "inlier_ratio": true,
+        "rmse": true,
+        "margin": true
+      },
+      "ranking": [
+        {
+          "asset": "coke_bc",
+          "shape_class": "rotational",
+          "similarity": 0.5818158448338472,
+          "measured_fit": 0.6971036612280477,
+          "visible_fit": 0.46652802843964664,
+          "inlier_ratio": 0.766546329723225,
+          "rmse_m": 0.0075937587222640905,
+          "rmse_unclipped_m": 0.00946158085715049,
+          "median_error_m": 0.0018466735776728697,
+          "p90_error_m": 0.019233714271282384,
+          "visible_model_points": 2061
+        },
+        {
+          "asset": "pepero",
+          "shape_class": "non_rotational",
+          "similarity": 0.5139172776622372,
+          "measured_fit": 0.6787212728053392,
+          "visible_fit": 0.34911328251913504,
+          "inlier_ratio": 0.7352587244283996,
+          "rmse_m": 0.008844384957793645,
+          "rmse_unclipped_m": 0.01992317517499004,
+          "median_error_m": 0.001781454788686797,
+          "p90_error_m": 0.042893385833754676,
+          "visible_model_points": 2384
+        },
+        {
+          "asset": "cup",
+          "shape_class": "rotational",
+          "similarity": 0.5060023170193062,
+          "measured_fit": 0.685618873508897,
+          "visible_fit": 0.32638576052971524,
+          "inlier_ratio": 0.8086642599277978,
+          "rmse_m": 0.007682848326214593,
+          "rmse_unclipped_m": 0.015136027645415578,
+          "median_error_m": 0.002490932193364266,
+          "p90_error_m": 0.030720587629231015,
+          "visible_model_points": 2433
+        }
+      ]
+    }
+  ]
+}

@@ -29,8 +29,10 @@ from vision_project.robot import HOME_J, SCAN_J, CameraGeometry, ModelKinematics
 
 INTRINSICS = (383., 383., 320., 240.)  # nominal D435 640x480 depth pinhole for the scan-view re-projection
 SHAPE = (480, 640)
-SESSIONS = (('can_20261202', 'can_up', 'camera_correction_can.json', 'narangd_cider'),
-            ('can_20261202', 'can_down', 'camera_correction_can.json', 'narangd_cider'),
+SESSIONS = (('coke_bc_20261203', 'coke_bc_up', 'camera_correction_coke_bc.json', 'coke_bc'),
+            ('coke_bc_20261203', 'coke_bc_down', 'camera_correction_coke_bc.json', 'coke_bc'),
+            ('shin_ramen_sc_20261202', 'shin_ramen_sc_up', 'camera_correction_shin_ramen_sc.json', 'cup'),
+            ('shin_ramen_sc_20261202', 'shin_ramen_sc_down', 'camera_correction_shin_ramen_sc.json', 'cup'),
             ('pepero_20261202', 'pepero_up', 'camera_correction_pepero.json', 'pepero'),
             ('pepero_20261202', 'pepero_down', 'camera_correction_pepero.json', 'pepero'))
 
@@ -51,29 +53,29 @@ class MeshGraspTests(unittest.TestCase):
                                fit={'camera_base': self.pipeline.processor.camera.tolist(), 'similarity': 1.})
 
     def test_01_library_frames_and_outward_normals(self):
-        self.assertEqual([a.key for a in self.pipeline.assets], ['narangd_cider', 'pepero'])
+        self.assertEqual([a.key for a in self.pipeline.assets], ['cup', 'pepero', 'coke_bc'])
         sizes = {a.key: np.ptp(np.concatenate([v for v, _ in a.parts]), 0) for a in self.pipeline.assets}
         np.testing.assert_allclose(sizes['pepero'], [.088, .024, .163], atol=1e-5)
-        np.testing.assert_allclose(sizes['narangd_cider'], [.0556, .0556, .1346], atol=1e-3)
+        np.testing.assert_allclose(sizes['coke_bc'], [.067516, .067516, .124282], atol=1e-3)
         for asset in self.pipeline.assets:
             self.assertTrue(np.allclose(np.linalg.norm(asset.normals, axis=1), 1))
             self.assertGreater(np.einsum('ij,ij->i', asset.normals, asset.points).min(), -1e-9)
 
     def test_02_noisy_partial_identifies_mesh_without_label(self):
         camera = self.pipeline.processor.camera
-        for key, yaw in (('pepero', 147), ('narangd_cider', 30)):
+        for key, yaw in (('pepero', 147), ('coke_bc', 30), ('cup', 75)):
             expected = self.result(key, yaw=yaw)
             facing = np.einsum('ij,ij->i', expected.model_normals, camera-expected.model_points) > 0
             measured = expected.model_points[facing]+np.random.default_rng(3).normal(0, .0007, (facing.sum(), 3))
             result = self.pipeline(measured)
             self.assertEqual(result.fit['asset'], key)
-            self.assertEqual(len(result.fit['ranking']), 2)
+            self.assertEqual(len(result.fit['ranking']), 3)
             self.assertLess(np.linalg.norm(result.object_pose[:3, 3]-expected.object_pose[:3, 3]), .006)
             self.assertGreater(result.fit['similarity'], .8)
             self.assertGreater(result.fit['similarity_margin'], .1)
 
     def test_03_candidate_counts_and_tilts(self):
-        candidates = list(self.planner.poses(self.result('narangd_cider')))
+        candidates = list(self.planner.poses(self.result('coke_bc')))
         self.assertEqual(len(candidates), 72)
         for profile, angle, roll, tcp in candidates:
             self.assertEqual(angle % 10, 0)
@@ -82,7 +84,7 @@ class MeshGraspTests(unittest.TestCase):
             beta = 90 if profile == 'center_side' else 45
             self.assertAlmostEqual(tcp[:3, 2]@(-UP), np.cos(np.radians(beta)))
             self.assertGreater(tcp[:3, 0]@UP, 0)  # camera side up, as the package's frontal grasps
-        model = self.result('narangd_cider').model_points
+        model = self.result('coke_bc').model_points
         top = [tcp for name, _, _, tcp in candidates if name == 'top_45']
         self.assertAlmostEqual(top[0][2, 3], model[:, 2].max()-.03)
         self.assertEqual(len(list(self.planner.poses(self.result('pepero')))), 2)
@@ -90,7 +92,7 @@ class MeshGraspTests(unittest.TestCase):
     def test_04_empty_depth_rejected_and_oversize_not_clamped(self):
         with self.assertRaises(ValueError):
             self.pipeline(np.empty((0, 3)))
-        result = self.result('narangd_cider')
+        result = self.result('coke_bc')
         _, _, _, tcp = next(self.planner.poses(result))
         local = (result.model_points-tcp[:3, 3])@tcp[:3, :3]
         local[:, 1] *= 3
@@ -159,7 +161,7 @@ class MeshGraspTests(unittest.TestCase):
         scene = SimpleNamespace(arm=lambda *a, **kw: (np.array([.02]), set()), open=lambda gap: 0.,
                                 hand=lambda *a, **kw: np.array([.02]), target_clear=lambda *a: True,
                                 arm_target_clear=lambda *a: True)
-        result = self.result('narangd_cider')
+        result = self.result('coke_bc')
         return planner, planner(scene, result, 0, result.model_points, np.zeros(3), np.zeros(6), observe_only=True)
 
     def test_08_global_score_checks_later_candidate_with_top_k_one(self):
@@ -248,7 +250,7 @@ def truth(name, files, correction, roi, pipeline):
     """Evaluation-only object center (and rotation for the pepero reference box)."""
     asset = next(a for a in pipeline.assets if a.key == name)
     height = float(np.ptp(np.concatenate([v for v, _ in asset.parts]), 0)[2])
-    if name == 'narangd_cider':
+    if name in ('coke_bc', 'cup'):
         fused = np.concatenate([load_view(f, correction, roi)[0] for f in files])
         x, y = fused[(fused[:, 2] > .03) & (fused[:, 2] < .10)][:, :2].T
         a, b, _ = np.linalg.lstsq(np.column_stack((x, y, np.ones(len(x)))), x*x+y*y, rcond=None)[0]
@@ -266,10 +268,10 @@ def scan_report(pipeline, scan_root, stride, reference_root):
         roi[0, 2] = .01  # the table plane is not part of an instance mask
         correction = np.array(json.loads((scan_root/'config'/correction_name).read_text())['matrix'])
         files = sorted(folder.glob('view-*.npz'))
-        if session == 'can_up' and reference_root:
+        if session == 'coke_bc_up' and reference_root:
             print(f'Identical to reference MeshPipeline: '
                   f'{check_identical(pipeline, reference_root, load_view(files[0], correction, roi))}', flush=True)
-        center, rotation = (truth(expected, files, correction, roi, pipeline) if session != 'pepero_down'
+        center, rotation = (truth(expected, files, correction, roi, pipeline) if session not in ('pepero_down', 'shin_ramen_sc_up', 'shin_ramen_sc_down')
                             else (None, None))
         for path in files[::stride]:
             points, base_camera, mask, depth = load_view(path, correction, roi)

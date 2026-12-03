@@ -59,6 +59,7 @@ setup(
             'detection = vision_project.detection:main',
             'detect_obj = vision_project.detect_obj:main',
             'worker = vision_project.worker:main',
+            'mesh_check = vision_project.mesh_check:main',
             'place = vision_project.place:main',
             'supervisor = vision_project.supervisor:main',
             'bridge = vision_project.bridge:main',

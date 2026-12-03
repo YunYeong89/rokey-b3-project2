@@ -336,6 +336,15 @@ class Worker(InventoryCheck, GraspDetector):
     def held(self, job, pid):
         """쥔 상품의 TCP 기준 위치: 쥔 면 폭(손가락 방향), 상품 중심까지 거리, 바닥에서 TCP 높이 (mm)."""
         tcp, terms = self.selected.tcp, self.selected.terms
+        if terms.get('backend') == 'mesh':
+            prediction = self.engine.predictions[terms['label']]
+            local = (prediction.model_points-tcp[:3, 3])@tcp[:3, :3]
+            center = (local.min(0)+local.max(0))/2
+            return self.PlaceItem.Request(
+                order_id=job.goal.order_id, product_id=pid, approach=tcp[:3, 2].tolist(),
+                center_offset=float(-center[2]*1000),
+                grasp_height=float((tcp[2, 3]-prediction.model_points[:, 2].min())*1000),
+                face_width=float(terms['width_m']*1000))
         approach = tcp[:3, 2]
         face_width = terms['face_width_m']*1000
         length, width, height = self.products[pid]['size_mm']
