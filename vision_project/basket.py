@@ -3,8 +3,8 @@
 봉투 안을 격자로 나눠 칸마다 높이(바닥 기준)를 잰다: 바닥보다 occupied_height 이상 = 물건, 깊이 없음 = 모름
 (단, 카메라와 그 바닥 사이를 물건이 가로막는 칸은 가려진 바닥으로 보고 비었다고 취급).
 상품 자리(크기 + 안전 여유)를 봉투 가로/세로 두 방향으로 찾는다: 받침면 = 자리 안 가장 높은 곳,
-그 높이 근처 칸이 min_support_ratio 이상, 받침면 + 상품 높이 <= fill_limit, 깨지기 쉬운 물건 · 더 가벼운 물건 위,
-눕힌 캔 위(나란히 누운 두 개 사이 홈은 bridge_on_lying)에는 쌓지 않음 -> 낮은 받침면, 로봇에 가까운 자리, 구석 순서.
+그 높이 근처 칸이 min_support_ratio 이상, 받침면 + 상품 높이 <= fill_limit, 깨지기 쉬운 물건 · 더 가벼운 물건 위에는
+쌓지 않음 -> 낮은 받침면, 로봇에 가까운 자리, 구석 순서.
 fits(item, spot)가 있으면 그 자리만 (단단한 상자: 손이 벽에 안 닿는 자리, place.py).
 자리가 없으면 옮겨도 되는 물건(그리퍼로 잡히는 폭, 직사각형 모양, 고른 높이, 쌓인 물건 아님)을 작은 것부터 바닥의 다른
 자리로 옮긴다고 가정해 보고, 상품 자리가 생기는 첫 경우를 Plan(spot, moves)로 (allow_moves=False면 옮기지 않음).
@@ -224,7 +224,6 @@ class Placed:
     top: float
     weight: float
     fragile: bool
-    stackable: bool = True  # 위에 쌓아도 되는지 (눕힌 캔은 굴러서 안 됨)
 
 
 @dataclass
@@ -528,13 +527,11 @@ class BasketMap:
         return None
 
     def _stack_allowed(self, item, a, b, cu, cv, base):
-        """받침이 되는 넣은 물건 중 깨지기 쉬운 것(아주 가벼운 상품은 예외) / 더 가벼운 것이 있으면 안 됨.
-        눕힌 캔(굴러감) 위는 bridge_on_lying이고 나란히 누운 두 개 이상의 사이 홈에 걸칠 때만."""
+        """받침이 되는 넣은 물건 중 깨지기 쉬운 것(아주 가벼운 상품은 예외) / 더 가벼운 것이 있으면 안 됨"""
         if base <= self.c.occupied_height or not self.placed:
             return True
         area = np.zeros((self.nu, self.nv), bool)
         area[a:a+cu, b:b+cv] = True
-        supports = []
         for p in self.placed:
             if abs(p.top-base) > self.c.support_tol+10 or not (self._footprint_mask(p.x, p.y, p.du, p.dv) & area).any():
                 continue
@@ -542,9 +539,6 @@ class BasketMap:
                 return False
             if self.c.no_heavier_on_lighter and p.weight < item.weight:
                 return False
-            supports.append(p)
-        if any(not p.stackable for p in supports):
-            return bool(self.c.bridge_on_lying) and len(supports) >= 2
         return True
 
     def _candidates(self, occupied, fu, fv):

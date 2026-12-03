@@ -35,7 +35,8 @@ from scipy.spatial.transform import Rotation
 from vision_project import calibration
 from vision_project.basket import BasketMap, Item, Placed
 from vision_project.model_loader import package_resource, products
-from vision_project.robot import HOME_J, CameraGeometry, ObservationRobot, home_lift, pose_matrix, spin
+from vision_project.robot import (HOME_J, NORMAL_ACC, NORMAL_VELOCITY, CameraGeometry, ObservationRobot, home_lift,
+                                  pose_matrix, spin)
 
 USER_CONFIG = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_project'/'place.json'
 
@@ -545,7 +546,9 @@ class Place:
         self.node = rclpy.create_node('place')
         group = ReentrantCallbackGroup()
         self.executor = spin(self.node)
-        self.robot = ObservationRobot(self.node, group, args.robot_namespace, args.motion_timeout, configure=False)
+        # Normal speed for every place motion; only the final push down to the release pose is slower.
+        self.robot = ObservationRobot(self.node, group, args.robot_namespace, args.motion_timeout,
+                                      velocity=NORMAL_VELOCITY, acceleration=NORMAL_ACC, configure=False)
         self.RobotCommand = RobotCommand
         self.locate_client = self.node.create_client(RobotCommand, 'place/locate', callback_group=group)
         self.geometry = CameraGeometry(calibration.load())
@@ -588,7 +591,7 @@ class Place:
         transit, lift = self.planner.basket_start(start)
         # Both paths are checked before either is executed; detections begin only after the lift.
         self.planner.execute(self.robot, transit)
-        self.planner.execute(self.robot, lift, float(getattr(self.config, 'basket_search_lift_speed', 2.5)))
+        self.planner.execute(self.robot, lift, float(getattr(self.config, 'basket_search_lift_speed', 1.25)))
         print(f'Basket search: HOME +{getattr(self.config, "basket_search_home_z_offset_mm", 150.):g} mm base Z',
               flush=True)
 
@@ -889,7 +892,7 @@ class Place:
                       f'max transfer joint change {np.degrees(abs(np.diff(plan.transfer, axis=0))).max():.1f} deg',
                       flush=True)
                 self.planner.execute(self.robot, plan.transfer)
-                self.planner.execute(self.robot, plan.descent)
+                self.planner.execute(self.robot, plan.descent, self.config.place_descent_speed)  # slow push down only
             except Exception as error:
                 response.at_home = False
                 response.message = f'Place motion failed, still holding {pid}: {error}'
@@ -898,9 +901,8 @@ class Place:
             try:
                 self.release(item, request.face_width)
                 response.holding = False
-                rolls = vertical and abs(item.length-item.width) < 3.  # round item lying on its side
                 self.placed.append(Placed(pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base+shape.height,
-                                          item.weight, item.fragile, stackable=not rolls))
+                                          item.weight, item.fragile))
                 self.reserved = None
                 self.planner.execute(self.robot, plan.descent[::-1])
                 self.planner.execute(self.robot, plan.transfer[::-1])

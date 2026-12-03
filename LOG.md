@@ -1,5 +1,17 @@
 # Implementation log
 
+## 2026-12-03 — Place at the normal speed
+
+- The place node's robot now runs at `NORMAL_VELOCITY`/`NORMAL_ACC` (30 deg/s, 20 deg/s^2) instead of 15 deg/s, 5 deg/s^2 for every motion (transfer, return, scans, HOME, rearranging).
+- The push down to the release pose has its own time scale `place_descent_speed` (vel x s, acc x s^2): set to 1.0 (30 deg/s), twice the former 15 deg/s, at the user's request; lower it to slow only that leg.
+- `basket_search_lift_speed` 2.5 -> 1.25 so the lift keeps 37.5 deg/s, 31.25 deg/s^2 on the faster base.
+- Agent_util: validate_place checks the speeds of transfer / push down / back up / return; validate_basket_localization the lift and push-down spline vel/acc (23 + 22 OK).
+
+## 2026-12-03 — Drinks may stack on lying drinks
+
+- Removed the main rule that nothing stacks on a lying (round) can except across two of them: `Placed.stackable`, `bridge_on_lying` and the roll check in `BasketMap._stack_allowed` are gone. Stacking keeps the support ratio, fill height, fragile and no-heavier-on-lighter rules.
+- Agent_util/validate_place.py: pepsi on a lying cola is allowed, on a lighter cider or a fragile cup ramen it is not (23 OK; other suites OK).
+
 ## 2026-12-03 — feature/pickplaceLLM box placement, axis-aligned frontal grasp
 
 From feature/pickplaceLLM (box-only real-robot pickplace, 1699781), chosen by the user:

@@ -360,13 +360,16 @@ class BasketTests(unittest.TestCase):
         node.planner = Mock(basket_start=Mock(return_value=('transit', 'lift')))
         Place.move_search_start(node)
         self.assertEqual(node.planner.execute.call_args_list[0].args, (node.robot, 'transit'))
-        self.assertEqual(node.planner.execute.call_args_list[1].args, (node.robot, 'lift', 2.5))
-        robot = SimpleNamespace(velocity=15., acceleration=5., clients={'motion/move_spline_joint': Mock()},
-                                srv=SimpleNamespace(MoveSplineJoint=SimpleNamespace(Request=Message)))
-        from vision_project.robot import ObservationRobot
-        ObservationRobot.start_spline(robot, np.zeros((2, 6)), 2.5)
-        request = robot.clients['motion/move_spline_joint'].call_async.call_args.args[0]
-        self.assertEqual((request.vel[0], request.acc[0]), (37.5, 31.25))
+        self.assertEqual(node.planner.execute.call_args_list[1].args, (node.robot, 'lift', 1.25))
+        # place runs at the normal speed (30 deg/s, 20 deg/s^2): the lift keeps 37.5 deg/s, the push down 30 deg/s
+        from vision_project.robot import NORMAL_ACC, NORMAL_VELOCITY, ObservationRobot
+        for speed, expected in ((1.25, (37.5, 31.25)), (node.config.place_descent_speed, (30., 20.))):
+            robot = SimpleNamespace(velocity=float(NORMAL_VELOCITY), acceleration=float(NORMAL_ACC),
+                                    clients={'motion/move_spline_joint': Mock()},
+                                    srv=SimpleNamespace(MoveSplineJoint=SimpleNamespace(Request=Message)))
+            ObservationRobot.start_spline(robot, np.zeros((2, 6)), speed)
+            request = robot.clients['motion/move_spline_joint'].call_async.call_args.args[0]
+            self.assertEqual((request.vel[0], request.acc[0]), expected)
 
     def test_worker_carries_the_grasped_item_to_home_plus_150mm_not_home(self):
         from vision_project.robot import home_lift

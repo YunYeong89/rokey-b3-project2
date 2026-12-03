@@ -149,22 +149,19 @@ class PlaceTests(unittest.TestCase):
             self.assertGreaterEqual(pose[2], config.center[2]+200.+config.gripper_below+config.rim_margin-1e-6)
             self.assertGreater(drop, 100.)
 
-    def test_nothing_stacks_on_one_lying_can_but_bridges_two(self):
+    def test_drinks_stack_on_lying_drinks_with_only_the_weight_and_fragile_rules(self):
         config, *_ = setup()
-        light = Item('snack_bag', 60., 150., 100., 50.)
-        can = dict(du=132., dv=76., base=0., top=66., weight=370., fragile=False, stackable=False)
         x, y = np.meshgrid(np.arange(-150, 150, 2.5), np.arange(430, 670, 2.5))
         points = np.c_[x.ravel(), y.ravel(), np.full(x.size, config.center[2])]
-        for placed, allowed in (([Placed('cola', -40., 550., **can)], False),
-                                ([Placed('cola', -40., 512., **can), Placed('cola', -40., 588., **can)], True)):
-            one = BasketMap(points, config, placed=placed)
-            area = np.any([one._footprint_mask(p.x, p.y, p.du, p.dv) for p in placed], axis=0)
-            ii, jj = np.nonzero(area)
+        pepsi = Item('pepsi', 370., 66., 66., 122.)
+        for under, allowed in ((dict(pid='cola', weight=370., fragile=False), True),     # same weight: on top
+                               (dict(pid='cider', weight=265., fragile=False), False),   # heavier on lighter
+                               (dict(pid='cup_ramen', weight=80., fragile=True), False)):
+            placed = Placed(x=-40., y=550., du=132., dv=76., base=0., top=66., **under)
+            bag = BasketMap(points, config, placed=[placed])
+            ii, jj = np.nonzero(bag._footprint_mask(placed.x, placed.y, placed.du, placed.dv))
             a, b = int(ii.min()), int(jj.min())
-            self.assertEqual(one._stack_allowed(light, a, b, ii.max()-a+1, jj.max()-b+1, 66.), allowed)
-            config.bridge_on_lying = False
-            self.assertFalse(one._stack_allowed(light, a, b, ii.max()-a+1, jj.max()-b+1, 66.))
-            config.bridge_on_lying = True
+            self.assertEqual(bag._stack_allowed(pepsi, a, b, ii.max()-a+1, jj.max()-b+1, 66.), allowed, under['pid'])
 
     def test_moves_a_bag_object_to_make_room_unless_disabled(self):
         config, *_ = setup()
@@ -402,7 +399,7 @@ class PlaceTests(unittest.TestCase):
         planner = PlacePlanner(config, CameraGeometry(calibration.load()))
         class Robot:
             def __init__(self):
-                self.q, self.paths = np.radians(HOME_J), []
+                self.q, self.paths, self.speeds = np.radians(HOME_J), [], []
 
             def joints(self):
                 return np.degrees(self.q)
@@ -416,6 +413,7 @@ class PlaceTests(unittest.TestCase):
             def move_path(self, path, speed=1.):
                 np.testing.assert_allclose(path[0], self.q)
                 self.paths.append(np.array(path))
+                self.speeds.append(speed)
                 self.q = np.array(path[-1])
 
             def reached(self, pose, tolerance):
@@ -430,6 +428,8 @@ class PlaceTests(unittest.TestCase):
         self.assertFalse(reply.holding)
         self.assertTrue(reply.at_home)
         self.assertEqual(len(node.robot.paths), 4)
+        # transfer, push down, back up, return: only the push down is slow
+        self.assertEqual(node.robot.speeds, [1., config.place_descent_speed, 1., 1.])
         node.release.assert_called_once_with(item, held.face_width)
         np.testing.assert_allclose(node.robot.q, np.radians(HOME_J))
         self.assertIsNone(node.reserved)
