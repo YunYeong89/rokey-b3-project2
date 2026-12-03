@@ -60,6 +60,39 @@ class GeometryTests(unittest.TestCase):
         self.assertIs(perception.gripper_filter, engine.gripper)
         self.assertGreaterEqual(engine.planner.observation[2], .35)
 
+    def test_frontal_grasp_is_axis_aligned_with_the_shelf_normal(self):
+        """Seen obliquely from SCAN_J, the observation view and the grasp still approach along base -y (inward shelf
+        normal) on the axis through the mask center, not along the camera ray."""
+        args = create_parser().parse_args([])
+        engine = GraspEngine(args, CameraGeometry(calibration.load()))
+        intrinsics, shape = (610., 610., 319.5, 239.5), (480, 640)
+        engine.configure(intrinsics, shape, SimpleNamespace(gripper_region=None, args=args))
+        joints = np.radians(SCAN_J)
+        pose = engine.tf.controller_pose(engine.tf.base_tcp(joints))
+        camera = engine.geometry.base_camera(pose)
+        ray = camera[:3, 2]/np.linalg.norm(camera[:3, 2][:2])
+        center = camera[:3, 3]+.45*np.r_[ray[:2], 0.]+[.12, 0., 0.]  # off the camera axis
+        center[2] = camera[2, 3]-.12
+        front_y = center[1]+.03
+        v, u = np.mgrid[:shape[0], :shape[1]]
+        rays = np.stack([(u-intrinsics[2])/intrinsics[0], (v-intrinsics[3])/intrinsics[1], np.ones(shape)], -1) @ camera[:3, :3].T
+        depth = (front_y-camera[1, 3])/rays[..., 1]
+        hit = camera[:3, 3]+depth[..., None]*rays
+        mask = (depth > 0) & (abs(hit[..., 0]-center[0]) < .03) & (abs(hit[..., 2]-center[2]) < .05)
+        depth = np.where(mask, depth, 0.).astype(np.float32)
+        self.assertGreater(mask.sum(), 200)
+        self.assertGreater(abs((center-camera[:3, 3])[0]), .05)  # the camera ray to the item is not along -y
+        result = SimpleNamespace(masks=[mask], scores=[.9], labels=['item'])
+        observe = engine.normal_plan(depth, result, intrinsics, pose, joints, observe_only=True)
+        self.assertTrue(observe, engine.diagnostics)
+        view = np.array(observe[0].terms['observation_camera'])
+        np.testing.assert_allclose(view[:3, 2], [0., -1., 0.], atol=1e-6)
+        self.assertAlmostEqual(view[0, 3], center[0], delta=.005)
+        grasps = engine.normal_plan(depth, result, intrinsics, pose, joints)
+        for plan in grasps:
+            np.testing.assert_allclose(plan.tcp[:3, 2], [0., -1., 0.], atol=1e-9)
+            self.assertAlmostEqual(plan.tcp[0, 3], center[0], delta=.005)
+
     def test_quality_distinguishes_missing_depth_from_filtering(self):
         depth = np.array([[.24, .24, 0., .4]])
         gripper = GripperMask.__new__(GripperMask)

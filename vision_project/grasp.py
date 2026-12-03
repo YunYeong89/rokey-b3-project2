@@ -596,7 +596,8 @@ class GraspEngine:
                              for s in np.linspace(1, 0, PATH_SAMPLES))
 
     def normal_plan(self, depth, result, intrinsics, pose, joints, observe_only=False):
-        """Center the individual frontal view, then remeasure before 80 mm horizontal entry.
+        """Center the individual frontal view, then remeasure before 80 mm horizontal entry, both on the shelf axis
+        through the mask center (approach = inward shelf normal, base -y by default).
 
         Explicit --normal comparison mode: no completion, orbit scan, contact-fit
         scoring or scene collision rejection. IK and joint bounds remain enforced.
@@ -620,10 +621,13 @@ class GraspEngine:
         center_camera = self.geometry.pixel_to_camera(*pixel, z, intrinsics)
         center = camera[:3, :3] @ center_camera+camera[:3, 3]
         points = self.geometry.mask_to_base(depth, valid, intrinsics, pose)
-        direction = center-camera[:3, 3]
+        # Axis-aligned frontal grasp: approach along the inward shelf normal (base -y by default), not the camera ray,
+        # so the observation view and the pre-grasp sit straight in front of the item on that axis and the entry is
+        # a straight move along it.
+        direction = -np.array(self.planner.shelf_normal, float)
         direction[2] = 0.
         if np.linalg.norm(direction) < 1e-6:
-            raise ValueError('Normal grasp needs a frontal, nonvertical observation')
+            raise ValueError('Normal grasp needs a horizontal shelf normal')
         direction /= np.linalg.norm(direction)
         face = float(np.percentile(points @ direction, 5))
         tcp = np.eye(4)

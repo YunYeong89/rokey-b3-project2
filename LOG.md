@@ -1,5 +1,20 @@
 # Implementation log
 
+## 2026-12-03 — feature/pickplaceLLM box placement, axis-aligned frontal grasp
+
+From feature/pickplaceLLM (box-only real-robot pickplace, 1699781), chosen by the user:
+- Box depth: `scan` merges `basket_frames` (10) consecutive frames per pixel by median, keeping pixels read in at least `basket_min_valid` (0.5) of them (`merge_depth`).
+- `BasketMap`: depth within `side_band` (10 mm) of the walls is ignored (wall faces bleeding inward) and filled from our placed records (`_side_band`, `_placed_tops`); cells without depth are empty floor (`unknown_as_empty`), placed records keep their height, holes inside an object take its height (`_fill_unknown`).
+- Rigid box: every item goes in vertically (pick stays frontal; the gripper turns down at the bag). `lying_options`/`lying_item` generalized from cans to boxes: the face opposite the grasped one rests on the support, the depth along the approach (`held_sides`) is vertical, the item height axis lies along the spot's long or short side; 180 deg turned poses, and 90 deg ones when the footprint is square (branch `_box_poses`). The rest height on the support is computed from the actual grasp at place time; if the held side differs from prepare's assumption the spot is searched again for that shape.
+- Wall drop only when no in-box spot is reachable, and only for `droppable` items (not fragile, <= `box_drop_max_g` 150 g, height <= width; branch `_box_droppable`): mode `wall_drop`, item bottom `box_rim_clear` (15 mm) above the rim or the tallest stacked item (`above_rim`). Bag mode (low walls) keeps upright/lying/drop.
+- Release width: the larger of the product side across the jaws and the measured RG2 width, + 10 mm in the box (`Place.release(item, face_width)`).
+- Fill heights 200 / 220 mm. Not taken: box position from records, wall thickness 10 mm, raise-on-wall-contact, stop during motion.
+- Lying round items are not stackable; boxes placed vertically are.
+
+Pick (user): frontal grasp only, axis-aligned. `GraspEngine.normal_plan` approaches along the inward shelf normal (`-shelf_normal`, base -y) instead of the camera ray, so the frontal observation view and the pre-grasp lie on that axis through the mask center and the entry is straight along it.
+
+Checks: validate_place 23 OK (vertical box items, 90 deg turns, wall drop rule and prepare fallback, release width, frame median, side band / unknown cells), validate_grasp 16 OK (oblique scan view still gives -y observation and grasp on the item axis), validate_basket_localization 22, validate_continuous 13 OK. Not run on the robot.
+
 ## 2026-12-03 — Release the RG2 from its measured width (Modbus)
 
 - The place release was already Modbus (`vision_project/onrobot.py`, registers 0-2; no `set_digital` in the package or main's pickplace), but it opened to the vision face width + margin (+10 mm in a rigid box). A face measured narrower than the held item gave a target below the held width, so the RG2 squeezed instead of opening.
