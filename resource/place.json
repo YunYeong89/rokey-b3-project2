@@ -1,11 +1,12 @@
 {
-  "_note": "Bag placement (mm, deg; controller TCP GripperDA_v1). No detection/search at launch. On the first order preparation for an empty basket, auto_locate tries the current view, a small camera-up wrist tilt, and left/right base pans through collision-checked paths; the saved view is also a fallback. Successful SAM3/depth localization saves view_joints and center. Manual view: `place --teach view`; auto_locate=false uses taught view/center. User overrides: $ROS_HOME/vision_project/place.json. Interior size/yaw remain manual. Default bag walls are pressed down.",
+  "_note": "Bag placement (mm, deg; controller TCP GripperDA_v1). No detection/search at launch. On first order preparation for an empty basket, auto_locate moves to HOME then lifts TCP by basket_search_home_z_offset_mm in robot-base Z while retaining HOME XY/orientation. Detection starts after the lift, followed by the existing camera-up wrist tilt, left/right base pans, and saved-view fallback. All transfers are collision checked. Successful SAM3/depth localization saves view_joints and center. Manual view: `place --teach view`; auto_locate=false uses taught view/center. User overrides: $ROS_HOME/vision_project/place.json. Interior size/yaw remain manual. Default bag walls are pressed down.",
   "view_joints": null,
   "center": null,
   "auto_locate": true,
   "basket_prompts": ["green shopping basket"],
   "basket_fallback_prompts": ["green plastic basket", "green basket"],
   "basket_confidence": 0.3,
+  "basket_search_home_z_offset_mm": 150,
   "basket_search_lift_deg": 8,
   "basket_search_pan_deg": [-15, 15],
   "size": [200, 200],

@@ -1,5 +1,11 @@
 # Implementation log
 
+## 2026-12-03 — Start order-triggered basket detection 150 mm above HOME
+
+- Basket search first plans a transit to HOME_J, then a vertical controller-TCP lift by `basket_search_home_z_offset_mm` (default 150 mm) along robot-base Z, retaining HOME XY and orientation. Both complete paths, including controller spline samples, must pass the existing collision checks before either executes; failed planning prevents detection and search motion. Detection begins only after the lift.
+- Existing subsequent camera-up wrist tilt, left/right base pans, saved-view fallback, SAM3 prompt/confidence retries and saved successful view/center remain. Search is still triggered only by order preparation for a new empty basket, never launch. This changes the initial observation point rather than adding 150 mm to an arbitrary current pose.
+- Validation: 18 offline basket checks and 9 place route checks pass. Real M0609/RG2 model FK verifies the endpoint delta [0,0,150] mm, fixed HOME orientation/XY throughout the lift and collision-checked paths; an unreachable elevated start prevents inference. No live controller or physical motion was performed. Unknown surroundings before localization remain outside the fixed table/self-collision scene. Rebuild/source and restart worker/place together.
+
 ## 2026-12-03 — Search for green baskets only during order preparation and retry missing masks
 
 - The reported failure suffix is `no SAM3 basket mask`; the user confirms that the green basket is visible in RGB. This fails before depth/floor localization. Try the requested `green shopping basket` first, then include `green plastic basket` and `green basket`, then retry those prompts at basket_confidence=0.3 only if all masks are empty. Depth, horizontal-floor and support requirements remain unchanged.

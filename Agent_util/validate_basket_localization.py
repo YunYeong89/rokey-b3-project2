@@ -42,7 +42,7 @@ stub('cv_bridge', CvBridge=object)
 from vision_project.basket import basket_location
 from vision_project.model_loader import load_sam3
 from vision_project.place import Place, PlacePlanner, load_config
-from vision_project.robot import CameraGeometry
+from vision_project.robot import CameraGeometry, HOME_J
 from vision_project.worker import Worker
 
 
@@ -160,6 +160,7 @@ class BasketTests(unittest.TestCase):
     def node(self, accepted=True, sim=False):
         config, _, _, _, _ = frame()
         node = object.__new__(Place)
+        node.move_search_start = Mock()
         node.args = SimpleNamespace(config=Path('resource/place_sim.json') if sim else None, motion_timeout=1.)
         node.config, node.located = config, False
         node.RobotCommand = SimpleNamespace(Request=Message)
@@ -260,6 +261,32 @@ class BasketTests(unittest.TestCase):
         self.assertGreaterEqual(raised, before-1e-9)
         for joints in views:
             self.assertLessEqual(np.max(abs(joints-np.asarray(start))), 15.+1e-6)
+
+    def test_basket_search_start_is_home_plus_150mm_base_z_with_unchanged_orientation(self):
+        config = load_config()
+        planner = PlacePlanner(config, CameraGeometry())
+        home = np.radians(HOME_J)
+        transit, lift = planner.basket_start(home)
+        before = planner.tf.base_tcp(home) @ planner.tf.pinch_controller
+        after = planner.tf.base_tcp(lift[-1]) @ planner.tf.pinch_controller
+        np.testing.assert_allclose(after[:3, 3]-before[:3, 3], [0., 0., .150], atol=.0002)
+        np.testing.assert_allclose(after[:3, :3], before[:3, :3], atol=.001)
+        poses = [planner.tf.base_tcp(q) @ planner.tf.pinch_controller for q in lift]
+        np.testing.assert_allclose(np.array([pose[:2, 3] for pose in poses]),
+                                   np.tile(before[:2, 3], (len(lift), 1)), atol=.0002)
+        self.assertTrue(np.all(np.diff([pose[2, 3] for pose in poses]) >= -.0001))
+        scene = planner.scene()
+        scene.open(.11)
+        self.assertTrue(planner.checked(scene, transit))
+        self.assertTrue(planner.checked(scene, lift))
+
+    def test_search_aborts_before_detection_if_elevated_start_cannot_be_reached(self):
+        node = self.node()
+        node.move_search_start.side_effect = ValueError('No collision-free elevated view')
+        node.locate_basket = Mock()
+        with self.assertRaisesRegex(ValueError, 'No collision-free elevated view'):
+            node.search_basket()
+        node.locate_basket.assert_not_called()
 
     def test_launch_does_not_start_basket_detection_or_movement(self):
         interfaces = ModuleType('rokey_interfaces.srv')

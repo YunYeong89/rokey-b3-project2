@@ -1,7 +1,7 @@
 """place 노드: 봉투 넣을 자리 확인(/place/prepare)과 쥔 상품 넣기(/place/item) (pickplace_sam2 봉투 로직 포팅).
 
 auto_locate이면 새 빈 바구니의 바닥 중심을 worker의 SAM3.1로 인식해 place.json에 저장합니다.
-주문의 첫 prepare에서 현재 화면, 고개를 든 좌우 화면에서 빈 바구니를 찾고 성공한 관절을 촬영 자세로 저장합니다.
+주문의 첫 prepare에서 HOME의 TCP를 base Z로 150 mm 올린 뒤 기존 고개 들기/좌우 탐색으로 빈 바구니를 찾습니다.
 auto_locate=false이면 티칭한 고정 중심을 사용합니다 (resource/place.json, $ROS_HOME/vision_project/place.json이 덮어씀):
   ros2 run vision_project place --teach view     # 지금 관절 = 봉투 촬영 자세 (카메라가 봉투 바로 위에서 내려다봄)
   ros2 run vision_project place --teach center   # 지금 TCP = 봉투 바닥 중심 (TCP 끝을 바닥 가운데에)
@@ -103,6 +103,24 @@ class PlacePlanner:
         self.c, self.geometry = config, geometry
         self.tf = ModelKinematics(geometry)
         self.last_contact = []
+
+    def basket_start(self, start):
+        """Checked transit to HOME, then a base-Z lift with HOME TCP orientation and XY retained."""
+        home = np.radians(HOME_J)
+        pose = self.tf.controller_pose(self.tf.base_tcp(home))
+        offset = float(getattr(self.c, 'basket_search_home_z_offset_mm', 150.))
+        if not math.isfinite(offset) or offset <= 0.:
+            raise ValueError('basket_search_home_z_offset_mm must be positive and finite')
+        pose[2] += offset
+        scene = self.scene()
+        scene.open(.11)
+        lift = self.line(home, pose)
+        if lift is None or not self.checked(scene, lift):
+            raise ValueError(f'No collision-free HOME +{offset:g} mm Z basket view: {self.last_contact[:1]}')
+        transit = self.transit(scene, start, home)
+        if transit is None or not self.checked(scene, transit):
+            raise ValueError(f'No collision-free HOME path for basket search: {self.last_contact[:1]}')
+        return transit, lift
 
     def basket_views(self, joints):
         """Small camera-up wrist tilt and base pans; every resulting transfer still needs planning."""
@@ -398,6 +416,7 @@ class Place:
 
     def search_basket(self):
         """Only called by order preparation; stop at the first validated empty-floor detection."""
+        self.move_search_start()
         errors = []
         for index, joints in enumerate(self.planner.basket_views(self.robot.joints())):
             if index:
@@ -419,6 +438,16 @@ class Place:
                 if 'no SAM3 basket mask' not in str(error) and 'Basket not localized:' not in str(error):
                     raise  # Missing worker/controller is not a reason to move through more views.
         raise ValueError('Basket search failed: '+('; '.join(dict.fromkeys(errors))))
+
+    def move_search_start(self):
+        start = np.radians(self.robot.joints())
+        self.robot.validate_model(self.planner.tf, start, self.robot.pose())
+        paths = self.planner.basket_start(start)
+        # Both paths are checked before either is executed; detections begin only after the lift.
+        for path in paths:
+            self.planner.execute(self.robot, path)
+        print(f'Basket search: HOME +{getattr(self.config, "basket_search_home_z_offset_mm", 150.):g} mm base Z',
+              flush=True)
 
     def item(self, pid):
         if pid not in self.products:
