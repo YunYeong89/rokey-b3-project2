@@ -249,9 +249,10 @@ class PlanningScene:
     k). The hand meets only the boxes; the arm meets the boxes and itself. Distances are measured up to the margin of
     the call: colliding poses meet hundreds of overlapping boxes, so feasibility checks use a small one."""
 
-    def __init__(self, clouds, tcp_camera=None, table=True, meshes=()):
+    def __init__(self, clouds, tcp_camera=None, table=True, meshes=(), obstacles=()):
         """clouds: [(points (N, 3) base m, camera position (3,), voxel m, object id)].
         meshes: [(object id, [(vertices, faces)], surface points, camera)] of registered complete targets (mesh_grasp).
+        obstacles: [(name, center m, half-size m, quaternion wxyz)] of additional fixed boxes.
 
         The fixed robot table remains an environment obstacle even without observed depth.
         table=False is available for isolated geometry comparisons in offline tests.
@@ -272,6 +273,10 @@ class PlanningScene:
             lower, upper = table_bounds()
             spec.worldbody.add_geom(name='robot_table', type=mujoco.mjtGeom.mjGEOM_BOX,
                                     pos=(lower+upper)/2, size=(upper-lower)/2, group=4)
+            owners.append(-1)
+        for name, center, half, rotation in obstacles:
+            spec.worldbody.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX, pos=center, size=half,
+                                    quat=rotation, group=4)
             owners.append(-1)
         self.targets = {owner: (points, camera) for points, camera, _, owner in clouds if owner >= 0}  # as modeled
         for points, camera, voxel, owner in clouds:

@@ -4,6 +4,8 @@
   "center": null,
   "size": [200, 200],
   "yaw": 0.0,
+  "wall_height": 0,
+  "wall_thickness": 5,
   "fill": [150, 200],
   "cell": 5,
   "occupied_height": 15,

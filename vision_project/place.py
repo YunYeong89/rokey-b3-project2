@@ -6,7 +6,7 @@
 prepare (HOME_J, 빈 그리퍼): 봉투 촬영 자세에서 깊이 -> 높이 지도 -> 평소 채움 높이, 없으면 최대 높이까지 자리 -> HOME_J.
 item (HOME_J, 쥔 채): 자리 위 운반 높이 -> 수직으로 내려 받침면 위 release_clearance에서 RG2 열기 -> 위로 -> HOME_J.
   정면으로 쥔 그대로(수평) 놓고, 그리퍼 몸통 아래에 봉투 안 물건이 있으면 그만큼 위에서 놓습니다(떨어뜨림).
-  놓기 전 동작이 실패하면 그리퍼를 열지 않고 위로 올려 HOME_J -> holding.
+  운반 · 하강 · 복귀를 충돌 검사한 관절 경로로 실행합니다. 동작이 실패하면 그리퍼를 열지 않고 holding.
 """
 import argparse
 import json
@@ -27,7 +27,7 @@ from scipy.spatial.transform import Rotation
 from vision_project import calibration
 from vision_project.basket import BasketMap, Item, Placed
 from vision_project.model_loader import package_resource, products
-from vision_project.robot import HOME_J, CameraGeometry, ObservationRobot, spin
+from vision_project.robot import HOME_J, CameraGeometry, ObservationRobot, pose_matrix, spin
 
 USER_CONFIG = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_project'/'place.json'
 
@@ -85,9 +85,266 @@ def release_options(c, bag, spot, item, held):
         outside = (abs(uv[:, 0]-own[0]) > spot.du/2) | (abs(uv[:, 1]-own[1]) > spot.dv/2)
         heights = bag.heights_at(xy[outside, 0], xy[outside, 1])
         heights = heights[np.isfinite(heights)]
-        z = max(want, floor+(heights.max() if heights.size else 0.)+c.gripper_below+c.rim_margin)
+        z = max(want, floor+max(heights.max() if heights.size else 0., getattr(c, 'wall_height', 0.))
+                +c.gripper_below+c.rim_margin)
         options.append((z-want, k, level_pose([tcp[0], tcp[1], z], d)))
     return [(drop, pose) for drop, _, pose in sorted(options)]
+
+
+class PlacePlanner:
+    """Plan and check the complete place motion, including the held item and the open-hand return.
+
+    Lengths are meters and joints radians here. Controller IK is never selected again during execution.
+    """
+    def __init__(self, config, geometry):
+        from vision_project.robot import ModelKinematics
+        self.c, self.geometry = config, geometry
+        self.tf = ModelKinematics(geometry)
+        self.last_contact = []
+
+    def scene(self, bag=None, item=None, held=None, placed_pose=None):
+        from vision_project.environment import table_bounds
+        from vision_project.planning import PlanningScene
+        c = self.c
+        bounds = np.asarray(c.table_bounds_mm)/1000 if hasattr(c, 'table_bounds_mm') else table_bounds()
+        obstacles = [('place_table', bounds.mean(0), np.diff(bounds, axis=0)[0]/2, [1., 0., 0., 0.])]
+        yaw = math.radians(c.yaw)
+        quat = [math.cos(yaw/2), 0., 0., math.sin(yaw/2)]
+        rotation = Rotation.from_euler('z', yaw).as_matrix()
+
+        def box(name, offset, half):
+            center = (np.asarray(c.center)+rotation @ np.asarray(offset))/1000
+            obstacles.append((name, center, np.asarray(half)/1000, quat))
+
+        length, width = c.size
+        wall, thick = getattr(c, 'wall_height', 0.), getattr(c, 'wall_thickness', 5.)
+        box('bag_floor', [0, 0, -thick/2], [length/2+thick, width/2+thick, thick/2])
+        if wall > 0:
+            for sign in (-1, 1):
+                box(f'bag_wall_x{sign}', [sign*(length+thick)/2, 0, wall/2],
+                    [thick/2, width/2+thick, wall/2])
+                box(f'bag_wall_y{sign}', [0, sign*(width+thick)/2, wall/2],
+                    [length/2, thick/2, wall/2])
+        clouds, meshes = [], []
+        if bag is not None:
+            # Inside the bag use solid columns; retain measured surfaces elsewhere in the camera view.
+            grid = np.nan_to_num(bag.height_grid())
+            for i, row in enumerate(grid):
+                j = 0
+                while j < len(row):
+                    if row[j] <= 0:
+                        j += 1
+                        continue
+                    end, h = j+1, float(row[j])
+                    while end < len(row) and abs(row[end]-h) < .01:
+                        end += 1
+                    offset = [(i+.5)*bag.cell-length/2, (j+end)*bag.cell/2-width/2, h/2]
+                    box(f'bag_contents_{i}_{j}', offset, [bag.cell/2, (end-j)*bag.cell/2, h/2])
+                    j = end
+            points = getattr(bag, 'observed', np.empty((0, 3)))
+            if len(points):
+                _, _, inside = bag._cells(points[:, :2]*1000)
+                points = points[~inside]
+                if len(points):
+                    clouds.append((points, bag.camera/1000, .01, -1))
+        if item is not None:
+            jaw_long = abs(held.face_width-item.length) <= abs(held.face_width-item.width)
+            across, depth = (item.length, item.width) if jaw_long else (item.width, item.length)
+            center = np.array([0., item.height/2-held.grasp_height, -held.center_offset])/1000
+            half = np.array([across, item.height, depth])/2000
+            if abs(item.length-item.width) < 3.:
+                angles, levels = np.meshgrid(np.linspace(0, 2*np.pi, 32, endpoint=False), [-1., 1.])
+                vertices = center+np.c_[half[0]*np.cos(angles.ravel()), half[1]*levels.ravel(),
+                                         half[2]*np.sin(angles.ravel())]
+            else:
+                vertices = center+np.array(np.meshgrid(*[[-1, 1]]*3)).reshape(3, -1).T*half
+            if placed_pose is not None:
+                vertices = vertices @ placed_pose[:3, :3].T+placed_pose[:3, 3]
+            from scipy.spatial import ConvexHull
+            meshes = [(0, [(vertices, ConvexHull(vertices).simplices)], vertices, np.array([0., 0., 2.]))]
+        scene = PlanningScene(clouds, self.tf.tcp_camera, table=False, meshes=meshes, obstacles=obstacles)
+        scene.table_geom = scene.model.geom('place_table').id
+        return scene
+
+    def clear(self, scene, q, carrying=False, placed=False):
+        if not np.isfinite(q).all() or ((q < self.tf.lo) | (q > self.tf.hi)).any():
+            return False
+        distance, pairs = scene.arm(q, margin=.001, ignore=0 if scene.carried else None)
+        # Existing gripper linkage contacts are handled by PlanningScene; no arm self contact is allowed.
+        if distance[0] < .001 or pairs:
+            self.last_contact = scene.contact_details()
+            return False
+        if carrying:
+            tcp = self.tf.base_tcp(q) @ self.tf.pinch_controller
+            if scene.carried_clearance(0, tcp, margin=.001) < .001:
+                self.last_contact = scene.contact_details()
+                return False
+            moving = np.flatnonzero(scene.carried[0][1])
+            grip = scene.gripper_bodies-{scene.model.body('arm_rg2_base_link').id}
+            arm = np.flatnonzero(scene.arm_geoms & ~np.isin(scene.model.geom_bodyid, list(grip)))
+            _, distances = scene.exact_pairs(moving, arm, .001)
+            if len(distances) and distances.min() < .001:
+                return False
+        if placed and not scene.arm_target_clear(q, 0):
+            self.last_contact = scene.contact_details()
+            return False
+        return True
+
+    def edge(self, scene, a, b, carrying=False, placed=False):
+        # Match the eased joint interpolation and also bound every checked step to two degrees.
+        steps = max(2, int(np.ceil(abs(b-a).max()/np.radians(2))))
+        return all(self.clear(scene, a+t*(b-a), carrying, placed) for t in np.linspace(0, 1, steps+1))
+
+    def transit(self, scene, start, goal, carrying=False):
+        """Shortest direct joint move, else deterministic bidirectional RRT around observed obstacles."""
+        if not self.clear(scene, start, carrying) or not self.clear(scene, goal, carrying):
+            return None
+        if self.edge(scene, start, goal, carrying):
+            return np.array([start, goal])
+        rng = np.random.default_rng(0)
+        trees = [([np.array(start)], [-1]), ([np.array(goal)], [-1])]
+        low, high = np.maximum(self.tf.lo, np.minimum(start, goal)-np.pi/2), \
+                    np.minimum(self.tf.hi, np.maximum(start, goal)+np.pi/2)
+
+        def extend(tree, target):
+            nodes, parents = tree
+            k = int(np.argmin([np.linalg.norm(q-target) for q in nodes]))
+            delta = target-nodes[k]
+            q = nodes[k]+delta*min(1., .2/max(np.linalg.norm(delta), 1e-9))
+            if not self.edge(scene, nodes[k], q, carrying):
+                return None
+            nodes.append(q)
+            parents.append(k)
+            return len(nodes)-1
+
+        def trace(tree, k):
+            path = []
+            while k != -1:
+                path.append(tree[0][k])
+                k = tree[1][k]
+            return path[::-1]
+
+        for iteration in range(800):
+            side = iteration % 2
+            a, b = trees[side], trees[1-side]
+            k = extend(a, b[0][0] if iteration % 5 == 0 else rng.uniform(low, high))
+            if k is None:
+                continue
+            for _ in range(80):
+                j = extend(b, a[0][k])
+                if j is None:
+                    break
+                if np.linalg.norm(b[0][j]-a[0][k]) < 1e-7:
+                    left, right = trace(a, k), trace(b, j)
+                    path = left+right[-2::-1] if side == 0 else right+left[-2::-1]
+                    # Remove detours only when the replacement is checked too.
+                    out, k = [path[0]], 0
+                    while k < len(path)-1:
+                        j = len(path)-1
+                        while j > k+1 and not self.edge(scene, path[k], path[j], carrying):
+                            j -= 1
+                        out.append(path[j])
+                        k = j
+                    return np.array(out)
+        return None
+
+    def line(self, start, pose):
+        from vision_project.robot import solve_ik
+        a = self.tf.base_tcp(start) @ self.tf.pinch_controller
+        target = pose_matrix(*pose)
+        target[:3, 3] /= 1000
+        length = np.linalg.norm(target[:3, 3]-a[:3, 3])
+        path, q = [start], np.array(start)
+        for fraction in np.linspace(0, 1, max(2, int(np.ceil(length/.005)))+1)[1:]:
+            tcp = target.copy()
+            tcp[:3, 3] = a[:3, 3]+fraction*(target[:3, 3]-a[:3, 3])
+            tcp = tcp @ np.linalg.inv(self.tf.pinch_controller)
+            step, ok = solve_ik(self.tf.model, self.tf.data, self.tf.site, q, tcp[:3, 3], tcp[:3, :3], iters=100)
+            if not ok or abs(step-q).max() > .3:
+                return None
+            path.append(step)
+            q = step
+        return np.array(path)
+
+    def solutions(self, camera, start):
+        azimuth = math.atan2(camera[1, 3], camera[0, 3])
+        seeds = [start, np.radians(self.c.view_joints),
+                 np.r_[azimuth, np.radians([0., 90., 0., 90., 90.])]]
+        found = []
+        for seed in seeds:
+            for q in self.tf.solve(camera, seed, starts=8):
+                turns = q+2*np.pi*(np.floor((start-q)/(2*np.pi))+np.array([[0.], [1.]]))
+                cost = np.where((turns >= self.tf.lo) & (turns <= self.tf.hi), abs(turns-start), np.inf)
+                q = turns[cost.argmin(0), np.arange(6)]
+                if not any(abs(q-other).max() < .01 for other in found):
+                    found.append(q)
+        return sorted(found, key=lambda q: abs(q-start).sum())
+
+    def checked(self, scene, path, carrying=False, placed=False):
+        from vision_project.planning import spline_samples
+        for part in self.parts(path):
+            change = abs(np.diff(part, axis=0)).max() if len(part) > 1 else 0.
+            samples = spline_samples(part, per_segment=max(12, int(np.ceil(change/np.radians(1)))))[0]
+            # Include dense joint chords as well as the controller spline's clamped cubic.
+            if not (all(self.edge(scene, a, b, carrying, placed) for a, b in zip(part[:-1], part[1:]))
+                    and all(self.clear(scene, q, carrying, placed) for q in samples)):
+                return False
+        return True
+
+    @staticmethod
+    def parts(path):
+        # The mock controller preserves at most 64 knots; the real controller accepts at most 100.
+        return [path[k:k+60] for k in range(0, max(1, len(path)-1), 59)]
+
+    def plan(self, bag, spot, item, held, start):
+        self.last_contact = []
+        scene = self.scene(bag, item, held)
+        scene.open(held.face_width/1000)
+        grid = bag.height_grid()
+        tallest = float(np.nanmax(grid)) if np.isfinite(grid).any() else self.c.fill[-1]
+        candidates = []
+        for drop, pose in release_options(self.c, bag, spot, item, held):
+            high = pose.copy()
+            high[2] = max(pose[2]+self.c.approach, self.c.center[2]+max(tallest, getattr(self.c, 'wall_height', 0.))
+                          +held.grasp_height+self.c.carry_clearance)
+            camera = pose_matrix(*high)
+            camera[:3, 3] /= 1000
+            solutions = self.solutions(camera @ self.geometry.gripper_camera, start)
+            # Different release directions compete on actual joint travel, not the first successful IK.
+            for q in solutions:
+                candidates.append((float(abs(q-start).sum())+drop/100., drop, pose, q))
+        best, best_cost = None, float('inf')
+        for lower_cost, drop, pose, q in sorted(candidates, key=lambda row: row[0]):
+            if lower_cost >= best_cost:
+                break
+            descent = self.line(q, pose)
+            if descent is None or not self.checked(scene, descent, carrying=True):
+                continue
+            transfer = self.transit(scene, start, q, carrying=True)
+            if transfer is None or not self.checked(scene, transfer, carrying=True):
+                continue
+            release = pose_matrix(*pose)
+            release[:3, 3] /= 1000
+            after = self.scene(bag, item, held, placed_pose=release)
+            after.open(min(.11, (held.face_width+self.c.release_open)/1000))
+            if not (self.checked(after, descent[::-1], placed=True)
+                    and self.checked(after, transfer[::-1], placed=True)):
+                continue
+            cost = float(abs(np.diff(transfer, axis=0)).sum()+abs(np.diff(descent, axis=0)).sum())+drop/100.
+            if cost < best_cost:
+                best_cost = cost
+                best = SimpleNamespace(drop=drop, pose=pose, transfer=transfer, descent=descent)
+        if best is not None:
+            self.last_contact = []
+        return best
+
+    def execute(self, robot, path):
+        """Keep the checked joint interpolation; do not ask controller IK to choose another branch."""
+        if abs(np.radians(robot.joints())-path[0]).max() > .01:
+            raise RuntimeError('Robot moved after place planning; request a fresh place plan')
+        for part in self.parts(path):
+            robot.move_path(part)
+        robot.reached(self.tf.controller_pose(self.tf.base_tcp(path[-1])), 3.)
 
 
 class Place:
@@ -104,6 +361,7 @@ class Place:
         self.executor = spin(self.node)
         self.robot = ObservationRobot(self.node, group, args.robot_namespace, args.motion_timeout, configure=False)
         self.geometry = CameraGeometry(calibration.load())
+        self.planner = PlacePlanner(self.config, self.geometry)
         self.camera = RosCamera()
         self.placed, self.reserved, self.lock = [], None, Lock()
         self.node.create_service(PreparePlace, 'place/prepare', self.prepare, callback_group=group)
@@ -120,6 +378,7 @@ class Place:
 
     def prepare(self, request, response):
         with self.lock:
+            bag = None
             try:
                 if request.new_bag:
                     self.placed, self.reserved = [], None
@@ -130,7 +389,7 @@ class Place:
                     if spot is not None:
                         break
                 if spot is not None and self.reachable(bag, spot, item) is None:
-                    raise ValueError(f'No reachable release pose for {request.product_id} at '
+                    raise ValueError(f'No collision-free place path for {request.product_id} at '
                                      f'({spot.x:.0f}, {spot.y:.0f})')
                 response.success = spot is not None
                 if spot is None:
@@ -145,14 +404,14 @@ class Place:
             except Exception as error:
                 response.success, response.message = False, f'robot error: {error}'
             try:
-                self.robot.move(HOME_J)
+                self.move_empty(HOME_J, bag)
             except Exception as error:
                 response.success, response.message = False, f'robot error: HOME_J failed: {error}'
             print(f'Prepare: {response.message}', flush=True)
         return response
 
     def scan(self):
-        self.robot.move(self.config.view_joints)
+        self.move_empty(self.config.view_joints)
         after = self.node.get_clock().now().nanoseconds+int(self.config.settle*1e9)
         deadline = time.monotonic()+10.
         while True:
@@ -167,33 +426,40 @@ class Place:
         pose, k = self.robot.pose(), self.camera.intrinsics
         sampled = np.zeros(depth.shape, bool)
         sampled[::2, ::2] = True
+        sampled &= np.isfinite(depth) & (depth > .15) & (depth < 2.)
         points = self.geometry.mask_to_base(depth, sampled, (k['fx'], k['fy'], k['ppx'], k['ppy']), pose)*1000
         bag = BasketMap(points, self.config, self.geometry.base_camera(pose)[:3, 3]*1000, self.placed)
+        # Floors are already represented by the fixed table/bag geometry.
+        bag.observed = points[points[:, 2] > self.config.center[2]+10.]/1000
         if not bag.points_inside:
             raise RuntimeError('Bag not visible from the view pose; reteach view/center')
         return bag
 
     def place(self, request, response):
         with self.lock:
-            pid, c = request.product_id, self.config
+            pid = request.product_id
             response.success, response.holding, response.at_home = False, True, True
             if self.reserved is None or self.reserved[0] != pid:
                 response.message = f'No reserved bag spot for {pid}'
                 return response
             _, spot, bag = self.reserved
             item = self.item(pid)
-            found = self.reachable(bag, spot, item, request)
-            if found is None:
-                response.message = f'No reachable release pose for {pid}'
-                return response
-            drop, pose, above = found
-            grid = bag.height_grid()
-            tallest = float(np.nanmax(grid)) if np.isfinite(grid).any() else c.fill[1]
-            via_z = max(above[2], c.center[2]+max(c.fill[0], tallest)+request.grasp_height+c.carry_clearance)
             try:
-                self.carry(pose, above, via_z)
+                joints = np.radians(self.robot.joints())
+                self.robot.validate_model(self.planner.tf, joints, self.robot.pose())
+                plan = self.reachable(bag, spot, item, request, joints)
+                if plan is None:
+                    response.message = f'No collision-free place path for {pid}'
+                    print(f'{response.message}: {self.planner.last_contact[:1]}', flush=True)
+                    return response
+                print(f'Place plan {pid}: release {np.round(plan.pose[:3], 1).tolist()}, '
+                      f'drop {plan.drop:.0f} mm, transfer {len(plan.transfer)} / descent {len(plan.descent)} waypoints, '
+                      f'max transfer joint change {np.degrees(abs(np.diff(plan.transfer, axis=0))).max():.1f} deg',
+                      flush=True)
+                self.planner.execute(self.robot, plan.transfer)
+                self.planner.execute(self.robot, plan.descent)
             except Exception as error:
-                response.at_home = self.retreat(via_z)
+                response.at_home = False
                 response.message = f'Place motion failed, still holding {pid}: {error}'
                 print(response.message, flush=True)
                 return response
@@ -203,53 +469,32 @@ class Place:
                 self.placed.append(Placed(pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base+item.height,
                                           item.weight, item.fragile))
                 self.reserved = None
-                self.robot.move_line(above)
-                self.robot.move(HOME_J)
+                self.planner.execute(self.robot, plan.descent[::-1])
+                self.planner.execute(self.robot, plan.transfer[::-1])
                 response.success = True
-                response.message = f'{pid} placed at ({spot.x:.0f}, {spot.y:.0f})' + (f', dropped {drop:.0f} mm' if drop > 1 else '')
+                response.message = (f'{pid} placed at ({spot.x:.0f}, {spot.y:.0f})'
+                                    + (f', dropped {plan.drop:.0f} mm' if plan.drop > 1 else ''))
             except Exception as error:
                 response.at_home = False
                 response.message = f'Place failed after reaching the bag: {error}'
             print(response.message, flush=True)
         return response
 
-    def reachable(self, bag, spot, item, held=None):
-        """컨트롤러 IK가 있는 첫 놓기 자세 (drop, pose, above) 또는 None. held가 없으면(집기 전) 정면 집기 기준값"""
+    def reachable(self, bag, spot, item, held=None, start=None):
+        """Complete checked place/return plan; prepare evaluates it from HOME, where item execution starts."""
         held = held or SimpleNamespace(approach=[spot.x, spot.y, 0.], center_offset=80.-item.width/2,
                                        grasp_height=item.height/2, face_width=item.width)
-        for drop, pose in release_options(self.config, bag, spot, item, held):
-            above = pose[:2]+[pose[2]+self.config.approach]+pose[3:]
-            if self.robot.ik_nearest(pose) is not None and self.robot.ik_nearest(above) is not None:
-                return drop, pose, above
-        return None
+        return self.planner.plan(bag, spot, item, held, np.radians(HOME_J) if start is None else start)
 
-    def carry(self, pose, above, via_z):
-        """운반 높이까지 올린 뒤 관절 보간으로 자리 위, 수직으로 내림 (팔을 다 펴야 하는 높이는 20 mm씩 낮춤)"""
-        via = above[:2]+[via_z]+above[3:]
-        while via[2]-20 >= above[2]:
-            q = self.robot.ik_nearest(via)
-            if q is not None and abs(q[2]) >= 20:
-                break
-            via[2] -= 20
-        now = self.robot.pose()
-        if now[2] < via[2]:
-            self.robot.move_line(now[:2]+[via[2]]+now[3:])
-        self.robot.move_pose(via)
-        if via[2] > above[2]:
-            self.robot.move_line(above)
-        self.robot.move_line(pose)
-
-    def retreat(self, z):
-        """그리퍼를 연 적 없이 쥔 채 위로 올려 HOME_J -> 성공 여부"""
-        try:
-            now = self.robot.pose()
-            if now[2] < z:
-                self.robot.move_line(now[:2]+[z]+now[3:])
-            self.robot.move(HOME_J)
-            return True
-        except Exception as error:
-            print(f'Retreat failed, holding in place: {error}', flush=True)
-            return False
+    def move_empty(self, joints, bag=None):
+        scene = self.planner.scene(bag)
+        scene.open(.11)
+        start, goal = np.radians(self.robot.joints()), np.radians(joints)
+        self.robot.validate_model(self.planner.tf, start, self.robot.pose())
+        path = self.planner.transit(scene, start, goal)
+        if path is None or not self.planner.checked(scene, path):
+            raise RuntimeError(f'No collision-free bag observation/home path: {self.planner.last_contact[:1]}')
+        self.planner.execute(self.robot, path)
 
     def release(self, face_width):
         from vision_project.onrobot import RG

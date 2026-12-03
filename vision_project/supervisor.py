@@ -37,12 +37,14 @@ class Supervisor:
         self.node.create_service(RobotCommand, 'supervisor/command', self.command, callback_group=group)
         self.node.create_timer(1., lambda: self.publish(), callback_group=group)
         self.executor = spin(self.node)
-        self.args = args
-        self.robot = ObservationRobot(self.node, group, args.robot_namespace, args.motion_timeout)  # tool/TCP 설정
+        self.args, self.callback_group, self.robot = args, group, None
         Thread(target=self.start, daemon=True).start()
 
     def start(self, release=False):
         try:
+            if self.robot is None:
+                self.robot = ObservationRobot(self.node, self.callback_group, self.args.robot_namespace,
+                                              self.args.motion_timeout)  # tool/TCP 설정
             if release:
                 self.open_gripper()
             self.robot.move(HOME_J)
