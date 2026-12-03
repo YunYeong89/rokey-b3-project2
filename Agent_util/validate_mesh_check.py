@@ -13,16 +13,27 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
+import cv2
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT/'Agent_util')]
-from vision_project.mesh_check import RegistrationReport, create_check_parser, live_check
+from vision_project.mesh_check import RegistrationReport, create_check_parser, default_output, live_check
 from vision_project.mesh_grasp import transform_points, rigid
 from validate_inventory_hierarchy import InventoryTests
 from validate_mesh_grasp import SESSIONS, load_view
 
 
 class MeshCheckTests(unittest.TestCase):
+    def test_default_images_location_in_source_and_installed_space(self):
+        self.assertEqual(default_output().parent, ROOT/'images/mesh_check')
+        with tempfile.TemporaryDirectory() as directory:
+            share = Path(directory)/'share/vision_project'
+            with patch('vision_project.mesh_check.model_directory', return_value=Path(directory)/'external/model'), \
+                 patch('vision_project.mesh_check.package_resource', return_value=share/'resource/mesh_grasp.json'):
+                self.assertEqual(default_output().parent, share/'images/mesh_check')
+        self.assertEqual(create_check_parser().parse_args(['--dry-run', '--output', '/tmp/custom']).output,
+                         Path('/tmp/custom'))
+
     def test_worker_mesh_handoff_uses_registered_geometry_without_normal_only_terms(self):
         tree = ast.parse((ROOT/'vision_project/worker.py').read_text())
         worker = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'Worker')
@@ -79,15 +90,23 @@ class MeshCheckTests(unittest.TestCase):
             report = RegistrationReport(None, Path(directory)/'initial')
             asset = next(a for a in report.pipeline.assets if a.key == 'coke_bc')
             base_camera = np.eye(4)
+            base_camera[:3, :3] = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]
             base_camera[:3, 3] = [0., .2, .6]
             points = transform_points(asset.points, rigid(np.eye(3), [0., -.65, .6]))
             facing = np.einsum('ij,ij->i', asset.normals, base_camera[:3, 3]-points) > 0
             # The Pepsi label must accept the same geometry as cola, without constraining the matcher.
-            row = report.evaluate('pepsi', points[facing], base_camera)
+            row = report.evaluate('pepsi', points[facing], base_camera,
+                                  rgb=np.full((480, 640, 3), 100, np.uint8),
+                                  mask=np.ones((480, 640), bool), intrinsics=np.array([400., 400., 320., 240.]))
             self.assertEqual(row['selected_asset'], 'coke_bc')
             self.assertTrue(row['passed'])
             self.assertEqual(len(row['registration']['ranking']), 3)
             self.assertTrue((Path(row['artifacts'])/'registered_mesh.ply').is_file())
+            for name in ('alignment', 'error_map', 'overlay', 'summary'):
+                picture = cv2.imread(row['images'][name])
+                self.assertIsNotNone(picture, name)
+                self.assertGreater(float(picture.std()), 5.)
+            self.assertEqual(cv2.imread(row['images']['summary']).shape, (1260, 1200, 3))
             replay = Path(directory)/'replay'
             subprocess.run([sys.executable, '-m', 'vision_project.mesh_check', '--dry-run',
                             '--replay', str(report.output), '--output', str(replay)], check=True, cwd=ROOT)
@@ -101,6 +120,7 @@ class MeshCheckTests(unittest.TestCase):
             row = report.evaluate('cup_ramen', np.empty((0, 3)), np.eye(4))
             self.assertFalse(row['passed'])
             self.assertIn('12 distinct', row['error'])
+            self.assertIsNotNone(cv2.imread(row['images']['summary']))
             self.assertEqual(json.loads((Path(directory)/'report.json').read_text())['passed'], 0)
 
     def test_inventory_inspector_receives_separate_instances(self):

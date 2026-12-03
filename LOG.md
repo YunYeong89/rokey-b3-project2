@@ -1,5 +1,12 @@
 # Implementation log
 
+## 2026-12-03 — Save mesh registration visualizations under images
+
+- Changed mesh dry-run/replay's default output from `~/.ros/vision_project/mesh_check/` to the package's `images/mesh_check/<timestamp>/`, following the existing grasp/basket image source-directory convention. Installed-space fallback uses the package share directory. Explicit `--output` / launch `mesh_output` overrides are preserved; generated run contents are ignored by Git.
+- Added per-instance `summary.png` combining the RGB overlay when RGB is present, front/side/top measured-versus-registered geometry, and a three-view measured-to-nearest-mesh-sample distance map. Green means small distance, red means at least twice the 6 mm registration distance scale (12 mm with the default policy); gray shows the model. Each visualization carries selected/expected asset, PASS/REVIEW, similarity, inlier ratio, clipped RMSE, p90 distance, score margin and all three mesh rankings. `alignment.png`, `error_map.png` and the full-resolution RGB `overlay.png` are also saved individually. Invalid/empty geometry still produces a summary showing the failure. Image paths are recorded in result/report JSON and the summary path is printed to the terminal. Image write failures are reported.
+- Validation: all 7 mesh-check tests passed, including RGB/heatmap/summary PNG decoding, nonblank images, exact summary dimensions, identical replay registration metrics, source/installed path selection and explicit output override. Replayed three saved real scan inputs (successful cup, wrong-shape cup, successful pepero) into `images/mesh_check/20261203_191047_155806/` and visually inspected the REVIEW summary. Syntax and `git diff --check` passed. No physical robot, ROS process, colcon build or Docker build was run. README was not changed.
+- Run command remains `ros2 launch vision_project robot.launch.py grasp_backend:=mesh dry_run:=true coarse_backend:=sam3`. Open `images/mesh_check/<timestamp>/<instance>_<product>/summary.png` for each object's combined assessment. Camera-less source scan replays omit the RGB panel while retaining both geometry panels and numeric diagnostics.
+
 ## 2026-12-03 — Launch-selectable scanned mesh grasp and inventory registration dry run
 
 - Worked on the existing `package` checkout; the pre-existing untracked nested `rokey-b3-project2/` checkout was left untouched. The package already had the `vision_with_ur5e` mesh matcher/planner port, but launch always ran the worker's normal heuristic and the library held only cider/pepero.
