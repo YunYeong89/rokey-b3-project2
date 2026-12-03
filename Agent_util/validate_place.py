@@ -4,7 +4,7 @@ import sys
 from threading import Lock
 from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -208,6 +208,47 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual((modes[0], modes[-1]), ('lying', 'drop'))
         self.assertLessEqual(modes.count('lying'), config.place_tries)  # unreachable spots are banned, then drop
 
+    def test_release_opens_from_the_measured_rg2_width(self):
+        class FakeRG:
+            """Registers like the Compute Box: width with offset (reg 275), busy bit; stuck = ignores width moves"""
+            width, stuck, moves = 66., False, []
+
+            def __init__(self, *args):
+                self.max_width = 1100
+
+            def get_width_with_offset(self):
+                return FakeRG.width
+
+            def move_gripper(self, value, force=400):
+                FakeRG.moves.append(value/10)
+                if not FakeRG.stuck:
+                    FakeRG.width = value/10
+
+            def open_gripper(self, force=400):
+                FakeRG.moves.append('open')
+                FakeRG.width = 110.
+
+            def status_word(self):
+                return 0
+
+            def close_connection(self):
+                pass
+        config, *_ = setup()
+        node = object.__new__(Place)
+        node.config, node.args = config, SimpleNamespace(gripper_ip='127.0.0.1', gripper_port=502)
+        node.wait_rg = lambda rg: None
+        with patch.dict(sys.modules, {'vision_project.onrobot': SimpleNamespace(RG=FakeRG)}):
+            node.release(50.)  # vision face narrower than the held can: open from the measured 66 mm, never squeeze
+            self.assertEqual(FakeRG.moves, [release_width(config, 66.)])
+            FakeRG.width, FakeRG.stuck, FakeRG.moves = 66., True, []
+            node.release(66.)  # the width move did not open: fully open
+            self.assertEqual(FakeRG.moves[-1], 'open')
+            self.assertEqual(FakeRG.width, 110.)
+            FakeRG.width, FakeRG.moves = 66., []
+            FakeRG.open_gripper = lambda self, force=400: None
+            with self.assertRaisesRegex(RuntimeError, 'did not open'):
+                node.release(66.)
+
     def test_mid_transfer_collision_is_detected_with_clear_endpoints(self):
         from vision_project.planning import PlanningScene
         config, bag, item, held, spot = setup()
@@ -259,7 +300,7 @@ class PlaceTests(unittest.TestCase):
         config, bag, item, held, spot = setup()
         node = object.__new__(Place)
         node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag, 'drop')
-        node.robot, node.planner, node.gripper = Mock(), Mock(), Mock()
+        node.robot, node.planner, node.release = Mock(), Mock(), Mock()
         node.planner.last_contact = []
         node.robot.joints.return_value = HOME_J
         node.item = lambda pid: item
@@ -269,13 +310,13 @@ class PlaceTests(unittest.TestCase):
         self.assertTrue(reply.holding)
         self.assertIn('No collision-free place path', reply.message)
         node.planner.execute.assert_not_called()
-        node.gripper.assert_not_called()
+        node.release.assert_not_called()
 
     def test_execution_failure_never_starts_an_unplanned_retreat(self):
         config, bag, item, held, spot = setup()
         node = object.__new__(Place)
         node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag, 'drop')
-        node.robot, node.planner, node.gripper = Mock(), Mock(), Mock()
+        node.robot, node.planner, node.release = Mock(), Mock(), Mock()
         node.robot.joints.return_value = HOME_J
         node.item = lambda pid: item
         node.reachable = Mock(return_value=SimpleNamespace(pose=[0]*6, drop=0.,
@@ -285,7 +326,7 @@ class PlaceTests(unittest.TestCase):
         reply = node.place(held, SimpleNamespace())
         self.assertTrue(reply.holding)
         self.assertFalse(reply.at_home)
-        node.gripper.assert_not_called()
+        node.release.assert_not_called()
         node.robot.move.assert_not_called()
         node.robot.move_line.assert_not_called()
 
@@ -316,13 +357,13 @@ class PlaceTests(unittest.TestCase):
         node = object.__new__(Place)
         node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag, 'drop')
         node.planner, node.robot, node.placed = planner, Robot(), []
-        node.item, node.gripper = lambda pid: item, Mock()
+        node.item, node.release = lambda pid: item, Mock()
         reply = node.place(held, SimpleNamespace())
         self.assertTrue(reply.success, reply.message)
         self.assertFalse(reply.holding)
         self.assertTrue(reply.at_home)
         self.assertEqual(len(node.robot.paths), 4)
-        node.gripper.assert_called_once_with(release_width(config, held.face_width))  # rigid sim box: face + 10 mm
+        node.release.assert_called_once_with(held.face_width)
         np.testing.assert_allclose(node.robot.q, np.radians(HOME_J))
         self.assertIsNone(node.reserved)
         self.assertEqual(len(node.placed), 1)

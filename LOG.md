@@ -1,5 +1,11 @@
 # Implementation log
 
+## 2026-12-03 — Release the RG2 from its measured width (Modbus)
+
+- The place release was already Modbus (`vision_project/onrobot.py`, registers 0-2; no `set_digital` in the package or main's pickplace), but it opened to the vision face width + margin (+10 mm in a rigid box). A face measured narrower than the held item gave a target below the held width, so the RG2 squeezed instead of opening.
+- `Place.release(face_width)`: read the width with fingertip offset (reg 275), open to `release_width(max(measured, face))`, wait for the busy bit, check that the width grew; otherwise open fully (`open_gripper`), and if it still did not open raise (the reply stays holding). `Place.gripper` (moves) shares `wait_rg`.
+- Agent_util/validate_place.py: fake Compute Box registers (narrow face -> opens from the measured 66 mm, ignored width move -> full open, never opens -> error); 20 OK, validate_basket_localization 22 OK.
+
 ## 2026-12-03 — Default held depth for prepare, wider basket search
 
 - Fix: before the grasp, prepare's path check assumed `center_offset = 80 - width/2` (correct only when the depth along the approach equals the width, i.e. cans). For deeper boxes (spam 100 x 60, pepero 88 x 24) the held model reached into the gripper body, so even the carry start was in collision and every plan failed. Now `80 - length/2` (held across the short side, depth = length) in `Place.reachable` and the rigid-box spot check.

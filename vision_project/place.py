@@ -829,7 +829,7 @@ class Place:
                 print(response.message, flush=True)
                 return response
             try:
-                self.gripper(release_width(self.config, request.face_width))
+                self.release(request.face_width)
                 response.holding = False
                 lying = mode == 'lying'
                 self.placed.append(Placed(pid, spot.x, spot.y, spot.du, spot.dv, spot.base,
@@ -865,8 +865,17 @@ class Place:
             raise RuntimeError(f'No collision-free bag observation/home path: {self.planner.last_contact[:1]}')
         self.planner.execute(self.robot, path)
 
+    @staticmethod
+    def wait_rg(rg, timeout=5.):
+        time.sleep(.5)
+        deadline = time.monotonic()+timeout
+        while rg.status_word() & 1:  # bit 0: motion ongoing
+            if time.monotonic() > deadline:
+                raise TimeoutError('RG2 did not finish its command')
+            time.sleep(.1)
+
     def gripper(self, width):
-        """RG2를 width(mm)로 벌림, None이면 닫음 (쥔 판정 없이 동작 끝까지 기다림)"""
+        """RG2 over Modbus: open to width (mm), None closes (no grip check; waits for the motion)"""
         from vision_project.onrobot import RG
         rg = RG('rg2', self.args.gripper_ip, self.args.gripper_port)
         try:
@@ -874,12 +883,30 @@ class Place:
                 rg.close_gripper()
             else:
                 rg.move_gripper(int(min(rg.max_width, width*10)))
-            time.sleep(.5)
-            deadline = time.monotonic()+5.
-            while rg.status_word() & 1:
-                if time.monotonic() > deadline:
-                    raise TimeoutError('RG2 did not finish its command')
-                time.sleep(.1)
+            self.wait_rg(rg)
+        finally:
+            rg.close_connection()
+
+    def release(self, face_width):
+        """Open the RG2 over Modbus from its measured width (reg 275), not only from the vision face width: a face
+        measured narrower than the held item would squeeze it instead of releasing. Opens fully if the width did not
+        grow, and fails (still holding) if it still did not open."""
+        from vision_project.onrobot import RG
+        rg = RG('rg2', self.args.gripper_ip, self.args.gripper_port)
+        try:
+            held = rg.get_width_with_offset()
+            target = min(rg.max_width/10, release_width(self.config, max(held, face_width)))
+            rg.move_gripper(int(target*10))
+            self.wait_rg(rg)
+            opened = rg.get_width_with_offset()
+            if opened < min(held+2., target-3.):
+                print(f'RG2 did not open to {target:.0f} mm ({held:.0f} -> {opened:.0f} mm); opening fully', flush=True)
+                rg.open_gripper()
+                self.wait_rg(rg)
+                opened = rg.get_width_with_offset()
+            if opened < min(held+2., target-3.):
+                raise RuntimeError(f'RG2 did not open: {held:.0f} -> {opened:.0f} mm')
+            print(f'RG2 released: {held:.0f} -> {opened:.0f} mm (face {face_width:.0f} mm)', flush=True)
         finally:
             rg.close_connection()
 
