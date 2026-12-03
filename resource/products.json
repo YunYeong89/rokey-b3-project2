@@ -32,7 +32,7 @@
   },
   "pepero": {
     "name": "빼빼로", "category": "boxed_snacks",
-    "prompts": ["Pepero box", "box of Pepero chocolate biscuit sticks"], "sam3_prompts": ["Pepero box"],
+    "prompts": ["Pepero box", "box of Pepero chocolate biscuit sticks"], "sam3_prompts": ["green pepero"],
     "size_mm": [88, 24, 163], "weight_g": 50, "fragile": false
   },
   "snack_bag": {
