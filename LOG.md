@@ -1,5 +1,11 @@
 # Implementation log
 
+## 2026-12-03 — Grasp to the mask width minus 10 mm instead of a full close
+
+- The pick closed the RG2 all the way (target 0 mm, 40 N). It now closes to the frontal mask width across the jaws (`face_width_m`, measured at the frontal grasp view along TCP +y) minus `--grip-squeeze` (10 mm), capped by the pre-grasp opening; plans without a mask width still close fully. Force unchanged (40 N).
+- `GraspDetector.grip(width, hold)`: `hold=True` marks the item as held although a width is given.
+- validate_ros: new test (66 mm mask -> 56 mm close). The user stopped the test run; validate_grasp 16, validate_place 24, continuous 13 had passed; validate_ros not run (no dsr_msgs2 on the host). Not run on the robot.
+
 ## 2026-12-03 — Lift the release instead of 'No room', re-measure the basket from above
 
 - 'No room in the bag for cola' on the second cola: in the 200 x 150 x 200 box the vertical RG2 opened to 76 mm cleared the walls only at the exact center, and the finger ring rejected spots next to the first can, so the first can went to the center and nothing else fitted (stacking on its round top also failed the support ratio).

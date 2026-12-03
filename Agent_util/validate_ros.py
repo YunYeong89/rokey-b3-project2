@@ -154,7 +154,7 @@ def fake_node(pick=False):
     detector.grasp_recording = None
     detector.node = SimpleNamespace(get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=source.stamp_ns)))
     detector.rg = SimpleNamespace(get_width=lambda: 80., status_word=lambda: 2)
-    detector.grip = lambda width=None: events.append(('grip', width))
+    detector.grip = lambda width=None, hold=None: events.append(('close' if hold or width is None else 'grip', width))
     detector.commands, detector.stop = SimpleQueue(), Event()
     detector.state, detector.fresh_after_ns, detector.updated = 'start', 0, 0.
     detector.far, detector.plans, detector.selected, detector.plan_joints = None, [], None, None
@@ -262,7 +262,7 @@ class StateTests(unittest.TestCase):
         plans = [value for name, value in events if name == 'plan']
         self.assertEqual([p[0] for p in plans], [True, False])
         self.assertLess(plans[0][1], plans[1][1])
-        self.assertFalse(any(name == 'grip' and value is None for name, value in events))
+        self.assertFalse(any(name == 'close' for name, value in events))
         self.assertEqual(len([x for x in events if x[0] == 'path']), 1)
         self.assertFalse(node.result['detection_only'])
         self.assertEqual(node.result['observation_quality']['spam-0']['fused_points'], 250)
@@ -276,7 +276,7 @@ class StateTests(unittest.TestCase):
         self.assertEqual(len(paths), 4)  # observation, continuous entry, lift, retreat
         np.testing.assert_allclose(paths[-2], .31)
         np.testing.assert_allclose(paths[-1], .4)
-        close = next(i for i, (name, value) in enumerate(events) if name == 'grip' and value is None)
+        close = next(i for i, (name, value) in enumerate(events) if name == 'close')
         self.assertEqual(events[close-1][0], 'path')  # closes right at the planned grasp: no extra insertion
         np.testing.assert_allclose(events[close-1][1][-1], .3)
         self.assertTrue((abs(events[close-1][1]-.2) < 1e-12).all(1).any())
@@ -287,6 +287,23 @@ class StateTests(unittest.TestCase):
         # No unplanned return-home motion with a held object.
         self.assertEqual(len([e for e in events if e[0] == 'move']), 2)
 
+    def test_pick_closes_to_mask_width_minus_squeeze(self):
+        # 풀 닫힘 대신 정면 마스크 폭(손가락 닫히는 방향) - 10 mm까지만 닫음
+        node, events, _ = fake_node(pick=True)
+        node.args.grip_squeeze = 10.
+        plan = node.engine.plan
+        def measured(*args, **kwargs):
+            plans = plan(*args, **kwargs)
+            for p in plans:
+                p.terms['face_width_m'] = .066
+            return plans
+        node.engine.plan = measured
+        drive(node)
+        closes = [value for name, value in events if name == 'close']
+        self.assertEqual(len(closes), 1)
+        self.assertAlmostEqual(closes[0], 56.)
+        self.assertEqual(node.state, 'picked')
+
     def test_motion_during_capture_does_not_close(self):
         node, events, q = fake_node(pick=True)
         node.state = 'fine'
@@ -296,7 +313,7 @@ class StateTests(unittest.TestCase):
         self.assertIn('moved during', node.result['error'])
         self.assertEqual(node.result['state_at_failure'], 'fine')
         self.assertIn('spam-0', node.result['observation_quality'])
-        self.assertFalse(any(e[0] == 'grip' for e in events))
+        self.assertFalse(any(e[0] in ('grip', 'close') for e in events))
 
     def test_observation_only_cannot_execute(self):
         node, events, _ = fake_node()

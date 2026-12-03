@@ -444,7 +444,12 @@ class GraspDetector(ObjectDetector):
                 raise RuntimeError('Robot did not return to the orbit anchor')
         print('Orbit observations: '+json.dumps(self.engine.orbit_diagnostics), flush=True)
 
-    def grip(self, width=None):
+    def hold_width(self, plan):
+        """Grasp width (mm): the frontal mask width across the jaws minus --grip-squeeze, not a full close."""
+        face = plan.terms.get('face_width_m')
+        return None if face is None else max(0., min(face, plan.gap)*1000-self.args.grip_squeeze)
+
+    def grip(self, width=None, hold=None):
         # Planning also needs an open gripper at the actual observation pose.
         from vision_project.onrobot import RG
         if self.rg is None:
@@ -453,7 +458,7 @@ class GraspDetector(ObjectDetector):
             self.rg.close_gripper()
         else:
             self.rg.move_gripper(int(round(width*10)))
-        self.gripper_closed = width is None  # 닫은 뒤에는 쥐고 있다고 봄 (센서 판정 없이)
+        self.gripper_closed = width is None if hold is None else hold  # 닫은 뒤에는 쥐고 있다고 봄 (센서 판정 없이)
         time.sleep(.5)
         deadline = time.monotonic()+5.
         while True:
@@ -477,7 +482,7 @@ class GraspDetector(ObjectDetector):
         paths = pick_paths(self.plan_joints, plan.pre, plan.reach, plan.leave)
         self.grip(plan.gap*1000)
         self.robot.move_path(paths['entry'][1:])
-        self.grip()
+        self.grip(self.hold_width(plan), hold=True)
         self.robot.move_path(paths['lift'][1:])
         self.robot.move_path(paths['retreat'][1:])
         payload.update(state='picked', ready=False, robot_tcp_mm_zyz_deg=self.robot.pose(),
