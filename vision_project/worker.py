@@ -15,7 +15,6 @@ inventory_check: SCAN_J 상위 범주 -> 범주 시점 접근 -> SAM3.1 단독 �
 """
 from dataclasses import dataclass, field
 import json
-import os
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -101,7 +100,7 @@ class Worker(InventoryCheck, GraspDetector):
                 prompts, result = self.detect_basket(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), config)
                 try:
                     rect, mask = bag_rect(result, depth, intrinsics, pose, self.pipeline.geometry, config)
-                    shots.append((rect, mask, bgr, prompts))
+                    shots.append((rect, mask, bgr, depth, prompts))
                 except ValueError as failure:
                     error = failure
                 if len(shots) >= config.basket_shots:
@@ -110,16 +109,18 @@ class Worker(InventoryCheck, GraspDetector):
                 raise ValueError(f'{error}; prompts={prompts}, confidence={config.basket_confidence:g}; '
                                  f'RGB={self.save_basket_image("basket_debug.jpg", bgr)}')
             found = basket_location([shot[0] for shot in shots], config)
-            _, mask, bgr, prompts = shots[found['frame']]
+            _, mask, bgr, depth, prompts = shots[found['frame']]
             if (self.robot.call('motion/check_motion', self.robot.srv.CheckMotion.Request()).status != 0
                     or np.max(abs(np.asarray(self.robot.joints())-joints)) > 1.):
                 raise ValueError('Robot moved during basket localization')
             image = draw_rect(bgr, mask, found, intrinsics, pose, self.pipeline.geometry)
             found.update(prompt=prompts[found['prompt_index']], stamp_unix=time.time(), view_joints=joints.tolist(),
-                         image=self.save_basket_image('basket_last.jpg', image))
+                         image=self.save_basket_image('basket_last.jpg', image),
+                         height_map=self.save_basket_heights(depth, intrinsics, pose, found, config))
             response.accepted, response.message = True, json.dumps(found)
             print(f'Basket located: center {found["center"]} mm, yaw {found["yaw"]:.1f} deg, {found["shots"]} frames '
-                  f'({found["prompt"]}, {found["score"]:.2f}) -> {found["image"]}', flush=True)
+                  f'({found["prompt"]}, {found["score"]:.2f}) -> {found["image"]}, height map {found["height_map"]}',
+                  flush=True)
         except Exception as error:
             response.message = str(error)
         finally:
@@ -154,12 +155,56 @@ class Worker(InventoryCheck, GraspDetector):
 
     @staticmethod
     def save_basket_image(name, image):
-        path = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_project'/name
+        from vision_project.model_loader import model_directory
+        root = model_directory().parent  # the vision_project package, like images/grasp
+        if not (root/'package.xml').is_file():
+            root = Path(__file__).resolve().parents[1]
+            if not (root/'package.xml').is_file():
+                from ament_index_python.packages import get_package_share_directory
+                root = Path(get_package_share_directory('vision_project'))
+        path = root/'images'/name
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             return str(path) if cv2.imwrite(str(path), image) else 'save failed'
         except Exception:
             return 'save failed'
+
+    def save_basket_heights(self, depth, intrinsics, pose, found, config):
+        """Height map of the located bag from the same frame as basket_last.jpg (same grid as place's BasketMap):
+        basket_last_height.npy = (nu, nv) mm above the floor, NaN = unknown; basket_last_height.png = its color view."""
+        try:
+            from vision_project.basket import BasketMap
+            sampled = np.zeros(depth.shape, bool)
+            sampled[::2, ::2] = True
+            sampled &= np.isfinite(depth) & (depth > .15) & (depth < 2.)
+            geometry = self.pipeline.geometry
+            points = geometry.mask_to_base(depth, sampled, intrinsics, pose)*1000
+            bag = BasketMap(points, SimpleNamespace(**{**vars(config), 'center': found['center'], 'yaw': found['yaw']}),
+                            geometry.base_camera(pose)[:3, 3]*1000)
+            grid = bag.height_grid()
+            path = Path(self.save_basket_image('basket_last_height.png', self.height_image(grid, config)))
+            if not path.is_absolute():
+                return 'save failed'
+            np.save(path.with_suffix('.npy'), grid)
+            return str(path)
+        except Exception as error:
+            print(f'Basket height map not saved: {error}', flush=True)
+            return f'save failed: {error}'
+
+    @staticmethod
+    def height_image(grid, config, scale=12):
+        """Color height map: rows = bag long side (u), columns = short side (v); 0 -> fill limit mm, gray = unknown"""
+        top = float(config.fill[0])
+        known = np.isfinite(grid)
+        level = np.clip(np.nan_to_num(grid, nan=0.)/max(top, 1.)*255, 0, 255).astype(np.uint8)
+        image = cv2.applyColorMap(level, cv2.COLORMAP_JET)
+        image[~known] = (128, 128, 128)
+        image = cv2.resize(image, (grid.shape[1]*scale, grid.shape[0]*scale), interpolation=cv2.INTER_NEAREST)
+        peak = float(np.nanmax(grid)) if known.any() else float('nan')
+        text = f'max {peak:.0f} mm (0-{top:.0f}), unknown {100*(1-known.mean()):.0f}%'
+        banner = np.full((28, image.shape[1], 3), 255, np.uint8)
+        cv2.putText(banner, text, (4, 19), cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 0, 0), 1, cv2.LINE_AA)
+        return np.vstack([banner, image])
 
     # 수동 입력 · 직접 이동 서비스는 쓰지 않음 (작업은 액션으로만)
     def _read_input(self):

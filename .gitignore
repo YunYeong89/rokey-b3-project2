@@ -11,3 +11,4 @@ __pycache__/
 /MUJOCO_LOG.TXT
 /images/grasp/*
 !/images/grasp/.gitkeep
+/images/basket_*
