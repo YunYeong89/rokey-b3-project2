@@ -1,5 +1,10 @@
 # Implementation log
 
+## 2026-12-03 — Use only basket as the SAM3 basket instruction
+
+- Changed the default basket prompt to `basket` and removed green-specific fallback prompts, including the worker's hardcoded defaults. With no fallback configured, a missed detection retries `basket` at the existing basket-only confidence threshold directly. HOME +150 mm and the subsequent search motions remain unchanged.
+- Validation: 18 offline basket checks pass with the plain `basket` prompt. Live detection remains unverified.
+
 ## 2026-12-03 — Start order-triggered basket detection 150 mm above HOME
 
 - Basket search first plans a transit to HOME_J, then a vertical controller-TCP lift by `basket_search_home_z_offset_mm` (default 150 mm) along robot-base Z, retaining HOME XY and orientation. Both complete paths, including controller spline samples, must pass the existing collision checks before either executes; failed planning prevents detection and search motion. Detection begins only after the lift.

@@ -52,7 +52,7 @@ def frame():
     depth = np.ones(mask.shape)
     result = SimpleNamespace(masks=mask[None], scores=np.array([.9]), prompts=np.array([0]))
     config = SimpleNamespace(cell=5., support_tol=10., min_support_ratio=.7, yaw=0.,
-                             basket_prompts=['green shopping basket'], center=None,
+                             basket_prompts=['basket'], center=None,
                              view_joints=[0.]*6, size=[200., 200.], auto_locate=True, settle=0.)
     return config, result, depth, (200., 200., 49.5, 39.5), [0., 0., 1000., 0., 180., 0.]
 
@@ -117,14 +117,14 @@ class BasketTests(unittest.TestCase):
         worker.robot.call.return_value.status = 0
         empty = SimpleNamespace(masks=raw.masks[:0], scores=raw.scores[:0], prompts=raw.prompts[:0])
         worker.pipeline.segmenter.detect.reset_mock()
-        worker.pipeline.segmenter.detect.side_effect = [empty, empty, raw]
+        worker.pipeline.segmenter.detect.side_effect = [empty, raw]
         response = worker.locate_basket(Message(command='locate_basket', payload=json.dumps(vars(config))), Message())
         self.assertTrue(response.accepted, response.message)
-        self.assertEqual(worker.pipeline.segmenter.detect.call_count, 3)
+        self.assertEqual(worker.pipeline.segmenter.detect.call_count, 2)
         retry = worker.pipeline.segmenter.detect.call_args
         self.assertEqual(retry.kwargs, dict(confidence=.3))
-        self.assertEqual(retry.args[1], ['green shopping basket', 'green plastic basket', 'green basket'])
-        worker.pipeline.segmenter.detect.side_effect = [empty, empty, empty]
+        self.assertEqual(retry.args[1], ['basket'])
+        worker.pipeline.segmenter.detect.side_effect = [empty, empty]
         with tempfile.TemporaryDirectory() as folder, patch.dict('os.environ', ROS_HOME=folder):
             response = worker.locate_basket(Message(command='locate_basket', payload=json.dumps(vars(config))), Message())
             self.assertFalse(response.accepted)
@@ -355,7 +355,7 @@ class BasketTests(unittest.TestCase):
             raise RuntimeError('inference failed')
         detector._detect = detect
         with self.assertRaisesRegex(RuntimeError, 'inference failed'):
-            detector.detect(None, ['green basket'], confidence=.3)
+            detector.detect(None, ['basket'], confidence=.3)
         self.assertEqual(detector.processor.confidence_threshold, .5)
         self.assertFalse(detector._predictions)
         detector._detect = lambda rgb, prompts: detector.processor.confidence_threshold

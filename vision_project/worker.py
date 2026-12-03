@@ -108,9 +108,9 @@ class Worker(InventoryCheck, GraspDetector):
             pose, intrinsics = self.robot.pose(), self.camera_intrinsics()
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             result = self.pipeline.segmenter.detect(rgb, prompts)
-            if not len(result.masks):
-                prompts = list(dict.fromkeys(prompts + list(getattr(config, 'basket_fallback_prompts',
-                                              ['green plastic basket', 'green basket']))))
+            fallbacks = list(getattr(config, 'basket_fallback_prompts', []))
+            if not len(result.masks) and fallbacks:
+                prompts = list(dict.fromkeys(prompts + fallbacks))
                 result = self.pipeline.segmenter.detect(rgb, prompts)
             if not len(result.masks):
                 threshold = float(getattr(config, 'basket_confidence', .3))
