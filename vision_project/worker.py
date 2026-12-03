@@ -85,57 +85,80 @@ class Worker(InventoryCheck, GraspDetector):
             return response
         self.basket_localizing = True
         try:
-            from vision_project.basket import basket_location
+            from vision_project.basket import bag_rect, basket_location, draw_rect
             config = SimpleNamespace(**json.loads(request.payload))
-            prompts = config.basket_prompts
             motion = self.robot.call('motion/check_motion', self.robot.srv.CheckMotion.Request()).status
             joints = np.asarray(self.robot.joints(), float)
             if motion != 0 or (config.view_joints is not None
                                and np.max(abs(joints-config.view_joints)) > 1.):
                 raise ValueError('Basket localization requires the stationary taught view pose')
-            after = self.node.get_clock().now().nanoseconds
-            deadline = time.monotonic()+10.
-            while True:
-                try:
-                    _, stamp, (bgr, depth) = self.source.read(timeout=1.)
-                    if stamp >= after:
-                        break
-                except TimeoutError:
-                    pass
-                if time.monotonic() > deadline:
-                    raise TimeoutError('No fresh RGB-D frame for basket localization')
-                time.sleep(.01)
             pose, intrinsics = self.robot.pose(), self.camera_intrinsics()
-            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            result = self.pipeline.segmenter.detect(rgb, prompts)
-            fallbacks = list(getattr(config, 'basket_fallback_prompts', []))
-            if not len(result.masks) and fallbacks:
-                prompts = list(dict.fromkeys(prompts + fallbacks))
-                result = self.pipeline.segmenter.detect(rgb, prompts)
-            if not len(result.masks):
-                threshold = float(getattr(config, 'basket_confidence', .3))
-                result = self.pipeline.segmenter.detect(rgb, prompts, confidence=threshold)
-                if not len(result.masks):
-                    debug = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_project'/'basket_debug.jpg'
-                    try:
-                        debug.parent.mkdir(parents=True, exist_ok=True)
-                        saved = cv2.imwrite(str(debug), bgr)
-                    except Exception:
-                        saved = False
-                    raise ValueError(f'Basket not localized: no SAM3 basket mask; prompts={prompts}, '
-                                     f'confidence={threshold:g}; RGB={debug if saved else "save failed"}')
-            found = basket_location(result, depth, intrinsics, pose, self.pipeline.geometry, config)
+            after, shots, error = self.node.get_clock().now().nanoseconds, [], None
+            for _ in range(config.basket_shots+2):  # up to two extra frames when one fails
+                stamp, bgr, depth = self.fresh_frame(after)
+                after = stamp+1
+                prompts, result = self.detect_basket(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), config)
+                try:
+                    rect, mask = bag_rect(result, depth, intrinsics, pose, self.pipeline.geometry, config)
+                    shots.append((rect, mask, bgr, prompts))
+                except ValueError as failure:
+                    error = failure
+                if len(shots) >= config.basket_shots:
+                    break
+            if len(shots) < config.basket_shots and len(shots) < max(2, (config.basket_shots+1)//2):
+                raise ValueError(f'{error}; prompts={prompts}, confidence={config.basket_confidence:g}; '
+                                 f'RGB={self.save_basket_image("basket_debug.jpg", bgr)}')
+            found = basket_location([shot[0] for shot in shots], config)
+            _, mask, bgr, prompts = shots[found['frame']]
             if (self.robot.call('motion/check_motion', self.robot.srv.CheckMotion.Request()).status != 0
                     or np.max(abs(np.asarray(self.robot.joints())-joints)) > 1.):
                 raise ValueError('Robot moved during basket localization')
-            found.update(prompt=prompts[found['prompt_index']], stamp_unix=time.time(), view_joints=joints.tolist())
+            image = draw_rect(bgr, mask, found, intrinsics, pose, self.pipeline.geometry)
+            found.update(prompt=prompts[found['prompt_index']], stamp_unix=time.time(), view_joints=joints.tolist(),
+                         image=self.save_basket_image('basket_last.jpg', image))
             response.accepted, response.message = True, json.dumps(found)
-            print(f'Basket located: {found["center"]} mm ({found["prompt"]}, {found["score"]:.2f})', flush=True)
+            print(f'Basket located: center {found["center"]} mm, yaw {found["yaw"]:.1f} deg, {found["shots"]} frames '
+                  f'({found["prompt"]}, {found["score"]:.2f}) -> {found["image"]}', flush=True)
         except Exception as error:
             response.message = str(error)
         finally:
             self.basket_localizing = False
         return response
+
+    def fresh_frame(self, after, timeout=10.):
+        """(stamp, BGR, depth) of the first RGB-D frame stamped at or after `after` (ns)"""
+        deadline = time.monotonic()+timeout
+        while True:
+            try:
+                _, stamp, (bgr, depth) = self.source.read(timeout=1.)
+                if stamp >= after:
+                    return stamp, bgr, depth
+            except TimeoutError:
+                pass
+            if time.monotonic() > deadline:
+                raise TimeoutError('No fresh RGB-D frame for basket localization')
+            time.sleep(.01)
+
+    def detect_basket(self, rgb, config):
+        """SAM3 bag masks: basket_prompts, then the fallback prompts, then basket_confidence"""
+        prompts = list(config.basket_prompts)
+        result = self.pipeline.segmenter.detect(rgb, prompts)
+        fallbacks = list(getattr(config, 'basket_fallback_prompts', []))
+        if not len(result.masks) and fallbacks:
+            prompts = list(dict.fromkeys(prompts+fallbacks))
+            result = self.pipeline.segmenter.detect(rgb, prompts)
+        if not len(result.masks):
+            result = self.pipeline.segmenter.detect(rgb, prompts, confidence=float(config.basket_confidence))
+        return prompts, result
+
+    @staticmethod
+    def save_basket_image(name, image):
+        path = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_project'/name
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return str(path) if cv2.imwrite(str(path), image) else 'save failed'
+        except Exception:
+            return 'save failed'
 
     # 수동 입력 · 직접 이동 서비스는 쓰지 않음 (작업은 액션으로만)
     def _read_input(self):

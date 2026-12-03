@@ -16,56 +16,186 @@ from numpy.lib.stride_tricks import sliding_window_view as windows
 from scipy import ndimage
 
 
-def basket_location(detections, depth, intrinsics, pose, geometry, config):
-    """Estimate an empty basket's floor center from SAM3 masks and calibrated metric depth.
+TOP_CELL = 4.  # mm, top-view grid of the bag outline
 
-    The configured size/yaw remain user-controlled. Only a broad, horizontal interior floor supports a new Z;
-    walls/handles and sparse depth must not turn into a guessed floor. Call on a new empty basket, not after filling.
-    """
-    cell, tolerance = float(config.cell), float(config.support_tol)
+
+# ---------------------------------------------------------------- bag rectangle (pickplace_sam2 vision/bag.py)
+# SAM3 bag mask + depth -> base points -> top-view outline without handles -> area centroid = center, long side of
+# the outline's minimum-area rectangle = yaw -> config.size [long, short] rectangle that must lie inside the outline;
+# several frames must agree. Floor z = the lowest broad level under the mask.
+def norm_yaw(deg):
+    """A rectangle is the same turned by 180 deg -> (-90, 90]"""
+    deg = (deg+90.) % 180.-90.
+    return 90. if deg == -90. else deg
+
+
+def largest(mask):
+    labels, count = ndimage.label(mask)
+    return mask if count == 0 else labels == 1+int(np.argmax(ndimage.sum(mask, labels, range(1, count+1))))
+
+
+def disc(mm):
+    r = max(int(round(mm/TOP_CELL)), 1)
+    a, b = np.mgrid[-r:r+1, -r:r+1]
+    return a*a+b*b <= r*r
+
+
+def mask_points(mask, depth, intrinsics, pose, geometry, config):
+    """Bag mask -> (base points mm of every mask pixel, floor z mm, readable depth ratio, filled mask). Pixels with no
+    depth or readings below the floor / above basket_max_height take the nearest good depth (plastic reads poorly)."""
+    mask = largest(ndimage.binary_fill_holes(mask))
+    v, u = np.nonzero(mask)
+    v0, v1, u0, u1 = v.min(), v.max()+1, u.min(), u.max()+1
+    inside, d = mask[v0:v1, u0:u1], np.asarray(depth[v0:v1, u0:u1], float)
+    fx, fy, cx, cy = intrinsics
+    vv, uu = np.mgrid[v0:v1, u0:u1]
+    rays = np.stack([(uu-cx)/fx, (vv-cy)/fy, np.ones(inside.shape)], -1)
+    camera = geometry.base_camera(pose)
+    valid = inside & np.isfinite(d) & (d > .15) & (d < 2.)
+    if valid.sum() < 20:
+        raise ValueError('bag depth unreadable')
+    z = ((rays @ camera[2, :3])*np.where(valid, d, 0.)+camera[2, 3])*1000
+    low = np.percentile(z[valid], 10)
+    floor = float(np.median(z[valid & (abs(z-low) <= config.support_tol)]))
+    good = valid & (z > floor-25.) & (z < floor+config.basket_max_height)
+    ratio = float(good.sum()/inside.sum())
+    if ratio < config.basket_min_depth:
+        raise ValueError(f'bag depth readable for {ratio:.0%} (min {config.basket_min_depth:.0%})')
+    index = ndimage.distance_transform_edt(~good, return_distances=False, return_indices=True)
+    d = ndimage.median_filter(d[tuple(index)], 5)
+    points = (rays[inside]*d[inside][:, None]) @ camera[:3, :3].T+camera[:3, 3]
+    return points*1000, floor, ratio, mask
+
+
+def top_view(points, handle):
+    """Base points -> (top-view outline grid, its origin xy): holes filled, handles / tails thinner than handle mm cut"""
+    pad = 60.
+    origin = points[:, :2].min(0)-pad
+    grid = np.zeros(np.ceil((points[:, :2].max(0)+pad-origin)/TOP_CELL).astype(int), bool)
+    ij = np.floor((points[:, :2]-origin)/TOP_CELL).astype(int)
+    grid[ij[:, 0], ij[:, 1]] = True
+    grid = ndimage.binary_fill_holes(ndimage.binary_closing(grid, disc(12.)))
+    body = largest(ndimage.binary_opening(grid, disc(handle/2)))
+    return (body if body.any() else largest(grid)), origin
+
+
+def cut_off(points, mask, body, origin):
+    """Length (mm) of the bag outline cut by the image border (the centroid would shift)"""
+    v, u = np.nonzero(mask)  # same order as the mask_points points
+    edge = (v < 2) | (u < 2) | (v >= mask.shape[0]-2) | (u >= mask.shape[1]-2)
+    if not edge.any():
+        return 0.
+    ij = np.unique(np.floor((points[edge, :2]-origin)/TOP_CELL).astype(int), axis=0)
+    ij = ij[(ij >= 0).all(1) & (ij < np.array(body.shape)).all(1)]
+    ij = ij[ndimage.binary_dilation(body, iterations=2)[ij[:, 0], ij[:, 1]]] if len(ij) else ij
+    return float(np.linalg.norm((ij.max(0)-ij.min(0))*TOP_CELL)) if len(ij) else 0.
+
+
+def cover(body, origin, x, y, yaw, length, width, step=5.):
+    """Fraction of the rectangle inside the outline"""
+    a = math.radians(yaw)
+    u, v = np.meshgrid(np.arange(-length/2, length/2+.1, step), np.arange(-width/2, width/2+.1, step))
+    i = np.floor((x+u*math.cos(a)-v*math.sin(a)-origin[0])/TOP_CELL).astype(int)
+    j = np.floor((y+u*math.sin(a)+v*math.cos(a)-origin[1])/TOP_CELL).astype(int)
+    ok = (i >= 0) & (j >= 0) & (i < body.shape[0]) & (j < body.shape[1])
+    return float(body[i[ok], j[ok]].sum())/u.size
+
+
+def fit_rect(body, origin, config):
+    """Outline -> rectangle dict: center = area centroid (nudged up to basket_max_nudge mm to fit inside), yaw = long
+    side of the outline (config.yaw when nearly square), size = config.size [long, short]"""
+    cells = np.argwhere(body)
+    area = len(cells)*TOP_CELL**2/100
+    low, high = config.basket_area_cm2
+    if not low <= area <= high:
+        raise ValueError(f'bag outline {area:.0f} cm^2, expected {low:g}-{high:g} cm^2 (other object or bag not open)')
+    xy = origin+(cells+.5)*TOP_CELL
+    center = xy.mean(0)
+    _, (w, h), angle = cv2.minAreaRect(cv2.convexHull(xy.astype(np.float32)))
+    yaw, seen_long, seen_short = (angle, w, h) if w >= h else (angle+90., h, w)
+    if seen_long/max(seen_short, 1e-6) < config.basket_min_aspect:
+        yaw = config.yaw  # no clear long side
+    yaw = norm_yaw(yaw)
+    length, width = config.size
+    best = cover(body, origin, *center, yaw, length, width), 0., center
+    if best[0] < .98:  # smallest shift that fits the rectangle better
+        r = config.basket_max_nudge
+        for dx in np.arange(-r, r+1, 8.):
+            for dy in np.arange(-r, r+1, 8.):
+                if (d := math.hypot(dx, dy)) <= r:
+                    k = cover(body, origin, center[0]+dx, center[1]+dy, yaw, length, width)
+                    if k-.002*d > best[0]-.002*best[1]:
+                        best = k, d, center+[dx, dy]
+    fraction, shifted, center = best
+    if fraction < config.basket_min_cover:
+        raise ValueError(f'{length:g}x{width:g} mm rectangle {fraction:.0%} inside the bag (min '
+                         f'{config.basket_min_cover:.0%}, outline {seen_long:.0f}x{seen_short:.0f} mm)')
+    return dict(x=float(center[0]), y=float(center[1]), yaw=yaw, cover=round(fraction, 3),
+                seen_size_mm=[round(float(seen_long), 1), round(float(seen_short), 1)], area_cm2=round(area, 1),
+                shifted_mm=round(shifted, 1))
+
+
+def bag_rect(detections, depth, intrinsics, pose, geometry, config):
+    """One RGB-D frame -> (rectangle dict, mask) from the best-scoring SAM3 mask that passes every check"""
     failures = []
     for index in np.argsort(-detections.scores, kind='stable'):
         mask = np.asarray(detections.masks[index], bool)
-        y, x = np.nonzero(mask)
-        if not len(x):
+        if not mask.any():
             continue
-        kernel = max(3, int(min(np.ptp(x)+1, np.ptp(y)+1)*.05) | 1)
-        interior = cv2.erode(mask.astype(np.uint8), np.ones((kernel, kernel), np.uint8)).astype(bool)
-        valid = np.isfinite(depth) & (depth > .15) & (depth < 2.)
-        if not interior.any() or (interior & valid).sum()/max(int(interior.sum()), 1) < config.min_support_ratio:
-            failures.append('insufficient interior depth')
+        try:
+            points, floor, ratio, mask = mask_points(mask, depth, intrinsics, pose, geometry, config)
+            body, origin = top_view(points, config.basket_handle)
+            if (cut := cut_off(points, mask, body, origin)) > config.basket_max_cut:
+                raise ValueError(f'bag cut by the image border ({cut:.0f} mm)')
+            rect = fit_rect(body, origin, config)
+        except ValueError as error:
+            failures.append(str(error))
             continue
-        points = geometry.mask_to_base(depth, interior & valid, intrinsics, pose)*1000
-        if len(points) < 20:
-            failures.append('insufficient floor samples')
-            continue
-        bins, counts = np.unique(np.round(points[:, 2]/cell), return_counts=True)
-        level = bins[counts.argmax()]*cell
-        floor = points[abs(points[:, 2]-level) <= tolerance]
-        fraction = len(floor)/len(points)
-        if fraction < config.min_support_ratio:
-            failures.append('no dominant empty floor plane')
-            continue
-        _, _, axes = np.linalg.svd(floor-floor.mean(0), full_matrices=False)
-        if abs(axes[-1, 2]) < math.cos(math.radians(10)):
-            failures.append('basket floor is not horizontal')
-            continue
-        level = float(np.median(floor[:, 2]))
-        all_points = geometry.mask_to_base(depth, mask & valid, intrinsics, pose)*1000
-        surface = all_points[abs(all_points[:, 2]-level) <= tolerance]
-        angle = math.radians(config.yaw)
-        rotation = np.array([[math.cos(angle), math.sin(angle)], [-math.sin(angle), math.cos(angle)]])
-        uv = surface[:, :2] @ rotation.T
-        low, high = np.percentile(uv, (1, 99), axis=0)
-        if (high-low).min() < 2*cell:
-            failures.append('floor has no measurable footprint')
-            continue
-        center = ((low+high)/2) @ rotation
-        return dict(center=[round(float(center[0]), 1), round(float(center[1]), 1), round(level, 1)],
-                    score=round(float(detections.scores[index]), 4), mask_index=int(index),
-                    prompt_index=int(detections.prompts[index]), floor_support_ratio=round(fraction, 4),
-                    observed_floor_size_mm=np.round(high-low, 1).tolist(), floor_samples=len(surface))
+        rect.update(floor=floor, height_mm=round(float(np.percentile(points[:, 2]-floor, 90)), 1),
+                    depth_ratio=round(ratio, 3), score=round(float(detections.scores[index]), 4),
+                    prompt_index=int(detections.prompts[index]))
+        return rect, mask
     raise ValueError('Basket not localized: '+('; '.join(dict.fromkeys(failures)) if failures else 'no SAM3 basket mask'))
+
+
+def basket_location(shots, config):
+    """Rectangles of several frames -> median center, 180-deg-symmetric mean yaw, median floor; the frames must agree
+    within basket_max_spread mm / basket_max_turn deg. frame = index of the frame nearest the result."""
+    centers = np.array([[shot['x'], shot['y']] for shot in shots])
+    middle = np.median(centers, 0)
+    offsets = np.linalg.norm(centers-middle, axis=1)
+    yaws = np.array([shot['yaw'] for shot in shots])
+    yaw = norm_yaw(math.degrees(np.angle(np.exp(2j*np.radians(yaws)).mean()))/2)
+    turn = float(np.max(abs((yaws-yaw+90.) % 180.-90.)))
+    if offsets.max() > config.basket_max_spread or turn > config.basket_max_turn:
+        raise ValueError(f'Basket not localized: frames disagree by {offsets.max():.0f} mm / {turn:.0f} deg '
+                         '(bag moving or flickering light)')
+    frame = int(np.argmin(offsets))
+    found = {k: v for k, v in shots[frame].items() if k not in ('x', 'y', 'floor')}
+    floor = float(np.median([shot['floor'] for shot in shots]))
+    found.update(center=[round(float(middle[0]), 1), round(float(middle[1]), 1), round(floor, 1)], yaw=round(yaw, 2),
+                 size=list(config.size), spread_mm=round(float(offsets.max()), 1), shots=len(shots), frame=frame)
+    return found
+
+
+def draw_rect(bgr, mask, found, intrinsics, pose, geometry):
+    """Check image: SAM3 outline (blue), fitted rectangle on the floor (green), center (red)"""
+    image = bgr.copy()
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    cv2.drawContours(image, contours, -1, (255, 120, 0), 2)
+    camera = np.linalg.inv(geometry.base_camera(pose))
+    fx, fy, cx, cy = intrinsics
+
+    def pixel(point):
+        q = camera[:3, :3] @ (np.asarray(point, float)/1000)+camera[:3, 3]
+        return int(round(q[0]/q[2]*fx+cx)), int(round(q[1]/q[2]*fy+cy))
+    x, y, z = found['center']
+    a, (length, width) = math.radians(found['yaw']), found['size']
+    u, v = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
+    corners = [pixel([*(np.array([x, y])+su*u*length/2+sv*v*width/2), z]) for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    cv2.polylines(image, [np.array(corners, np.int32)], True, (0, 220, 0), 2)
+    cv2.circle(image, pixel([x, y, z]), 6, (0, 0, 255), -1)
+    return image
 
 
 @dataclass

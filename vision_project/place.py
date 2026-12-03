@@ -525,7 +525,7 @@ class Place:
         return bag
 
     def locate_basket(self, current_view=False):
-        """Update only the floor center; the taught view, interior dimensions and yaw are preserved."""
+        """Update the bag center (x, y, floor z) and yaw from the detected rectangle; the interior size is kept."""
         if not self.locate_client.wait_for_service(timeout_sec=5.):
             raise ValueError('Basket localization unavailable: worker /place/locate is not running')
         config = dict(vars(self.config))
@@ -543,8 +543,9 @@ class Place:
             raise ValueError(f'Basket localization failed: {response.message if response else "empty reply"}')
         found = json.loads(response.message)
         center = np.asarray(found['center'], float)
-        if center.shape != (3,) or not np.isfinite(center).all():
-            raise ValueError('Basket localization returned an invalid center')
+        yaw = float(found['yaw'])
+        if center.shape != (3,) or not np.isfinite(center).all() or not math.isfinite(yaw):
+            raise ValueError('Basket localization returned an invalid center/yaw')
         path = (USER_CONFIG.with_name('place_sim.json') if self.args.config is not None
                 and Path(self.args.config).name == 'place_sim.json' else USER_CONFIG)
         saved = json.loads(path.read_text()) if path.exists() else {}
@@ -554,15 +555,15 @@ class Place:
             if view.shape != (6,) or not np.isfinite(view).all():
                 raise ValueError('Basket localization returned invalid view joints')
             saved['view_joints'] = view.tolist()
-        saved.update(center=center.tolist(), basket_detection=found)
+        saved.update(center=center.tolist(), yaw=yaw, basket_detection=found)
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(saved, indent=2, ensure_ascii=False)+'\n')
         temporary.replace(path)
         if view is not None:
             self.config.view_joints = view.tolist()
-        self.config.center, self.located = center.tolist(), True
-        print(f'Basket center updated: {self.config.center} mm -> {path}', flush=True)
+        self.config.center, self.config.yaw, self.located = center.tolist(), yaw, True
+        print(f'Basket updated: center {self.config.center} mm, yaw {yaw:.1f} deg -> {path}', flush=True)
 
     def place(self, request, response):
         with self.lock:

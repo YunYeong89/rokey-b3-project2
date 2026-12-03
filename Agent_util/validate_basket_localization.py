@@ -1,4 +1,5 @@
 """Empty-basket geometry, shared-model service and configuration persistence; no ROS/device/weights."""
+import itertools
 import json
 from pathlib import Path
 import sys
@@ -39,52 +40,98 @@ stub('std_srvs'); stub('std_srvs.srv', Trigger=object)
 stub('sensor_msgs'); stub('sensor_msgs.msg', Image=object, CameraInfo=object, JointState=object)
 stub('cv_bridge', CvBridge=object)
 
-from vision_project.basket import basket_location
+from vision_project.basket import bag_rect, basket_location, norm_yaw
 from vision_project.model_loader import load_sam3
 from vision_project.place import Place, PlacePlanner, load_config
 from vision_project.robot import CameraGeometry, HOME_J
 from vision_project.worker import Worker
 
 
-def frame():
-    mask = np.zeros((80, 100), bool)
-    mask[20:60, 25:75] = True
-    depth = np.ones(mask.shape)
+def scene(center=(600., 50.), yaw=30., outer=(220., 170.), camera_offset=(0., 0.), handle=False):
+    """Synthetic top-down RGB-D of a box lined with a bag: floor 5 mm, rim 200 mm, table 0; camera 1 m above."""
+    height, width, f = 240, 320, 300.
+    k = (f, f, (width-1)/2, (height-1)/2)
+    pose = [center[0]+camera_offset[0], center[1]+camera_offset[1], 1000., 0., 180., 0.]
+    camera = CameraGeometry().base_camera(pose)
+    v, u = np.mgrid[:height, :width]
+    rays = np.stack([(u-k[2])/f, (v-k[3])/f, np.ones((height, width))], -1)
+    a = np.radians(yaw)
+
+    def local(depth):  # box frame (mm) where each pixel's ray meets the plane at this depth
+        xyz = ((rays*depth) @ camera[:3, :3].T+camera[:3, 3])*1000
+        dx, dy = xyz[..., 0]-center[0], xyz[..., 1]-center[1]
+        return dx*np.cos(a)+dy*np.sin(a), -dx*np.sin(a)+dy*np.cos(a)
+
+    def inside(depth, size, offset=0.):
+        x, y = local(depth)
+        return (abs(x-offset) <= size[0]/2) & (abs(y) <= size[1]/2)
+    rim = inside(.8, outer)
+    floor = inside(.995, (outer[0]-20, outer[1]-20))
+    depth = np.where(rim, np.where(floor, .995, .8), 1.)
+    mask = rim.copy()
+    if handle:  # thin bag handle lying on the table beside the box
+        mask |= inside(1., (80., 20.), outer[0]/2+40)
     result = SimpleNamespace(masks=mask[None], scores=np.array([.9]), prompts=np.array([0]))
-    config = SimpleNamespace(cell=5., support_tol=10., min_support_ratio=.7, yaw=0.,
-                             basket_prompts=['white bag'], center=None,
-                             view_joints=[0.]*6, size=[200., 200.], auto_locate=True, settle=0.)
-    return config, result, depth, (200., 200., 49.5, 39.5), [0., 0., 1000., 0., 180., 0.]
+    return result, depth, k, pose
+
+
+def frame():
+    config = load_config()
+    config.view_joints, config.settle = [0.]*6, 0.
+    return (config, *scene())
+
+
+def frames(depth):
+    """source.read: a new RGB-D frame with an increasing stamp on every call"""
+    stamps = itertools.count(11)
+    image = np.zeros((*depth.shape, 3), np.uint8)
+    return lambda timeout=1.: (1, next(stamps), (image, depth))
 
 
 class BasketTests(unittest.TestCase):
-    def test_horizontal_floor_center_and_raised_rim(self):
+    def test_rectangle_center_yaw_and_floor_from_the_bag_outline(self):
         config, raw, depth, k, pose = frame()
-        depth[20:23, 25:75] = .9
-        depth[57:60, 25:75] = .9
-        depth[20:60, 25:28] = .9
-        depth[20:60, 72:75] = .9
-        found = basket_location(raw, depth, k, pose, CameraGeometry(), config)
-        np.testing.assert_allclose(found['center'], [0., 0., 0.], atol=.1)
-        self.assertGreater(found['floor_support_ratio'], .7)
+        rect, mask = bag_rect(raw, depth, k, pose, CameraGeometry(), config)
+        self.assertAlmostEqual(rect['x'], 600., delta=4.)
+        self.assertAlmostEqual(rect['y'], 50., delta=4.)
+        self.assertAlmostEqual(rect['yaw'], 30., delta=2.)
+        self.assertAlmostEqual(rect['floor'], 5., delta=2.)
+        self.assertAlmostEqual(rect['height_mm'], 195., delta=5.)
+        self.assertGreater(rect['cover'], .95)
+        np.testing.assert_allclose(rect['seen_size_mm'], [220., 170.], atol=12.)
         self.assertIsNone(config.center)
 
-    def test_coordinate_uses_robot_base_frame_and_mm(self):
-        config, raw, depth, k, pose = frame()
-        pose[:3] = [600., 50., 1050.]
-        found = basket_location(raw, depth, k, pose, CameraGeometry(), config)
-        np.testing.assert_allclose(found['center'], [600., 50., 50.], atol=.1)
+    def test_handle_is_cut_and_long_side_sets_yaw(self):
+        config, *_ = frame()
+        for yaw in (-60., 0., 75.):
+            raw, depth, k, pose = scene(yaw=yaw, handle=True, camera_offset=(40., -30.))
+            rect, _ = bag_rect(raw, depth, k, pose, CameraGeometry(), config)
+            self.assertAlmostEqual(norm_yaw(rect['yaw']-yaw), 0., delta=2.)
+            self.assertLess(np.hypot(rect['x']-600., rect['y']-50.), 6.)
 
-    def test_no_mask_missing_depth_and_clutter_do_not_guess_a_floor(self):
+    def test_wrong_size_cut_off_or_unreadable_bag_is_rejected(self):
         config, raw, depth, k, pose = frame()
         empty = SimpleNamespace(masks=raw.masks[:0], scores=raw.scores[:0], prompts=raw.prompts[:0])
         with self.assertRaisesRegex(ValueError, 'no SAM3 basket mask'):
-            basket_location(empty, depth, k, pose, CameraGeometry(), config)
-        with self.assertRaisesRegex(ValueError, 'interior depth'):
-            basket_location(raw, np.zeros_like(depth), k, pose, CameraGeometry(), config)
-        depth[20:33, 25:75], depth[33:46, 25:75], depth[46:60, 25:75] = .8, .9, 1.
-        with self.assertRaisesRegex(ValueError, 'floor plane'):
-            basket_location(raw, depth, k, pose, CameraGeometry(), config)
+            bag_rect(empty, depth, k, pose, CameraGeometry(), config)
+        with self.assertRaisesRegex(ValueError, 'depth'):
+            bag_rect(raw, np.zeros_like(depth), k, pose, CameraGeometry(), config)
+        with self.assertRaisesRegex(ValueError, 'cm\\^2'):
+            bag_rect(*scene(outer=(100., 80.)), CameraGeometry(), config)
+        with self.assertRaisesRegex(ValueError, 'image border'):
+            bag_rect(*scene(camera_offset=(330., 0.)), CameraGeometry(), config)
+
+    def test_frames_are_combined_only_when_they_agree(self):
+        config, *_ = frame()
+        shot = dict(x=600., y=50., yaw=89., floor=5., score=.9, prompt_index=0)
+        found = basket_location([shot, dict(shot, x=604., yaw=-89.), dict(shot, x=598., yaw=90., floor=7.)], config)
+        self.assertEqual(found['center'], [600., 50., 5.])
+        self.assertAlmostEqual(abs(found['yaw']), 90., delta=.5)
+        self.assertEqual((found['shots'], found['frame'], found['size']), (3, 0, [200, 150]))
+        with self.assertRaisesRegex(ValueError, 'disagree'):
+            basket_location([shot, dict(shot, x=640.)], config)
+        with self.assertRaisesRegex(ValueError, 'disagree'):
+            basket_location([shot, dict(shot, yaw=60.)], config)
 
     def test_service_reuses_worker_segmenter_and_does_not_move_robot(self):
         config, raw, depth, k, pose = frame()
@@ -92,7 +139,7 @@ class BasketTests(unittest.TestCase):
         worker.job, worker.state, worker.node = None, 'idle', Mock()
         worker.node.get_clock.return_value.now.return_value.nanoseconds = 10
         worker.source = Mock()
-        worker.source.read.return_value = 1, 11, (np.zeros((*depth.shape, 3), np.uint8), depth)
+        worker.source.read.side_effect = frames(depth)
         worker.robot = Mock()
         worker.robot.pose.return_value = pose
         worker.robot.joints.return_value = config.view_joints
@@ -100,31 +147,38 @@ class BasketTests(unittest.TestCase):
         worker.pipeline = SimpleNamespace(segmenter=Mock(), geometry=CameraGeometry())
         worker.pipeline.segmenter.detect.return_value = raw
         worker.camera_intrinsics = lambda: k
-        response = worker.locate_basket(Message(command='locate_basket', payload=json.dumps(vars(config))), Message())
-        self.assertTrue(response.accepted, response.message)
-        np.testing.assert_allclose(json.loads(response.message)['center'], [0., 0., 0.], atol=.1)
+        with tempfile.TemporaryDirectory() as folder, patch.dict('os.environ', ROS_HOME=folder):
+            response = worker.locate_basket(Message(command='locate_basket', payload=json.dumps(vars(config))),
+                                            Message())
+            self.assertTrue(response.accepted, response.message)
+            found = json.loads(response.message)
+            self.assertTrue(Path(found['image']).is_file())
+        np.testing.assert_allclose(found['center'], [600., 50., 5.], atol=4.)
+        self.assertAlmostEqual(found['yaw'], 30., delta=2.)
+        self.assertEqual((found['shots'], found['size']), (3, [200, 150]))
         self.assertEqual(worker.pipeline.segmenter.detect.call_args.args[1], config.basket_prompts)
+        self.assertEqual(worker.pipeline.segmenter.detect.call_count, 3)  # one SAM3 call per frame
         worker.robot.move.assert_not_called()
         worker.job, worker.state = SimpleNamespace(kind='inventory'), 'inventory_count'
         self.assertFalse(worker.locate_basket(Message(command='locate_basket'), Message()).accepted)
-        self.assertEqual(worker.pipeline.segmenter.detect.call_count, 1)
+        self.assertEqual(worker.pipeline.segmenter.detect.call_count, 3)
         worker.job, worker.state = None, 'idle'
         worker.robot.call.return_value.status = 1
         response = worker.locate_basket(Message(command='locate_basket', payload=json.dumps(vars(config))), Message())
         self.assertFalse(response.accepted)
         self.assertIn('stationary', response.message)
-        self.assertEqual(worker.pipeline.segmenter.detect.call_count, 1)
+        self.assertEqual(worker.pipeline.segmenter.detect.call_count, 3)
         worker.robot.call.return_value.status = 0
         empty = SimpleNamespace(masks=raw.masks[:0], scores=raw.scores[:0], prompts=raw.prompts[:0])
         worker.pipeline.segmenter.detect.reset_mock()
-        worker.pipeline.segmenter.detect.side_effect = [empty, raw]
+        worker.pipeline.segmenter.detect.side_effect = [empty, raw, raw, raw]
         response = worker.locate_basket(Message(command='locate_basket', payload=json.dumps(vars(config))), Message())
         self.assertTrue(response.accepted, response.message)
-        self.assertEqual(worker.pipeline.segmenter.detect.call_count, 2)
-        retry = worker.pipeline.segmenter.detect.call_args
+        self.assertEqual(worker.pipeline.segmenter.detect.call_count, 4)
+        retry = worker.pipeline.segmenter.detect.call_args_list[1]
         self.assertEqual(retry.kwargs, dict(confidence=.3))
         self.assertEqual(retry.args[1], ['white bag'])
-        worker.pipeline.segmenter.detect.side_effect = [empty, empty]
+        worker.pipeline.segmenter.detect.side_effect = [empty]*10  # 5 frames x (prompt, lower confidence)
         with tempfile.TemporaryDirectory() as folder, patch.dict('os.environ', ROS_HOME=folder):
             response = worker.locate_basket(Message(command='locate_basket', payload=json.dumps(vars(config))), Message())
             self.assertFalse(response.accepted)
@@ -138,7 +192,7 @@ class BasketTests(unittest.TestCase):
         worker.job, worker.state, worker.node = None, 'idle', Mock()
         worker.node.get_clock.return_value.now.return_value.nanoseconds = 10
         worker.source = Mock()
-        worker.source.read.return_value = 1, 11, (np.zeros((*depth.shape, 3), np.uint8), depth)
+        worker.source.read.side_effect = frames(depth)
         worker.robot = Mock()
         worker.robot.pose.return_value = pose
         worker.robot.joints.return_value = [1., 2., 3., 4., 5., 6.]
@@ -164,7 +218,7 @@ class BasketTests(unittest.TestCase):
         node.args = SimpleNamespace(config=Path('resource/place_sim.json') if sim else None, motion_timeout=1.)
         node.config, node.located = config, False
         node.RobotCommand = SimpleNamespace(Request=Message)
-        found = dict(center=[600., 50., 5.], prompt='basket', score=.9, floor_support_ratio=.95,
+        found = dict(center=[600., 50., 5.], yaw=12.5, prompt='white bag', score=.9, cover=.97,
                      view_joints=[1., 2., 3., 4., 5., 6.])
         reply = Message(accepted=accepted, message=json.dumps(found) if accepted else 'no basket mask')
         node.locate_client = Mock()
@@ -179,9 +233,10 @@ class BasketTests(unittest.TestCase):
         with patch('vision_project.place.USER_CONFIG', path):
             node.locate_basket()
         saved = json.loads(path.read_text())
-        self.assertEqual(saved['center'], [600., 50., 5.])
-        for name, value in settings.items():
-            self.assertEqual(saved[name], value)
+        self.assertEqual((saved['center'], saved['yaw']), ([600., 50., 5.], 12.5))
+        for name in ('view_joints', 'size'):
+            self.assertEqual(saved[name], settings[name])
+        self.assertEqual(node.config.yaw, 12.5)
         self.assertTrue(node.located)
         self.assertEqual(node.config.center, saved['center'])
 

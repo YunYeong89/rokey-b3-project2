@@ -1,5 +1,16 @@
 # Implementation log
 
+## 2026-12-03 — Basket localization with the pickplace_sam2 (main) bag-rectangle method
+
+- `vision_project/basket.py`: replaced the floor-plane `basket_location` with a port of main's `pickplace_sam2/vision/bag.py`. SAM3.1 (`white bag`) gives the mask directly, replacing Grounding DINO box + SAM2.1 tiny, so no extra model is needed.
+  - `mask_points`: largest filled mask component -> base points of every mask pixel; floor z = median near the 10th percentile height; depth holes / readings below floor-25 mm or above `basket_max_height` take the nearest good depth (min readable `basket_min_depth`).
+  - `top_view` (4 mm grid, closing, handles thinner than `basket_handle` cut), `cut_off` (outline cut by the image border > `basket_max_cut` rejected), `fit_rect`: area check `basket_area_cm2`, center = area centroid, yaw = long side of the minimum-area rectangle (configured yaw below `basket_min_aspect`), `size` [long, short] rectangle nudged up to `basket_max_nudge` mm must be `basket_min_cover` inside.
+  - `bag_rect`: one frame, best-scoring passing mask. `basket_location(shots)`: median center/floor, 180-deg-symmetric mean yaw; frames must agree within `basket_max_spread` mm / `basket_max_turn` deg. `draw_rect`: check image.
+- `worker.py`: `/place/locate` takes `basket_shots` (3) fresh frames (up to 2 extra on failures), one SAM3 call per frame (fallback prompts / `basket_confidence` retry kept), saves `$ROS_HOME/vision_project/basket_last.jpg` (outline blue, rectangle green, center red); failures still save `basket_debug.jpg`.
+- `place.py`: a localization now stores the detected yaw with the center (x, y, floor z); size stays manual.
+- `resource/place.json`: main's thresholds as `basket_*` keys; `size` [200, 150] = box interior of main (outer 220 x 170). Not ported: distance limit from a taught center (the search views may find the bag anywhere) and main's reach check (prepare already checks the place path).
+- Checks: synthetic top-down box scenes (rim 200 mm, floor 5 mm, handle, rotations, border cut, small object, frame disagreement) in Agent_util/validate_basket_localization.py (20 OK); on the real bag-lined box photo (SAM3.1 0.99, assumed flat depth) the 200 x 150 rectangle lies 99.7% inside the outline along its long side. Not run on the robot.
+
 ## 2026-12-03 — Basket search lift 2.5x faster
 
 - The HOME -> HOME +150 mm base-Z lift before basket detection now runs `basket_search_lift_speed` (resource/place.json, 2.5) times faster: `ObservationRobot.move_path`/`start_spline` and `PlacePlanner.execute` take a `speed` time scale (spline vel x speed, acc x speed^2, so the whole profile takes 1/speed of the time). The transit to HOME and every other motion keep speed 1 (vel 15 deg/s, acc 5 deg/s^2); the lift runs at 37.5 deg/s, 31.25 deg/s^2.
