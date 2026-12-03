@@ -15,8 +15,9 @@ sys.modules['rclpy.callback_groups'].ReentrantCallbackGroup = object
 sys.modules['rclpy.utilities'].remove_ros_args = lambda argv: argv
 
 from vision_project import calibration
-from vision_project.basket import BasketMap, Item, Spot
-from vision_project.place import Place, PlacePlanner, load_config
+from vision_project.basket import BasketMap, Item, Placed, Spot
+from vision_project.place import (Place, PlacePlanner, box_mode, load_config, lying_item, lying_options, release_options,
+                                   release_width, upright_fits)
 from vision_project.robot import CameraGeometry, HOME_J, home_lift, pose_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,6 +97,117 @@ class PlaceTests(unittest.TestCase):
         self.assertFalse(any(np.array_equal(path, plan.descent) or np.array_equal(path, plan.descent[::-1])
                              for path in calls))
 
+    def test_ways_follow_main_bag_ways(self):
+        config = load_config()
+        config.center, config.yaw = [450., 0., 0.], 0.
+        node = object.__new__(Place)
+        node.config = config
+        cola, spam = Item('cola', 370., 66., 66., 122.), Item('spam_can', 340., 100., 55., 85.)
+        # 200 x 150 opening: the level gripper (fingertip to wrist ~310 mm) never fits inside
+        self.assertFalse(upright_fits(config, cola))
+        self.assertEqual([mode for mode, _ in node.ways(cola)], ['lying', 'drop'])
+        self.assertEqual(node.ways(cola)[0][1], Item('cola', 370., 122., 66., 66., side_grasp=False))
+        self.assertEqual([mode for mode, _ in node.ways(spam)], ['drop'])
+        config.size = [700., 600.]
+        self.assertTrue(upright_fits(config, cola))
+        self.assertEqual([mode for mode, _ in node.ways(cola)], ['upright'])
+
+    def test_lying_release_turns_the_gripper_down_and_lays_the_can_along_the_spot(self):
+        config, bag, item, held, spot = setup(23.)
+        for rotated in (False, True):
+            spot.rotated = rotated
+            axis = np.radians(config.yaw+(90. if rotated else 0.))
+            support = config.center[2]+23.+config.release_clearance
+            for drop, pose in lying_options(config, spot, item, held):
+                R = pose_matrix(*pose)[:3, :3]
+                np.testing.assert_allclose(R[:, 2], [0., 0., -1.], atol=1e-9)
+                self.assertAlmostEqual(abs(R[:, 1] @ [np.cos(axis), np.sin(axis), 0.]), 1., places=9)
+                # held item center (scene model): TCP + (height/2 - grasp_height) y - center_offset z
+                center = np.asarray(pose[:3])+(item.height/2-held.grasp_height)*R[:, 1]-held.center_offset*R[:, 2]
+                np.testing.assert_allclose(center, [spot.x, spot.y, support+item.width/2+drop], atol=1e-6)
+                # fingertips (TCP) 47 mm past the can center: never below the support, the can drops 14 mm
+                self.assertAlmostEqual(pose[2], support)
+                self.assertAlmostEqual(drop, held.center_offset-item.width/2)
+
+    def test_lying_plan_from_the_carry_start(self):
+        from vision_project.robot import home_lift
+        config, bag, item, held, _ = setup()
+        planner = PlacePlanner(config, CameraGeometry(calibration.load()))
+        spot = bag.find_spot(lying_item(item))
+        plan = planner.plan(bag, spot, item, held, home_lift(planner.tf)[-1], 'lying')
+        self.assertIsNotNone(plan, planner.last_contact)
+        self.assertEqual(plan.mode, 'lying')
+        tcp = planner.tf.base_tcp(plan.descent[-1]) @ planner.tf.pinch_controller
+        np.testing.assert_allclose(tcp[:3, 2], [0., 0., -1.], atol=.01)
+        top = planner.tf.base_tcp(plan.transfer[-1]) @ planner.tf.pinch_controller
+        self.assertGreater(top[2, 3]*1000, config.center[2]+config.wall_height)  # above the rim before the push
+
+    def test_drop_release_clears_the_rim_when_the_gripper_leaves_the_opening(self):
+        config, bag, item, held, spot = setup()
+        config.wall_height = 200.
+        for drop, pose in release_options(config, bag, spot, item, held):
+            self.assertGreaterEqual(pose[2], config.center[2]+200.+config.gripper_below+config.rim_margin-1e-6)
+            self.assertGreater(drop, 100.)
+
+    def test_nothing_stacks_on_one_lying_can_but_bridges_two(self):
+        config, *_ = setup()
+        light = Item('snack_bag', 60., 150., 100., 50.)
+        can = dict(du=132., dv=76., base=0., top=66., weight=370., fragile=False, stackable=False)
+        x, y = np.meshgrid(np.arange(-150, 150, 2.5), np.arange(430, 670, 2.5))
+        points = np.c_[x.ravel(), y.ravel(), np.full(x.size, config.center[2])]
+        for placed, allowed in (([Placed('cola', -40., 550., **can)], False),
+                                ([Placed('cola', -40., 512., **can), Placed('cola', -40., 588., **can)], True)):
+            one = BasketMap(points, config, placed=placed)
+            area = np.any([one._footprint_mask(p.x, p.y, p.du, p.dv) for p in placed], axis=0)
+            ii, jj = np.nonzero(area)
+            a, b = int(ii.min()), int(jj.min())
+            self.assertEqual(one._stack_allowed(light, a, b, ii.max()-a+1, jj.max()-b+1, 66.), allowed)
+            config.bridge_on_lying = False
+            self.assertFalse(one._stack_allowed(light, a, b, ii.max()-a+1, jj.max()-b+1, 66.))
+            config.bridge_on_lying = True
+
+    def test_moves_a_bag_object_to_make_room_unless_disabled(self):
+        config, *_ = setup()
+        u, v = np.meshgrid(np.arange(-150, 150, 2.5), np.arange(-120, 120, 2.5))
+        z = np.where((abs(u) < 30) & (abs(v) < 30), 80., 0.)
+        bag = BasketMap(np.c_[u.ravel(), v.ravel()+550., z.ravel()+config.center[2]], config)
+        big = Item('box', 300., 200., 150., 50.)
+        self.assertEqual(len(bag.objects), 1)
+        self.assertTrue(bag.objects[0].movable, bag.objects[0].reason)
+        self.assertIsNone(bag.find_spot(big))
+        plan = bag.plan(big)
+        self.assertIsNotNone(plan.spot)
+        self.assertEqual(len(plan.moves), 1)
+        self.assertGreaterEqual(np.hypot(plan.moves[0].dest_x-bag.objects[0].x, plan.moves[0].dest_y-bag.objects[0].y),
+                                config.min_move_dist)
+        bag.allow_moves = False
+        self.assertIsNone(bag.plan(big).spot)
+
+    def test_rigid_box_hand_must_keep_clear_of_the_walls(self):
+        config, bag, item, held, _ = setup()
+        self.assertTrue(box_mode(config))  # sim box rim 75 mm >= box_wall_min
+        planner = PlacePlanner(config, CameraGeometry(calibration.load()))
+        width = release_width(config, item.width)
+        middle = Spot(0., 550., 0, 0, 0, 0, 0., 132., 76., False)
+        wall = Spot(0., 550.+config.size[1]/2-25., 0, 0, 0, 0, 0., 132., 76., False)
+        self.assertTrue(any(planner.hand_fits(pose, width) for _, pose in lying_options(config, middle, item, held)))
+        self.assertFalse(any(planner.hand_fits(pose, width) for _, pose in lying_options(config, wall, item, held)))
+
+    def test_prepare_tries_each_way_and_reserves_the_mode(self):
+        config, bag, item, held, _ = setup()
+        node = object.__new__(Place)
+        node.lock, node.config, node.placed, node.reserved, node.located = Lock(), config, [], None, True
+        node.scan, node.move_empty, node.planner = (lambda: bag), Mock(), Mock()
+        node.item = lambda pid: item
+        node.reachable = Mock(side_effect=lambda bag, spot, item, mode: None if mode == 'lying' else 'plan')
+        reply = node.prepare(SimpleNamespace(product_id='cola', new_bag=False), SimpleNamespace())
+        self.assertTrue(reply.success, reply.message)
+        self.assertEqual(reply.mode, 'drop')
+        self.assertEqual(node.reserved[3], 'drop')
+        modes = [call.kwargs['mode'] for call in node.reachable.call_args_list]
+        self.assertEqual((modes[0], modes[-1]), ('lying', 'drop'))
+        self.assertLessEqual(modes.count('lying'), config.place_tries)  # unreachable spots are banned, then drop
+
     def test_mid_transfer_collision_is_detected_with_clear_endpoints(self):
         from vision_project.planning import PlanningScene
         config, bag, item, held, spot = setup()
@@ -146,8 +258,8 @@ class PlaceTests(unittest.TestCase):
     def test_no_motion_or_release_without_a_complete_plan(self):
         config, bag, item, held, spot = setup()
         node = object.__new__(Place)
-        node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag)
-        node.robot, node.planner, node.release = Mock(), Mock(), Mock()
+        node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag, 'drop')
+        node.robot, node.planner, node.gripper = Mock(), Mock(), Mock()
         node.planner.last_contact = []
         node.robot.joints.return_value = HOME_J
         node.item = lambda pid: item
@@ -157,13 +269,13 @@ class PlaceTests(unittest.TestCase):
         self.assertTrue(reply.holding)
         self.assertIn('No collision-free place path', reply.message)
         node.planner.execute.assert_not_called()
-        node.release.assert_not_called()
+        node.gripper.assert_not_called()
 
     def test_execution_failure_never_starts_an_unplanned_retreat(self):
         config, bag, item, held, spot = setup()
         node = object.__new__(Place)
-        node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag)
-        node.robot, node.planner, node.release = Mock(), Mock(), Mock()
+        node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag, 'drop')
+        node.robot, node.planner, node.gripper = Mock(), Mock(), Mock()
         node.robot.joints.return_value = HOME_J
         node.item = lambda pid: item
         node.reachable = Mock(return_value=SimpleNamespace(pose=[0]*6, drop=0.,
@@ -173,7 +285,7 @@ class PlaceTests(unittest.TestCase):
         reply = node.place(held, SimpleNamespace())
         self.assertTrue(reply.holding)
         self.assertFalse(reply.at_home)
-        node.release.assert_not_called()
+        node.gripper.assert_not_called()
         node.robot.move.assert_not_called()
         node.robot.move_line.assert_not_called()
 
@@ -202,15 +314,15 @@ class PlaceTests(unittest.TestCase):
                 np.testing.assert_allclose(pose, self.pose(), atol=.001)
 
         node = object.__new__(Place)
-        node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag)
+        node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag, 'drop')
         node.planner, node.robot, node.placed = planner, Robot(), []
-        node.item, node.release = lambda pid: item, Mock()
+        node.item, node.gripper = lambda pid: item, Mock()
         reply = node.place(held, SimpleNamespace())
         self.assertTrue(reply.success, reply.message)
         self.assertFalse(reply.holding)
         self.assertTrue(reply.at_home)
         self.assertEqual(len(node.robot.paths), 4)
-        node.release.assert_called_once_with(held.face_width)
+        node.gripper.assert_called_once_with(release_width(config, held.face_width))  # rigid sim box: face + 10 mm
         np.testing.assert_allclose(node.robot.q, np.radians(HOME_J))
         self.assertIsNone(node.reserved)
         self.assertEqual(len(node.placed), 1)

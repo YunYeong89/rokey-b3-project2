@@ -3,11 +3,14 @@
 봉투 안을 격자로 나눠 칸마다 높이(바닥 기준)를 잰다: 바닥보다 occupied_height 이상 = 물건, 깊이 없음 = 모름
 (단, 카메라와 그 바닥 사이를 물건이 가로막는 칸은 가려진 바닥으로 보고 비었다고 취급).
 상품 자리(크기 + 안전 여유)를 봉투 가로/세로 두 방향으로 찾는다: 받침면 = 자리 안 가장 높은 곳,
-그 높이 근처 칸이 min_support_ratio 이상, 받침면 + 상품 높이 <= fill_limit, 깨지기 쉬운 물건 · 더 가벼운 물건 위에는
-쌓지 않음 -> 낮은 받침면, 로봇에 가까운 자리, 구석 순서. 상품은 정면(수평)으로 쥐고 넣으므로 둘레 손가락 자리
-검사와 안 물건 옮기기는 없음 (그리퍼 몸통은 place.py가 검사).
+그 높이 근처 칸이 min_support_ratio 이상, 받침면 + 상품 높이 <= fill_limit, 깨지기 쉬운 물건 · 더 가벼운 물건 위,
+눕힌 캔 위(나란히 누운 두 개 사이 홈은 bridge_on_lying)에는 쌓지 않음 -> 낮은 받침면, 로봇에 가까운 자리, 구석 순서.
+fits(item, spot)가 있으면 그 자리만 (단단한 상자: 손이 벽에 안 닿는 자리, place.py).
+자리가 없으면 옮겨도 되는 물건(그리퍼로 잡히는 폭, 직사각형 모양, 고른 높이, 쌓인 물건 아님)을 작은 것부터 바닥의 다른
+자리로 옮긴다고 가정해 보고, 상품 자리가 생기는 첫 경우를 Plan(spot, moves)로 (allow_moves=False면 옮기지 않음).
+위에서 손가락이 내려오는 상품(눕힌 캔, side_grasp=False)은 자리 둘레 finger_clearance 띠가 손가락 끝보다 낮아야 함.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 import cv2
@@ -151,7 +154,7 @@ def bag_rect(detections, depth, intrinsics, pose, geometry, config):
         except ValueError as error:
             failures.append(str(error))
             continue
-        rect.update(floor=floor, height_mm=round(float(np.percentile(points[:, 2]-floor, 90)), 1),
+        rect.update(floor=floor, height_mm=round(float(np.percentile(points[:, 2]-floor, 98)), 1),  # rim
                     depth_ratio=round(ratio, 3), score=round(float(detections.scores[index]), 4),
                     prompt_index=int(detections.prompts[index]))
         return rect, mask
@@ -206,6 +209,7 @@ class Item:
     width: float    # 짧은 수평 변
     height: float
     fragile: bool = False
+    side_grasp: bool = True  # 정면(수평)으로 쥔 그대로 놓음 — 손가락이 위에서 둘레로 내려오지 않음 (눕힌 캔은 False)
 
 
 @dataclass
@@ -220,6 +224,7 @@ class Placed:
     top: float
     weight: float
     fragile: bool
+    stackable: bool = True  # 위에 쌓아도 되는지 (눕힌 캔은 굴러서 안 됨)
 
 
 @dataclass
@@ -236,7 +241,40 @@ class Spot:
     rotated: bool     # False: 상품 긴 변이 봉투 가로(u) / True: 세로(v)
 
 
+@dataclass
+class BasketObject:
+    """봉투 안 물건 덩어리 (깊이로 찾은 것 — 무슨 상품인지는 모름)"""
+    index: int
+    mask: np.ndarray
+    x: float          # 중심 base 좌표 (mm)
+    y: float
+    top: float        # 바닥에서 윗면까지 높이 (mm)
+    yaw: float        # 긴 변 방향 (base 기준 deg)
+    bbox: tuple       # (i0, i1, j0, j1) 격자, 끝 포함
+    length: float = 0.
+    width: float = 0.
+    movable: bool = True
+    reason: str = ''  # 옮기지 않는 이유
+
+
+@dataclass
+class Move:
+    obj: BasketObject
+    dest_x: float
+    dest_y: float
+    dest_bbox: tuple
+
+
+@dataclass
+class Plan:
+    spot: Spot = None
+    moves: list = field(default_factory=list)
+
+
 class BasketMap:
+    fits = None         # fits(item, spot) -> bool: 이 자리만 (단단한 상자: 손이 벽에 안 닿는 자리)
+    allow_moves = True  # 단단한 상자에서는 안의 물건을 옮겨 자리를 만들지 않음
+
     def __init__(self, points, config, camera=None, placed=()):
         """points: base 좌표 점 (N, 3) mm, camera: 촬영 때 카메라 위치 (mm), placed: [Placed]"""
         self.c = config
@@ -283,10 +321,56 @@ class BasketMap:
         if m > 0:
             self.edge[:m, :] = self.edge[-m:, :] = self.edge[:, :m] = self.edge[:, -m:] = True
         self.occupied &= ~self.edge
+        self.objects = self._find_objects()
+        self.shadow = self._occluded_floor()
+        self.unknown &= ~self.shadow
+        self._mark_stacks()
+
+    def _footprint_mask(self, x, y, du, dv):
+        """base 중심 (x, y), 봉투 가로 du · 세로 dv 직사각형이 덮는 칸"""
+        u, v = self._to_uv(np.array([[x, y]]))[0]
+        i0 = int(np.floor((u-du/2+self.length/2)/self.cell))
+        j0 = int(np.floor((v-dv/2+self.width/2)/self.cell))
+        mask = np.zeros((self.nu, self.nv), bool)
+        mask[max(0, i0):max(0, i0+int(np.ceil(du/self.cell))), max(0, j0):max(0, j0+int(np.ceil(dv/self.cell)))] = True
+        return mask
+
+    def _mark_stacks(self):
+        """우리가 쌓은 물건이 걸친 덩어리는 옮기지 않는다 (위 물건만 집히거나 아래가 무너질 수 있음)"""
+        for p in self.placed:
+            if p.base <= self.c.occupied_height:
+                continue
+            area = self._footprint_mask(p.x, p.y, p.du, p.dv)
+            for o in self.objects:
+                if o.movable and (o.mask & area).any():
+                    o.movable, o.reason = False, 'stacked (placed on top of each other)'
+
+    def _find_objects(self):
+        """물건 덩어리 (작은 덩어리는 잡음으로 지움) — 크기 · 방향은 가장 꼭 감싸는 직사각형"""
         labels, count = ndimage.label(self.occupied, structure=np.ones((3, 3)))
-        sizes = np.bincount(labels.ravel(), minlength=count+1)
-        self.occupied &= sizes[labels] >= self.c.min_object_area/self.cell**2  # 작은 덩어리는 잡음
-        self.unknown &= ~self._occluded_floor()
+        objects = []
+        for k in range(1, count+1):
+            mask = labels == k
+            if mask.sum() < self.c.min_object_area/self.cell**2:
+                self.occupied &= ~mask
+                continue
+            ii, jj = np.nonzero(mask)
+            x, y = self._to_xy((ii.mean()+.5)*self.cell-self.length/2, (jj.mean()+.5)*self.cell-self.width/2)
+            _, (rw, rh), angle = cv2.minAreaRect(np.stack([ii, jj], axis=1).astype(np.float32))
+            length, width = float(max(rw, rh)+1)*self.cell, float(min(rw, rh)+1)*self.cell
+            fill = mask.sum()*self.cell**2/(length*width)
+            heights = self.height[mask]
+            spread = float(np.percentile(heights, 90)-np.percentile(heights, 10))
+            reason = (f'short side {width:.0f} mm > gripper {self.c.gripper_max_grasp:g} mm'
+                      if width > self.c.gripper_max_grasp else
+                      f'not rectangular (fill {fill:.0%}), several objects may touch' if fill < self.c.min_fill_ratio else
+                      f'top heights differ by {spread:.0f} mm, objects of different height may touch'
+                      if spread > self.c.max_height_spread else '')
+            objects.append(BasketObject(len(objects)+1, mask, float(x), float(y), float(np.percentile(heights, 90)),
+                                        (angle if rw >= rh else angle+90.)+self.c.yaw,
+                                        (int(ii.min()), int(ii.max()), int(jj.min()), int(jj.max())),
+                                        length, width, not reason, reason))
+        return objects
 
     def heights_at(self, xs, ys):
         """base 점들의 칸 높이 (바닥 기준 mm). 봉투 밖 점은 NaN, 모르는 칸은 0"""
@@ -360,8 +444,19 @@ class BasketMap:
         on_floor = base <= c.occupied_height
         base = np.where(on_floor, 0., base)
         support = np.where(on_floor, 1., (core >= (base-c.support_tol)[..., None, None]).sum(axis=(-2, -1))/(cu*cv))
+        r = 0 if item.side_grasp else int(math.ceil(c.finger_clearance/self.cell))  # 둘레 손가락 자리 칸 수
+        ring = np.zeros_like(base)
+        if r:  # 자리 바깥 r 칸 띠의 가장 높은 곳 (봉투 밖은 0 — 비닐 벽은 밀림)
+            padded = np.pad(np.where(np.isnan(grid), 0., grid), r)
+            ni, nj = core.shape[:2]
+            rows, cols = windows(padded, (r, cv+2*r)), windows(padded, (cu, r))
+            ring = np.maximum.reduce([rows[:ni, :nj].max(axis=(-2, -1)), rows[cu+r:cu+r+ni, :nj].max(axis=(-2, -1)),
+                                      cols[r:r+ni, :nj].max(axis=(-2, -1)),
+                                      cols[r:r+ni, cv+r:cv+r+nj].max(axis=(-2, -1))])
+        finger_tip = base+item.height-c.pick_depth+c.drop_clearance  # 놓을 때 손가락 끝 높이
         ok = ((unknown <= c.max_unknown_ratio*cu*cv) & (support >= c.min_support_ratio)
-              & (base+item.height <= self.fill_limit) & (on_floor | c.stacking))
+              & (base+item.height <= self.fill_limit) & (on_floor | c.stacking)
+              & (ring <= np.maximum(finger_tip-c.finger_safety, 0.)+1e-6))
         inside = np.zeros_like(ok)
         inside[m:self.nu-m-cu+1, m:self.nv-m-cv+1] = True
         i0, j0 = np.nonzero(ok & inside)
@@ -375,27 +470,69 @@ class BasketMap:
             a, b = int(i0[k]), int(j0[k])
             if not self._stack_allowed(item, a, b, cu, cv, float(base[a, b])):
                 continue
-            return (float(level[k]), float(near[k]), int(corner[k])), Spot(
-                float(sx[k]), float(sy[k]), a, b, cu, cv, float(base[a, b]), cu*self.cell, cv*self.cell, rotated)
+            spot = Spot(float(sx[k]), float(sy[k]), a, b, cu, cv, float(base[a, b]), cu*self.cell, cv*self.cell, rotated)
+            if self.fits is not None and not self.fits(item, spot):
+                continue
+            return (float(level[k]), float(near[k]), int(corner[k])), spot
         return None
 
     def _stack_allowed(self, item, a, b, cu, cv, base):
-        """받침이 되는 넣은 물건 중 깨지기 쉬운 것(아주 가벼운 상품은 예외) / 더 가벼운 것이 있으면 안 됨"""
+        """받침이 되는 넣은 물건 중 깨지기 쉬운 것(아주 가벼운 상품은 예외) / 더 가벼운 것이 있으면 안 됨.
+        눕힌 캔(굴러감) 위는 bridge_on_lying이고 나란히 누운 두 개 이상의 사이 홈에 걸칠 때만."""
         if base <= self.c.occupied_height or not self.placed:
             return True
         area = np.zeros((self.nu, self.nv), bool)
         area[a:a+cu, b:b+cv] = True
+        supports = []
         for p in self.placed:
-            u, v = self._to_uv(np.array([[p.x, p.y]]))[0]
-            i0 = int(np.floor((u-p.du/2+self.length/2)/self.cell))
-            j0 = int(np.floor((v-p.dv/2+self.width/2)/self.cell))
-            under = np.zeros_like(area)
-            under[max(0, i0):max(0, i0+int(np.ceil(p.du/self.cell))),
-                  max(0, j0):max(0, j0+int(np.ceil(p.dv/self.cell)))] = True
-            if abs(p.top-base) > self.c.support_tol+10 or not (under & area).any():
+            if abs(p.top-base) > self.c.support_tol+10 or not (self._footprint_mask(p.x, p.y, p.du, p.dv) & area).any():
                 continue
             if p.fragile and item.weight > self.c.fragile_top_max_g:
                 return False
             if self.c.no_heavier_on_lighter and p.weight < item.weight:
                 return False
+            supports.append(p)
+        if any(not p.stackable for p in supports):
+            return bool(self.c.bridge_on_lying) and len(supports) >= 2
         return True
+
+    def _candidates(self, occupied, fu, fv):
+        """fu x fv 칸이 비어 있는 자리 (i0, j0) — 구석에 가까운 순서"""
+        m = self.margin
+        if fu > self.nu-2*m or fv > self.nv-2*m:
+            return np.empty((0, 2), int)
+
+        def window_sum(a):
+            s = np.pad(a.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+            return s[fu:, fv:]-s[:-fu, fv:]-s[fu:, :-fv]+s[:-fu, :-fv]
+        ok = ((window_sum((occupied | self.edge).astype(np.int32)) == 0)
+              & (window_sum(self.unknown.astype(np.int32)) <= self.c.max_unknown_ratio*fu*fv))
+        i0, j0 = np.nonzero(ok)
+        score = (np.minimum(i0-m, self.nu-m-(i0+fu))+np.minimum(j0-m, self.nv-m-(j0+fv)))*10000+i0*100+j0
+        order = np.argsort(score, kind='stable')
+        return np.stack([i0[order], j0[order]], axis=1)
+
+    def plan(self, item):
+        """item을 넣을 계획 -> Plan(spot, moves): 바로 넣을 수 있으면 moves 없음, 방법이 없으면 spot=None"""
+        grid = self.height_grid()
+        spot = self.find_spot(item, grid)
+        if spot or not self.allow_moves:
+            return Plan(spot)
+        mc = int(math.ceil(self.c.gripper_clearance/self.cell))
+        for obj in sorted((o for o in self.objects if o.movable), key=lambda o: int(o.mask.sum())):  # 작은 것부터
+            without = grid.copy()
+            without[obj.mask] = 0.
+            i0, i1, j0, j1 = obj.bbox
+            bu, bv = i1-i0+1, j1-j0+1
+            for wi, wj in self._candidates(self.occupied & ~obj.mask, bu+2*mc, bv+2*mc):  # 옮길 곳은 바닥의 빈자리
+                di, dj = int(wi)+mc, int(wj)+mc
+                if math.hypot(di-i0, dj-j0)*self.cell < self.c.min_move_dist:
+                    continue
+                after = without.copy()
+                after[max(0, di-1):di+bu+1, max(0, dj-1):dj+bv+1] = obj.top  # 칸 걸침 차이로 한 칸 넓게
+                spot = self.find_spot(item, after)
+                if spot:
+                    du, dv = (di-i0)*self.cell, (dj-j0)*self.cell
+                    c, s = math.cos(self.yaw), math.sin(self.yaw)
+                    return Plan(spot, [Move(obj, obj.x+du*c-dv*s, obj.y+du*s+dv*c, (di, di+bu-1, dj, dj+bv-1))])
+        return Plan(None)

@@ -5,11 +5,15 @@ auto_locate이면 새 빈 바구니의 바닥 중심을 worker의 SAM3.1로 인�
 auto_locate=false이면 티칭한 고정 중심을 사용합니다 (resource/place.json, $ROS_HOME/vision_project/place.json이 덮어씀):
   ros2 run vision_project place --teach view     # 지금 관절 = 봉투 촬영 자세 (카메라가 봉투 바로 위에서 내려다봄)
   ros2 run vision_project place --teach center   # 지금 TCP = 봉투 바닥 중심 (TCP 끝을 바닥 가운데에)
-prepare (HOME_J, 빈 그리퍼): 봉투 촬영 자세에서 깊이 -> 높이 지도 -> 평소 채움 높이, 없으면 최대 높이까지 자리 -> HOME_J.
-item (HOME_J + 150 mm, 쥔 채): 자리 위 운반 높이 -> 수직으로 내려 받침면 위 release_clearance에서 RG2 열기 -> 위로 ->
-  출발 자세 (HOME_J를 base Z로 150 mm 올린 자세, robot.home_lift).
-  정면으로 쥔 그대로(수평) 놓고, 그리퍼 몸통 아래에 봉투 안 물건이 있으면 그만큼 위에서 놓습니다(떨어뜨림).
-  운반 · 하강 · 복귀를 충돌 검사한 관절 경로로 실행합니다. 동작이 실패하면 그리퍼를 열지 않고 holding.
+prepare (HOME_J, 빈 그리퍼): 봉투 촬영 자세에서 깊이 -> 높이 지도 -> 넣는 방법(main bag_ways)마다 평소 채움 높이,
+  없으면 최대 높이까지 자리 (자리가 없으면 안의 물건을 옮겨 자리를 만듦, 단단한 상자 제외) -> HOME_J.
+  넣는 방법: upright = 세운 채 수평 그리퍼(손가락 끝~손목)가 입구 안에 다 들어갈 때 / lying = lay_down 상품(캔 음료,
+  컵라면)을 그리퍼를 아래로 돌려 눕혀서 / drop = 수평 그대로, 그리퍼 몸통이 테두리(wall_height)를 넘으면 그 위에서 놓기.
+  wall_height >= box_wall_min이면 단단한 상자: 놓는 자세에서 손이 벽과 box_hand_margin 이상 떨어진 자리만, 조금만 벌려 놓고,
+  안의 물건은 옮기지 않음 (main box_walls). wall_height는 바구니 인식에서 잰 테두리 높이 (wall_from_detection).
+item (HOME_J + 150 mm, 쥔 채): 자리 위 운반 높이(테두리 · 안 물건 위) -> 수직으로 내려 놓는 자세에서 RG2 열기 -> 위로 ->
+  출발 자세 (HOME_J를 base Z로 150 mm 올린 자세, robot.home_lift). 자리 위까지의 운반과 복귀는 충돌 검사한 관절
+  경로, 밀어 넣는 수직 구간은 검사하지 않음. 동작이 실패하면 그리퍼를 열지 않고 holding.
 """
 import argparse
 import json
@@ -20,6 +24,7 @@ import sys
 from threading import Lock
 import time
 from types import SimpleNamespace
+import warnings
 
 import numpy as np
 import rclpy
@@ -53,10 +58,69 @@ def level_pose(xyz, direction):
     return [float(v) for v in xyz]+angles.tolist()
 
 
+def down_pose(xyz, jaw_deg):
+    """그리퍼가 아래를 향하고 손가락이 jaw_deg(base 수평 각도) 방향으로 닫히는 controller 자세 (TCP x = 닫힘, z = 아래)"""
+    a = math.radians(jaw_deg)
+    x, z = np.array([math.cos(a), math.sin(a), 0.]), np.array([0., 0., -1.])
+    with warnings.catch_warnings():  # straight down is the ZYZ singularity; the angles still give this rotation
+        warnings.simplefilter('ignore', UserWarning)
+        angles = Rotation.from_matrix(np.column_stack([x, np.cross(z, x), z])).as_euler('ZYZ', degrees=True)
+    return [float(v) for v in xyz]+angles.tolist()
+
+
+def box_mode(c):
+    """단단한 상자 (main BOX_WALL_HEIGHT > 0): 테두리가 box_wall_min 이상"""
+    return getattr(c, 'wall_height', 0.) >= c.box_wall_min
+
+
+def release_width(c, face_width):
+    """놓을 때 벌리는 폭 (mm): 단단한 상자 안에서는 조금만 (다 벌리면 벽에 닿음)"""
+    return min(110., face_width+(c.box_release_open if box_mode(c) else c.release_open))
+
+
+def to_uv(c, xy):
+    a = math.radians(c.yaw)
+    d = np.asarray(xy, float).reshape(-1, 2)-np.asarray(c.center[:2])
+    return np.stack([d[:, 0]*math.cos(a)+d[:, 1]*math.sin(a), -d[:, 0]*math.sin(a)+d[:, 1]*math.cos(a)], axis=1)
+
+
+def footprint(c, tcp, d, width):
+    """수평 그리퍼를 위에서 본 점들 (손가락 끝 ~ 플랜지 직사각형 + 손목 원), base mm (N, 2) (main gripper_points)"""
+    half = max(c.gripper_half_width, width/2+15.)
+    along, across = np.meshgrid(np.arange(-c.gripper_length, max(width/2, 15.)+.1, 10.), np.arange(-half, half+.1, 10.))
+    ring = np.linspace(0, 2*math.pi, 24, endpoint=False)
+    local = np.r_[np.c_[along.ravel(), across.ravel()],
+                  np.c_[-c.gripper_length+c.wrist_radius*np.cos(ring), c.wrist_radius*np.sin(ring)],
+                  np.c_[-c.gripper_length+c.wrist_radius/2*np.cos(ring), c.wrist_radius/2*np.sin(ring)]]
+    side = np.array([-d[1], d[0]])
+    return np.asarray(tcp, float)+local[:, :1]*d+local[:, 1:]*side
+
+
+def in_opening(c, xy):
+    """모든 점이 봉투 입구 안 (테두리에서 rim_margin)"""
+    uv = to_uv(c, xy)
+    return bool(((abs(uv[:, 0]) <= c.size[0]/2-c.rim_margin) & (abs(uv[:, 1]) <= c.size[1]/2-c.rim_margin)).all())
+
+
+def upright_fits(c, item):
+    """세운 채 수평 그리퍼가 입구 안에 다 들어가는 자리 · 방향이 빈 봉투에 하나라도 있는지 (main front_grasp.upright_fits)"""
+    a = math.radians(c.yaw)
+    for u in np.arange(-c.size[0]/2, c.size[0]/2+1, 20.):
+        for v in np.arange(-c.size[1]/2, c.size[1]/2+1, 20.):
+            tcp = np.asarray(c.center[:2])+[u*math.cos(a)-v*math.sin(a), u*math.sin(a)+v*math.cos(a)]
+            for turn in a+np.radians(np.arange(0, 360, 45)):
+                d = np.array([math.cos(turn), math.sin(turn)])
+                if (c.wrist_reach[0] <= np.linalg.norm(tcp-c.gripper_length*d) <= c.wrist_reach[1]
+                        and in_opening(c, footprint(c, tcp, d, item.width))):
+                    return True
+    return False
+
+
 def release_options(c, bag, spot, item, held):
-    """정면으로 쥔 상품을 spot에 놓는 controller 자세 후보 [(떨어뜨리는 높이 mm, 자세)] — 덜 떨어뜨리는 순서.
-    상품 중심이 spot 중심, 바닥이 받침면 위 release_clearance가 되게 TCP를 두고, 그리퍼 몸통(TCP ~ 플랜지 · 손목)
-    아래 봉투 안 물건(자기 자리 제외)보다 gripper_below + rim_margin 위로 올림. 플랜지가 wrist_reach 밖인 방향은 뺌."""
+    """정면으로 쥔 상품을 수평 그대로 spot에 놓는 controller 자세 후보 [(떨어뜨리는 높이 mm, 자세)] — 덜 떨어뜨리는 순서
+    (main front_grasp.bag_release). 상품 중심이 spot 중심, 바닥이 받침면 위 release_clearance가 되게 TCP를 두고,
+    그리퍼 몸통(손가락 끝 ~ 플랜지 · 손목) 아래 봉투 안 물건(자기 자리 제외)보다 gripper_below + rim_margin 위로,
+    몸통이 입구 밖으로 나가면(upright가 아니면) 테두리(wall_height) 위로 올림 (drop). 플랜지가 wrist_reach 밖인 방향은 뺌."""
     floor = c.center[2]
     want = floor+spot.base+c.release_clearance+held.grasp_height
     axis = math.radians(c.yaw+(90. if spot.rotated else 0.))
@@ -71,27 +135,44 @@ def release_options(c, bag, spot, item, held):
         jaw_long = abs(held.face_width-item.length) <= abs(held.face_width-item.width)
         base = np.array([-axis[1], axis[0]]) if jaw_long else axis
         dirs = sorted([base, -base], key=lambda d: -float(d @ prefer))
-    half = max(c.gripper_half_width, held.face_width/2+15.)
-    along, across = np.meshgrid(np.arange(-c.gripper_length, 15.1, 10.), np.arange(-half, half+.1, 10.))
-    ring = np.linspace(0, 2*math.pi, 24, endpoint=False)
-    local = np.r_[np.c_[along.ravel(), across.ravel()],
-                  np.c_[-c.gripper_length+c.wrist_radius*np.cos(ring), c.wrist_radius*np.sin(ring)]]
     options = []
     for k, d in enumerate(dirs):
         tcp = np.array([spot.x, spot.y])+held.center_offset*d
-        flange = tcp-c.gripper_length*d
-        if not c.wrist_reach[0] <= np.linalg.norm(flange) <= c.wrist_reach[1]:
+        if not c.wrist_reach[0] <= np.linalg.norm(tcp-c.gripper_length*d) <= c.wrist_reach[1]:
             continue
-        side = np.array([-d[1], d[0]])
-        xy = tcp+local[:, :1]*d+local[:, 1:]*side
+        xy = footprint(c, tcp, d, held.face_width)
         uv, own = bag._to_uv(xy), bag._to_uv(np.array([[spot.x, spot.y]]))[0]
         outside = (abs(uv[:, 0]-own[0]) > spot.du/2) | (abs(uv[:, 1]-own[1]) > spot.dv/2)
         heights = bag.heights_at(xy[outside, 0], xy[outside, 1])
         heights = heights[np.isfinite(heights)]
-        z = max(want, floor+max(heights.max() if heights.size else 0., getattr(c, 'wall_height', 0.))
-                +c.gripper_below+c.rim_margin)
+        z = max(want, floor+(heights.max() if heights.size else 0.)+c.gripper_below+c.rim_margin)
+        if not in_opening(c, xy):  # the gripper body crosses the rim
+            z = max(z, floor+getattr(c, 'wall_height', 0.)+c.gripper_below+c.rim_margin)
         options.append((z-want, k, level_pose([tcp[0], tcp[1], z], d)))
     return [(drop, pose) for drop, _, pose in sorted(options)]
+
+
+def lying_options(c, spot, item, held):
+    """정면으로 쥔 캔을 그리퍼를 아래로 돌려 눕혀 놓는 controller 자세 [(떨어뜨리는 높이 mm, 자세)]
+    (main front_grasp.lying_release): 캔 축(수평으로 쥐었을 때 위 = TCP y) = 자리의 긴 변 방향, 캔 옆면이 받침면 위
+    release_clearance. 쥔 위치(grasp_height, center_offset)만큼 TCP를 옮김. TCP(손가락 끝)가 캔보다 아래로 나오면
+    손가락 끝이 받침면 위 release_clearance에 오게 올리고 그만큼 떨어뜨림. 캔은 앞뒤 대칭이라 두 방향."""
+    a = math.radians(c.yaw+(90. if spot.rotated else 0.))
+    support = c.center[2]+spot.base+c.release_clearance
+    center = np.array([spot.x, spot.y, support+item.width/2])
+    options = []
+    for turn in (0., math.pi):
+        axis = np.array([math.cos(a+turn), math.sin(a+turn), 0.])
+        tcp = center-(item.height/2-held.grasp_height)*axis-[0., 0., held.center_offset]
+        drop = max(support-tcp[2], 0.)
+        tcp[2] += drop
+        options.append((drop, down_pose(tcp, math.degrees(a+turn)+90.)))
+    return options
+
+
+def lying_item(item):
+    """눕힌 캔의 모양 — 길이 = 캔 높이, 폭 · 높이 = 지름, 손가락이 위에서 둘레로 내려옴 (main front_grasp.lying_item)"""
+    return Item(item.pid, item.weight, max(item.height, item.width), item.width, item.width, item.fragile, False)
 
 
 class PlacePlanner:
@@ -104,6 +185,7 @@ class PlacePlanner:
         self.c, self.geometry = config, geometry
         self.tf = ModelKinematics(geometry)
         self.last_contact = []
+        self.walls = None  # wall-only scene for hand_fits (rebuilt for every prepare)
 
     def basket_start(self, start):
         """Checked transit to HOME, then a base-Z lift with HOME TCP orientation and XY retained."""
@@ -122,18 +204,19 @@ class PlacePlanner:
         return transit, lift
 
     def basket_views(self, joints):
-        """Small camera-up wrist tilt and base pans; every resulting transfer still needs planning."""
+        """Camera-up wrist tilt (up to 30 deg) and base pans (up to 45 deg) for a bag placed farther from the robot;
+        every resulting transfer still needs planning."""
         start = np.radians(joints)
-        tilt = math.radians(min(15., abs(getattr(self.c, 'basket_search_lift_deg', 8.))))
+        tilt = math.radians(min(30., abs(getattr(self.c, 'basket_search_lift_deg', 20.))))
         options = [start.copy() for _ in range(3)]
         options[1][4] += tilt
         options[2][4] -= tilt
         options = [q for q in options if ((q >= self.tf.lo) & (q <= self.tf.hi)).all()]
         raised = max(options, key=lambda q: self.tf.base_camera(q)[2, 2])
         views = [start, raised]
-        for pan in getattr(self.c, 'basket_search_pan_deg', [-15., 15.]):
+        for pan in getattr(self.c, 'basket_search_pan_deg', [-30., 30.]):
             q = raised.copy()
-            q[0] += math.radians(float(np.clip(pan, -30., 30.)))
+            q[0] += math.radians(float(np.clip(pan, -45., 45.)))
             views.append(q)
         if self.c.view_joints is not None:
             views.append(np.radians(self.c.view_joints))
@@ -143,12 +226,12 @@ class PlacePlanner:
                 unique.append(q)
         return [np.degrees(q) for q in unique]
 
-    def scene(self, bag=None, item=None, held=None, placed_pose=None):
+    def scene(self, bag=None, item=None, held=None, placed_pose=None, walls_only=False):
         from vision_project.environment import table_bounds
         from vision_project.planning import PlanningScene
         c = self.c
         bounds = np.asarray(c.table_bounds_mm)/1000 if hasattr(c, 'table_bounds_mm') else table_bounds()
-        obstacles = [('place_table', bounds.mean(0), np.diff(bounds, axis=0)[0]/2, [1., 0., 0., 0.])]
+        obstacles = [] if walls_only else [('place_table', bounds.mean(0), np.diff(bounds, axis=0)[0]/2, [1., 0., 0., 0.])]
         yaw = math.radians(c.yaw)
         quat = [math.cos(yaw/2), 0., 0., math.sin(yaw/2)]
         rotation = Rotation.from_euler('z', yaw).as_matrix()
@@ -159,7 +242,7 @@ class PlacePlanner:
 
         length, width = c.size
         wall, thick = getattr(c, 'wall_height', 0.), getattr(c, 'wall_thickness', 5.)
-        if c.center is not None:
+        if c.center is not None and not walls_only:
             box('bag_floor', [0, 0, -thick/2], [length/2+thick, width/2+thick, thick/2])
         if c.center is not None and wall > 0:
             for sign in (-1, 1):
@@ -205,8 +288,24 @@ class PlacePlanner:
             from scipy.spatial import ConvexHull
             meshes = [(0, [(vertices, ConvexHull(vertices).simplices)], vertices, np.array([0., 0., 2.]))]
         scene = PlanningScene(clouds, self.tf.tcp_camera, table=False, meshes=meshes, obstacles=obstacles)
-        scene.table_geom = scene.model.geom('place_table').id
+        if not walls_only:
+            scene.table_geom = scene.model.geom('place_table').id
         return scene
+
+    def hand_fits(self, pose, width):
+        """단단한 상자: 이 놓는 자세에서 손(RG2)이 벽과 box_hand_margin 이상 떨어지나 — 쥔 폭부터 벌린 폭까지
+        (닫을수록 손가락이 앞으로 길어지므로 둘 다, main box_walls.hand_fits)"""
+        if self.walls is None:
+            self.walls = self.scene(walls_only=True)
+        tcp = pose_matrix(*pose)
+        tcp[:3, 3] /= 1000
+        tcp = tcp @ np.linalg.inv(self.tf.pinch_controller)
+        margin = self.c.box_hand_margin/1000
+        for w in (width, max(width-self.c.box_release_open, 0.)):
+            self.walls.open(w/1000)
+            if self.walls.hand(tcp, margin)[0] < margin-1e-6:
+                return False
+        return True
 
     def clear(self, scene, q, carrying=False, placed=False):
         if not np.isfinite(q).all() or ((q < self.tf.lo) | (q > self.tf.hi)).any():
@@ -338,17 +437,23 @@ class PlacePlanner:
         # The mock controller preserves at most 64 knots; the real controller accepts at most 100.
         return [path[k:k+60] for k in range(0, max(1, len(path)-1), 59)]
 
-    def plan(self, bag, spot, item, held, start):
+    def plan(self, bag, spot, item, held, start, mode='upright'):
+        """mode upright/drop: 수평 그대로 (release_options), lying: 그리퍼를 아래로 돌려 눕혀서 (lying_options).
+        자리 위 운반 높이 = 테두리 · 안 물건 위로 쥔 물건 · 그리퍼가 내려온 만큼 + carry_clearance."""
         self.last_contact = []
         scene = self.scene(bag, item, held)
         scene.open(held.face_width/1000)
         grid = bag.height_grid()
         tallest = float(np.nanmax(grid)) if np.isfinite(grid).any() else self.c.fill[-1]
+        top = self.c.center[2]+max(tallest, getattr(self.c, 'wall_height', 0.))
+        if mode == 'lying':
+            options, hang = lying_options(self.c, spot, item, held), item.width/2-held.center_offset
+        else:
+            options, hang = release_options(self.c, bag, spot, item, held), max(held.grasp_height, self.c.gripper_below)
         candidates = []
-        for drop, pose in release_options(self.c, bag, spot, item, held):
+        for drop, pose in options:
             high = pose.copy()
-            high[2] = max(pose[2]+self.c.approach, self.c.center[2]+max(tallest, getattr(self.c, 'wall_height', 0.))
-                          +held.grasp_height+self.c.carry_clearance)
+            high[2] = max(pose[2]+self.c.approach, top+max(hang, 0.)+self.c.carry_clearance)
             camera = pose_matrix(*high)
             camera[:3, 3] /= 1000
             solutions = self.solutions(camera @ self.geometry.gripper_camera, start)
@@ -370,13 +475,13 @@ class PlacePlanner:
             release = pose_matrix(*pose)
             release[:3, 3] /= 1000
             after = self.scene(bag, item, held, placed_pose=release)
-            after.open(min(.11, (held.face_width+self.c.release_open)/1000))
+            after.open(release_width(self.c, held.face_width)/1000)
             if not self.checked(after, transfer[::-1], placed=True):
                 continue
             cost = float(abs(np.diff(transfer, axis=0)).sum()+abs(np.diff(descent, axis=0)).sum())+drop/100.
             if cost < best_cost:
                 best_cost = cost
-                best = SimpleNamespace(drop=drop, pose=pose, transfer=transfer, descent=descent)
+                best = SimpleNamespace(drop=drop, pose=pose, transfer=transfer, descent=descent, mode=mode)
         if best is not None:
             self.last_contact = []
         return best
@@ -466,22 +571,48 @@ class Place:
                     self.located = False
                 if self.config.auto_locate and not self.located and not self.placed:
                     self.search_basket()
-                item, bag, spot = self.item(request.product_id), self.scan(), None
-                for limit in self.config.fill:  # 평소 채움 높이, 없으면 최대 높이까지
-                    bag.fill_limit = limit
-                    spot = bag.find_spot(item)
-                    if spot is not None:
+                item, bag = self.item(request.product_id), self.scan()
+                self.planner.walls = None
+                found, blocked = None, None
+                ways = self.ways(item)
+                for limit in self.config.fill:  # 모든 넣는 방법을 평소 채움 높이에서, 그다음 최대 높이에서
+                    for mode, shape in ways:
+                        banned = []  # 팔이 닿지 않는 자리 -> 다른 자리 (main _box_plan)
+                        for _ in range(self.config.place_tries):
+                            bag.fill_limit = limit
+                            self.configure(bag, item, mode, banned)
+                            plan = bag.plan(shape)
+                            if plan.spot is None:
+                                break
+                            spot = plan.spot
+                            if self.reachable(bag, spot, item, mode=mode) is None:
+                                blocked = blocked or spot
+                                banned.append((spot.x, spot.y, spot.rotated))
+                                continue
+                            if plan.moves:
+                                bag, spot = self.make_room(bag, plan, item, shape, mode)
+                                if self.reachable(bag, spot, item, mode=mode) is None:
+                                    raise ValueError(f'No collision-free place path for {item.pid} at '
+                                                     f'({spot.x:.0f}, {spot.y:.0f}) after making room')
+                            found = mode, spot
+                            break
+                        if found:
+                            if mode != ways[0][0]:
+                                print(f'Prepare: no {ways[0][0]} spot for {item.pid}; placing it {mode}', flush=True)
+                            break
+                    if found:
                         break
-                if spot is not None and self.reachable(bag, spot, item) is None:
+                if found is None and blocked is not None:
                     raise ValueError(f'No collision-free place path for {request.product_id} at '
-                                     f'({spot.x:.0f}, {spot.y:.0f})')
-                response.success = spot is not None
-                if spot is None:
+                                     f'({blocked.x:.0f}, {blocked.y:.0f}): {self.planner.last_contact[:1]}')
+                response.success = found is not None
+                if found is None:
                     response.message = f'No room in the bag for {request.product_id}'
                 else:
-                    self.reserved = request.product_id, spot, bag
-                    response.spot, response.mode = [spot.x, spot.y, self.config.center[2]+spot.base], 'upright'
-                    response.message = (f'{request.product_id} spot ({spot.x:.0f}, {spot.y:.0f}) on '
+                    mode, spot = found
+                    self.reserved = request.product_id, spot, bag, mode
+                    response.spot, response.mode = [spot.x, spot.y, self.config.center[2]+spot.base], mode
+                    response.message = (f'{request.product_id} spot ({spot.x:.0f}, {spot.y:.0f}) {mode} on '
                                         f'{"floor" if spot.base == 0 else f"{spot.base:.0f} mm"}')
             except ValueError as error:
                 response.success, response.message = False, str(error)
@@ -493,6 +624,96 @@ class Place:
                 response.success, response.message = False, f'robot error: HOME_J failed: {error}'
             print(f'Prepare: {response.message}', flush=True)
         return response
+
+    def ways(self, item):
+        """넣는 방법 [(방법, 자리 계획에 쓸 모양)] (main bag_ways): 세운 채 수평 그리퍼가 입구에 들어가면 upright,
+        아니면 lay_down 상품은 눕혀서(lying), 그다음 수평 그대로 테두리 위에서 놓기(drop)"""
+        if upright_fits(self.config, item):
+            return [('upright', item)]
+        return ([('lying', lying_item(item))] if item.pid in self.config.lay_down else [])+[('drop', item)]
+
+    def configure(self, bag, item, mode, banned=()):
+        """팔이 닿지 않았던 자리(banned)는 빼고, 단단한 상자면 놓는 자세에서 손이 벽에 안 닿는 자리만 쓰고 안의 물건은
+        옮기지 않음 (main _box_plan)"""
+        box = box_mode(self.config)
+        bag.allow_moves = self.config.basket_moves and not box
+        checked = {}
+        held = SimpleNamespace(approach=[0., 0., 0.], center_offset=80.-item.length/2, grasp_height=item.height/2,
+                               face_width=item.width)
+
+        def fits(shape, spot):
+            if any(math.hypot(spot.x-x, spot.y-y) < 12. and r == spot.rotated for x, y, r in banned):
+                return False
+            if not box:
+                return True
+            key = round(spot.x), round(spot.y), round(spot.base), spot.rotated
+            if key not in checked:
+                held.approach = [spot.x, spot.y, 0.]
+                poses = (lying_options(self.config, spot, item, held) if mode == 'lying'
+                         else release_options(self.config, bag, spot, item, held))
+                width = release_width(self.config, item.width)
+                checked[key] = any(self.planner.hand_fits(pose, width) for _, pose in poses)
+            return checked[key]
+        bag.fits = fits if box or banned else None
+
+    def make_room(self, bag, plan, item, shape, mode):
+        """자리가 없어 안의 물건을 옮긴다 (main prepare_basket) -> 다시 찍은 (bag, spot)"""
+        for move in plan.moves:
+            o = move.obj
+            print(f'Prepare: no room for {item.pid}; moving bag object #{o.index} ({o.x:.0f}, {o.y:.0f}, top {o.top:.0f} mm) '
+                  f'-> ({move.dest_x:.0f}, {move.dest_y:.0f})', flush=True)
+            self.move_object(bag, move)
+            for p in self.placed:  # 우리가 넣었던 물건이면 기록 위치도 옮김
+                if math.hypot(p.x-o.x, p.y-o.y) < min(p.du, p.dv)/2:
+                    p.x, p.y = p.x+move.dest_x-o.x, p.y+move.dest_y-o.y
+        if not self.config.rescan_after_move:
+            return bag, plan.spot
+        limit = bag.fill_limit
+        bag = self.scan()
+        bag.fill_limit = limit
+        self.configure(bag, item, mode)
+        bag.allow_moves = False
+        again = bag.plan(shape)
+        if again.spot is None:
+            raise ValueError(f'No bag spot for {item.pid} after moving an object; check the bag')
+        return bag, again.spot
+
+    def move_object(self, bag, move):
+        """봉투 안 물건을 위에서 짧은 변을 쥐어 바닥의 빈자리로 옮긴다. 두 자리 위까지의 이동은 충돌 검사, 쥐고 놓으러
+        내려가는 수직 구간은 넣기처럼 검사하지 않음. 계획이 다 되어야 움직임."""
+        c, o = self.config, move.obj
+        floor = c.center[2]
+        z = floor+max(o.top-c.basket_pick_depth, c.min_grasp_above_floor)
+        grid = bag.height_grid()
+        high = floor+max(float(np.nanmax(grid)) if np.isfinite(grid).any() else 0., c.wall_height)+(z-floor)
+        scene = self.planner.scene(bag)
+        scene.open(.11)
+        q, legs = np.radians(self.robot.joints()), []
+        for pose in (down_pose([o.x, o.y, z], o.yaw+90.), down_pose([move.dest_x, move.dest_y, z+c.place_clearance],
+                                                                        o.yaw+90.)):
+            above = list(pose)
+            above[2] = max(pose[2]+c.approach, high+c.carry_clearance)
+            camera = pose_matrix(*above)
+            camera[:3, 3] /= 1000
+            for goal in self.planner.solutions(camera @ self.geometry.gripper_camera, q):
+                descent = self.planner.line(goal, pose)
+                transit = None if descent is None else self.planner.transit(scene, q, goal)
+                if transit is not None and self.planner.checked(scene, transit):
+                    break
+            else:
+                raise ValueError(f'No collision-free path to move bag object #{o.index}: {self.planner.last_contact[:1]}')
+            legs.append((transit, descent))
+            q = goal
+        (to_object, down), (to_spot, put) = legs
+        self.gripper(min(110., o.width+30.))
+        self.planner.execute(self.robot, to_object)
+        self.planner.execute(self.robot, down)
+        self.gripper(None)
+        self.planner.execute(self.robot, down[::-1])
+        self.planner.execute(self.robot, to_spot)
+        self.planner.execute(self.robot, put)
+        self.gripper(min(110., o.width+30.))
+        self.planner.execute(self.robot, put[::-1])
 
     def scan(self):
         self.move_empty(self.config.view_joints)
@@ -522,10 +743,20 @@ class Place:
         bag.observed = points[points[:, 2] > self.config.center[2]+10.]/1000
         if not bag.points_inside:
             raise RuntimeError('Bag not visible from the view pose; reteach view/center')
+        if bag.shadow.any():
+            print(f'Bag: {int(bag.shadow.sum())} floor cells hidden behind objects are treated as empty', flush=True)
+        for o in bag.objects:
+            print(f'Bag object #{o.index}: ({o.x:.0f}, {o.y:.0f}) top {o.top:.0f} mm, {o.length:.0f}x{o.width:.0f} mm'
+                  + ('' if o.movable else f' (not movable: {o.reason})'), flush=True)
+        inner = ~bag.edge
+        full = float((bag.occupied & inner).sum())/max(int(inner.sum()), 1)
+        if not self.placed and full > .1:
+            print(f'Bag: {full:.0%} of the empty bag looks occupied by crumpled plastic; press the inside flat', flush=True)
         return bag
 
     def locate_basket(self, current_view=False):
-        """Update the bag center (x, y, floor z) and yaw from the detected rectangle; the interior size is kept."""
+        """Update the bag center (x, y, floor z) and yaw from the detected rectangle, and the rim height as wall_height
+        (wall_from_detection); the interior size is kept."""
         if not self.locate_client.wait_for_service(timeout_sec=5.):
             raise ValueError('Basket localization unavailable: worker /place/locate is not running')
         config = dict(vars(self.config))
@@ -556,6 +787,9 @@ class Place:
                 raise ValueError('Basket localization returned invalid view joints')
             saved['view_joints'] = view.tolist()
         saved.update(center=center.tolist(), yaw=yaw, basket_detection=found)
+        wall = float(found.get('height_mm', float('nan')))
+        if self.config.wall_from_detection and math.isfinite(wall):
+            saved['wall_height'] = self.config.wall_height = round(max(wall, 0.), 1)
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(saved, indent=2, ensure_ascii=False)+'\n')
@@ -563,7 +797,8 @@ class Place:
         if view is not None:
             self.config.view_joints = view.tolist()
         self.config.center, self.config.yaw, self.located = center.tolist(), yaw, True
-        print(f'Basket updated: center {self.config.center} mm, yaw {yaw:.1f} deg -> {path}', flush=True)
+        print(f'Basket updated: center {self.config.center} mm, yaw {yaw:.1f} deg, rim {self.config.wall_height:g} mm '
+              f'({"rigid box" if box_mode(self.config) else "bag"}) -> {path}', flush=True)
 
     def place(self, request, response):
         with self.lock:
@@ -572,17 +807,17 @@ class Place:
             if self.reserved is None or self.reserved[0] != pid:
                 response.message = f'No reserved bag spot for {pid}'
                 return response
-            _, spot, bag = self.reserved
+            _, spot, bag, mode = self.reserved
             item = self.item(pid)
             try:
                 joints = np.radians(self.robot.joints())
                 self.robot.validate_model(self.planner.tf, joints, self.robot.pose())
-                plan = self.reachable(bag, spot, item, request, joints)
+                plan = self.reachable(bag, spot, item, request, joints, mode)
                 if plan is None:
                     response.message = f'No collision-free place path for {pid}'
                     print(f'{response.message}: {self.planner.last_contact[:1]}', flush=True)
                     return response
-                print(f'Place plan {pid}: release {np.round(plan.pose[:3], 1).tolist()}, '
+                print(f'Place plan {pid} ({mode}): release {np.round(plan.pose[:3], 1).tolist()}, '
                       f'drop {plan.drop:.0f} mm, transfer {len(plan.transfer)} / descent {len(plan.descent)} waypoints, '
                       f'max transfer joint change {np.degrees(abs(np.diff(plan.transfer, axis=0))).max():.1f} deg',
                       flush=True)
@@ -594,15 +829,17 @@ class Place:
                 print(response.message, flush=True)
                 return response
             try:
-                self.release(request.face_width)
+                self.gripper(release_width(self.config, request.face_width))
                 response.holding = False
-                self.placed.append(Placed(pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base+item.height,
-                                          item.weight, item.fragile))
+                lying = mode == 'lying'
+                self.placed.append(Placed(pid, spot.x, spot.y, spot.du, spot.dv, spot.base,
+                                          spot.base+(item.width if lying else item.height), item.weight, item.fragile,
+                                          stackable=not lying))
                 self.reserved = None
                 self.planner.execute(self.robot, plan.descent[::-1])
                 self.planner.execute(self.robot, plan.transfer[::-1])
                 response.success = True
-                response.message = (f'{pid} placed at ({spot.x:.0f}, {spot.y:.0f})'
+                response.message = (f'{pid} placed {mode} at ({spot.x:.0f}, {spot.y:.0f})'
                                     + (f', dropped {plan.drop:.0f} mm' if plan.drop > 1 else ''))
             except Exception as error:
                 response.at_home = False
@@ -610,12 +847,13 @@ class Place:
             print(response.message, flush=True)
         return response
 
-    def reachable(self, bag, spot, item, held=None, start=None):
+    def reachable(self, bag, spot, item, held=None, start=None, mode='upright'):
         """Complete checked place/return plan; prepare evaluates it from HOME_J + 150 mm, where the worker carries
-        the grasped item and item execution starts."""
-        held = held or SimpleNamespace(approach=[spot.x, spot.y, 0.], center_offset=80.-item.width/2,
+        the grasped item and item execution starts. Before the grasp, the item is assumed held across its short side
+        (face = width) with the fingertips 80 mm past the front face, so the item depth along the approach is its length."""
+        held = held or SimpleNamespace(approach=[spot.x, spot.y, 0.], center_offset=80.-item.length/2,
                                        grasp_height=item.height/2, face_width=item.width)
-        return self.planner.plan(bag, spot, item, held, home_lift(self.planner.tf)[-1] if start is None else start)
+        return self.planner.plan(bag, spot, item, held, home_lift(self.planner.tf)[-1] if start is None else start, mode)
 
     def move_empty(self, joints, bag=None):
         scene = self.planner.scene(bag)
@@ -627,20 +865,23 @@ class Place:
             raise RuntimeError(f'No collision-free bag observation/home path: {self.planner.last_contact[:1]}')
         self.planner.execute(self.robot, path)
 
-    def release(self, face_width):
+    def gripper(self, width):
+        """RG2를 width(mm)로 벌림, None이면 닫음 (쥔 판정 없이 동작 끝까지 기다림)"""
         from vision_project.onrobot import RG
         rg = RG('rg2', self.args.gripper_ip, self.args.gripper_port)
         try:
-            rg.move_gripper(int(min(rg.max_width, (face_width+self.config.release_open)*10)))
+            if width is None:
+                rg.close_gripper()
+            else:
+                rg.move_gripper(int(min(rg.max_width, width*10)))
             time.sleep(.5)
             deadline = time.monotonic()+5.
             while rg.status_word() & 1:
                 if time.monotonic() > deadline:
-                    raise TimeoutError('RG2 did not finish opening')
+                    raise TimeoutError('RG2 did not finish its command')
                 time.sleep(.1)
         finally:
             rg.close_connection()
-
 
 def teach(args):
     """지금 로봇 자세를 봉투 촬영 자세(view) 또는 봉투 바닥 중심(center)으로 저장"""

@@ -240,6 +240,20 @@ class BasketTests(unittest.TestCase):
         self.assertTrue(node.located)
         self.assertEqual(node.config.center, saved['center'])
 
+    def test_detected_rim_height_becomes_the_wall_height(self):
+        node = self.node()
+        found = dict(center=[600., 50., 5.], yaw=12.5, height_mm=196.4, view_joints=[1., 2., 3., 4., 5., 6.])
+        reply = Message(accepted=True, message=json.dumps(found))
+        node.locate_client.call_async.return_value = SimpleNamespace(done=lambda: True, result=lambda: reply)
+        path = Path(tempfile.mkdtemp())/'place.json'
+        with patch('vision_project.place.USER_CONFIG', path):
+            node.locate_basket()
+        self.assertEqual((json.loads(path.read_text())['wall_height'], node.config.wall_height), (196.4, 196.4))
+        node.config.wall_from_detection, node.config.wall_height = False, 0.
+        with patch('vision_project.place.USER_CONFIG', path.with_name('other.json')):
+            node.locate_basket()
+        self.assertEqual(node.config.wall_height, 0.)
+
     def test_failed_localization_preserves_existing_coordinates(self):
         node = self.node(accepted=False)
         path = Path(tempfile.mkdtemp())/'place.json'
@@ -314,8 +328,12 @@ class BasketTests(unittest.TestCase):
         before = planner.tf.base_camera(np.radians(start))[2, 2]
         raised = planner.tf.base_camera(np.radians(views[1]))[2, 2]
         self.assertGreaterEqual(raised, before-1e-9)
-        for joints in views:
-            self.assertLessEqual(np.max(abs(joints-np.asarray(start))), 15.+1e-6)
+        for joints in views:  # one joint per view: J5 tilt (20 deg), J1 pan (30 deg) for a bag placed farther away
+            change = abs(joints-np.asarray(start))
+            self.assertLessEqual(np.count_nonzero(change > 1e-6), 2)
+            self.assertLessEqual(change[4], config.basket_search_lift_deg+1e-6)
+            self.assertLessEqual(change[0], max(abs(np.asarray(config.basket_search_pan_deg)))+1e-6)
+        self.assertEqual((config.basket_search_lift_deg, config.basket_search_pan_deg), (20, [-30, 30]))
 
     def test_basket_search_start_is_home_plus_150mm_base_z_with_unchanged_orientation(self):
         config = load_config()
