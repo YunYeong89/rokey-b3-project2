@@ -1,0 +1,49 @@
+{
+  "volume_m3": 0.0004068943750354999,
+  "height_m": 0.12428242716161625,
+  "height_upright_m": 0.12419090844565946,
+  "height_flipped_m": 0.12437394587757303,
+  "max_diameter_m": 0.06751619062072856,
+  "bottom_diameter_m": 0.05733215370859301,
+  "top_diameter_m": 0.05605188584903539,
+  "radius_difference_median_m": 0.0020442199249327726,
+  "radius_difference_p90_m": 0.0027957542164843002,
+  "radius_bias_up_minus_down_m": -0.0005324120398832854,
+  "compared_fraction": 0.8709677419354839,
+  "interpolated_bins": 0,
+  "outline_estimated_bins": 4,
+  "roundness_upright_m": 0.0014203338326375433,
+  "roundness_flipped_m": 0.0009304381596765936,
+  "top_face": "flat",
+  "bottom_face": "recessed",
+  "top_recess_depth_m": 0.0,
+  "bottom_recess_depth_m": 0.00658453086331566,
+  "recess_volume_m3": 6.873797101090062e-06,
+  "problems": [
+    "radius differs by 2.0 mm (median), 2.8 mm (p90)",
+    "second scan looked unflipped (not mirrored 0.9 mm vs mirrored 2.0 mm); flip confirmed by the user"
+  ],
+  "up": "data/coke_bc_up",
+  "down": "data/coke_bc_down",
+  "camera_correction_up": "config/camera_correction_coke_bc.json",
+  "camera_correction_down": "config/camera_correction_coke_bc.json",
+  "robot_removed": false,
+  "robot_padding_mm": null,
+  "method": "round",
+  "note": "Exterior solid of revolution, not the capacity. Errors shared by both scans (camera pose, depth scale) are not detected. Not for robot motion.",
+  "product_reference": {
+    "format": 1,
+    "id": "coke_bc",
+    "name": "\ucf54\uce74\ucf5c\ub77c \ud070 \uce94",
+    "family": "can",
+    "model": "cylinder",
+    "dimensions_mm": {
+      "diameter": 66.0,
+      "height": 124.0
+    },
+    "slack_mm": {},
+    "fit_tolerance_mm": 6.0,
+    "dimension_policy": "fixed",
+    "geometry_role": "ideal_reference"
+  }
+}
