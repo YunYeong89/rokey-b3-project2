@@ -54,12 +54,10 @@ class PlaceTests(unittest.TestCase):
                 scene = planner.scene(bag, item, held)
                 scene.open(.066)
                 self.assertTrue(planner.checked(scene, plan.transfer, carrying=True))
-                self.assertTrue(planner.checked(scene, plan.descent, carrying=True))
                 released = pose_matrix(*plan.pose)
                 released[:3, 3] /= 1000
                 after = planner.scene(bag, item, held, placed_pose=released)
                 after.open(.086)
-                self.assertTrue(planner.checked(after, plan.descent[::-1], placed=True))
                 self.assertTrue(planner.checked(after, plan.transfer[::-1], placed=True))
 
     def test_carry_starts_150mm_above_home_after_the_grasp(self):
@@ -78,6 +76,25 @@ class PlaceTests(unittest.TestCase):
         node.planner.plan = Mock(return_value='plan')
         Place.reachable(node, bag, spot, item)  # prepare checks the path from where the worker carries the item
         np.testing.assert_allclose(node.planner.plan.call_args.args[4], lift[-1])
+
+    def test_push_into_the_bag_is_not_collision_checked_but_the_transfer_is(self):
+        config, bag, item, held, spot = setup()
+        planner = PlacePlanner(config, CameraGeometry(calibration.load()))
+        reference = planner.plan(bag, spot, item, held, np.radians(HOME_J))
+        descent = [tuple(q) for q in reference.descent[1:]]  # the push below the pose above the spot
+        check = planner.checked
+        calls = []
+
+        def checked(scene, path, *args, **kwargs):  # any descent waypoint counts as a collision
+            calls.append(path)
+            return check(scene, path, *args, **kwargs) and not any(tuple(q) in descent for q in path)
+        planner.checked = checked
+        plan = planner.plan(bag, spot, item, held, np.radians(HOME_J))
+        self.assertIsNotNone(plan, planner.last_contact)
+        np.testing.assert_allclose(plan.descent, reference.descent)
+        self.assertTrue(any(np.array_equal(path, plan.transfer) for path in calls))
+        self.assertFalse(any(np.array_equal(path, plan.descent) or np.array_equal(path, plan.descent[::-1])
+                             for path in calls))
 
     def test_mid_transfer_collision_is_detected_with_clear_endpoints(self):
         from vision_project.planning import PlanningScene

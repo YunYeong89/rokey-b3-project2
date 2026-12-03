@@ -1,5 +1,10 @@
 # Implementation log
 
+## 2026-12-03 — No collision check on the push into the bag
+
+- `PlacePlanner.plan`: the vertical descent from the pose above the spot to the release pose (and the same line back up after the release) is no longer collision checked; only an IK failure along the line rejects it. The transfer from the carry start to the pose above the spot, and its return with the open gripper, are still checked against the bag, its contents and the table.
+- Agent_util/validate_place.py: a descent made to collide still gives the same plan, the transfer is checked and the descent is never passed to the checker (11 OK). validate_basket_localization.py: the failure image is looked up at the `RGB=` path of the reply (48f5110 moved it to the package images folder; 21 OK).
+
 ## 2026-12-03 — Carry the grasped item from HOME + 150 mm instead of HOME
 
 - `robot.home_lift(tf, height=HOME_LIFT)` (HOME_LIFT = 150 mm): joint waypoints raising the TCP straight up along base Z from HOME_J in 5 mm IK steps (XY and orientation kept); the last one is the raised HOME pose.

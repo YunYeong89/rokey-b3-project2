@@ -359,8 +359,10 @@ class PlacePlanner:
         for lower_cost, drop, pose, q in sorted(candidates, key=lambda row: row[0]):
             if lower_cost >= best_cost:
                 break
+            # The vertical push into the bag (and the same line back up) is not collision checked; only the
+            # transfer to the pose above the spot keeps clear of the bag and its contents.
             descent = self.line(q, pose)
-            if descent is None or not self.checked(scene, descent, carrying=True):
+            if descent is None:
                 continue
             transfer = self.transit(scene, start, q, carrying=True)
             if transfer is None or not self.checked(scene, transfer, carrying=True):
@@ -369,8 +371,7 @@ class PlacePlanner:
             release[:3, 3] /= 1000
             after = self.scene(bag, item, held, placed_pose=release)
             after.open(min(.11, (held.face_width+self.c.release_open)/1000))
-            if not (self.checked(after, descent[::-1], placed=True)
-                    and self.checked(after, transfer[::-1], placed=True)):
+            if not self.checked(after, transfer[::-1], placed=True):
                 continue
             cost = float(abs(np.diff(transfer, axis=0)).sum()+abs(np.diff(descent, axis=0)).sum())+drop/100.
             if cost < best_cost:

@@ -183,7 +183,7 @@ class BasketTests(unittest.TestCase):
             response = worker.locate_basket(Message(command='locate_basket', payload=json.dumps(vars(config))), Message())
             self.assertFalse(response.accepted)
             self.assertIn('no SAM3 basket mask', response.message)
-            self.assertTrue((Path(folder)/'vision_project'/'basket_debug.jpg').is_file())
+            self.assertTrue(Path(response.message.rsplit('RGB=', 1)[1]).is_file())  # package images/
 
     def test_untaught_view_is_detected_without_motion_and_motion_invalidates_result(self):
         config, raw, depth, k, pose = frame()
