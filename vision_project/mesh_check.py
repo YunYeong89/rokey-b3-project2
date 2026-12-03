@@ -8,6 +8,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import time
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -172,6 +173,13 @@ class RegistrationReport:
             row['error'] = str(error)
         row['images'] = save_registration_images(folder, row, result, points, pipeline, rgb, mask,
                                                 intrinsics, base_camera)
+        from vision_project.visualization import save_object_report
+        prediction = (result if result is not None and result.fit.get('registration_accepted', True)
+                      else SimpleNamespace(points=points, completed=None))
+        row['geometry_report'] = save_object_report(
+            folder/'geometry', product, product, prediction, result, None,
+            cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR) if rgb is not None else None,
+            base_camera, intrinsics, stage='registration_check')
         self.rows.append(row)
         (folder/'result.json').write_text(json.dumps(row, indent=2)+'\n')
         self.save()

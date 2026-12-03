@@ -121,7 +121,8 @@ class GraspRecorder:
         self.directory = Path(directory)
 
     def save(self, *, bgr, depth, result, intrinsics, pose, joints, plans, selected, engine, stage, stamp_ns,
-             instruction=None, planning_attempted=True, error=None, depths=None, views=(), orbit_diagnostics=()):
+             instruction=None, planning_attempted=True, error=None, depths=None, views=(), orbit_diagnostics=(),
+             product_id=None, order_id=None):
         self.directory.mkdir(parents=True, exist_ok=True)
         count = len(plans)
         kind = 'observation' if stage == 'pre_grasp_observation' else 'grasp'
@@ -259,6 +260,24 @@ class GraspRecorder:
                                                 is not None else np.empty((0, 3)))
             measured.append(cloud)
         metadata['target_cloud_labels'] = list(predictions)
+        metadata.update(product_id=product_id, order_id=order_id, object_reports={})
+        from vision_project.visualization import save_object_report, slug
+        registrations = getattr(engine, 'registrations', {}) if planning_attempted else {}
+        for label, prediction in predictions.items():
+            registration = registrations.get(label)
+            if registration is None and hasattr(prediction, 'mesh_parts'):
+                registration = prediction
+            plan = next((p for p in plans if p.terms.get('label') == label and p is selected),
+                        next((p for p in plans if p.terms.get('label') == label), None))
+            folder = self.directory/slug(product_id or instruction)/stem/slug(label)
+            try:
+                metadata['object_reports'][str(label)] = save_object_report(
+                    folder, product_id or instruction, label, prediction, registration, plan,
+                    bgr, base_camera, intrinsics, order_id, stage)
+                files.setdefault('summary', metadata['object_reports'][str(label)]['summary'])
+            except (OSError, ValueError, TypeError, cv2.error) as failure:
+                metadata['object_reports'][str(label)] = dict(error=str(failure))
+                print(f'Could not save object geometry image ({label}): {failure}', flush=True)
         metadata['view_names'] = [view.name for view in views]
         metadata['view_timestamps'] = [dict(rgb_stamp_ns=view.stamp_ns, depth_stamp_ns=view.depth_stamp_ns)
                                        for view in views]

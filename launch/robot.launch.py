@@ -37,7 +37,8 @@ def nodes(context):
         if value('mesh_output'):
             arguments += ['--output', value('mesh_output')]
         return [Node(executable='mesh_check', arguments=arguments, **common)]
-    grasp = ['--normal'] if backend == 'normal' else ['--no-normal', '--grasp-backend', backend]+mesh
+    grasp = (['--normal'] if backend == 'normal' else ['--no-normal', '--grasp-backend', backend]+mesh)
+    grasp += ['--observe-speed', value('observe_speed')]
     actions = [Node(executable='supervisor', arguments=robot, **common),
                Node(executable='worker', arguments=['--headless', '--coarse-backend', value('coarse_backend')]+robot+grasp,
                     **common),
@@ -51,6 +52,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('robot_namespace', default_value='/dsr01/dsr_controller2/'),
         DeclareLaunchArgument('gripper_ip', default_value='192.168.1.1'),
+        DeclareLaunchArgument('observe_speed', default_value='3.0',
+                              description='SCAN to frontal observation speed scale (velocity x s, acceleration x s^2).'),
         DeclareLaunchArgument('sim', default_value='false', description='MuJoCo sim_robot: local RG2, simulated box.'),
         DeclareLaunchArgument('bridge', default_value='true', description='Start the web command bridge.'),
         DeclareLaunchArgument('grasp_backend', default_value='foundationpose', choices=['normal', 'mesh', 'foundationpose'],

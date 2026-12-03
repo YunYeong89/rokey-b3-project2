@@ -160,6 +160,22 @@ def held_sides(item, face_width):
     return (item.length, item.width) if jaw_long else (item.width, item.length)
 
 
+def assumed_held(item):
+    """준비와 벽 검사가 공유하는 정면 중심 +20 mm 집기 (패드 중심을 controller TCP로 변환)."""
+    from vision_project.planning import fingers
+    _, _, _, gaps, (_, low, high) = fingers()
+    order = np.argsort(gaps)
+    contact = np.clip(item.width/1000, gaps.min(), gaps.max())
+    pad_offset = (np.interp(contact, gaps[order], low[order])+np.interp(contact, gaps[order], high[order]))/2
+    return SimpleNamespace(approach=[0., -1., 0.], center_offset=20.-pad_offset*1000,
+                           grasp_height=item.height/2, face_width=item.width)
+
+
+def held_release_width(c, item, held):
+    """실제 잡은 변과 측정한 그리퍼 폭을 모두 포함한 놓기 폭 (mm)."""
+    return release_width(c, max(held_sides(item, held.face_width)[0], getattr(held, 'grip_width', held.face_width)))
+
+
 def lying_item(item, face_width=None):
     """그리퍼를 아래로 돌려 놓은 상품의 모양 (main lying_item 일반화): 바닥 면 = 상품 높이 x 쥔 면 폭, 세로 = 다가간 방향
     길이 (캔: 길이 = 캔 높이, 폭 · 높이 = 지름). 손가락이 위에서 둘레로 내려옴 (side_grasp=False)"""
@@ -331,7 +347,7 @@ class PlacePlanner:
             scene.table_geom = scene.model.geom('place_table').id
         return scene
 
-    def hand_fits(self, pose, width):
+    def hand_fits(self, pose, width, held_width=None):
         """단단한 상자: 이 놓는 자세에서 그리퍼(RG2 손가락 · 몸통)가 벽과 box_hand_margin 이상 떨어지나 — 쥔 폭부터 벌린
         폭까지 (닫을수록 손가락이 앞으로 길어지므로 둘 다, main box_walls.hand_fits). 손목 카메라 · 브래킷은 넣는
         동안 벽 위로 지나가므로 보지 않음."""
@@ -344,7 +360,7 @@ class PlacePlanner:
         tcp[:3, 3] /= 1000
         tcp = tcp @ np.linalg.inv(self.tf.pinch_controller)
         margin = self.c.box_hand_margin/1000
-        for w in (width, max(width-self.c.box_release_open, 0.)):
+        for w in (width, max(width-self.c.box_release_open, 0.) if held_width is None else held_width):
             self.walls.open(w/1000)
             self.walls.hand(tcp, margin)
             pairs, distances = self.walls.last_pairs, self.walls.last_distances
@@ -489,7 +505,7 @@ class PlacePlanner:
         그리퍼가 내려온 만큼 + carry_clearance."""
         self.last_contact = []
         scene = self.scene(bag, item, held)
-        scene.open(held.face_width/1000)
+        scene.open(getattr(held, 'grip_width', held.face_width)/1000)
         grid = bag.height_grid()
         tallest = float(np.nanmax(grid)) if np.isfinite(grid).any() else self.c.fill[-1]
         top = self.c.center[2]+max(tallest, getattr(self.c, 'wall_height', 0.))
@@ -500,6 +516,9 @@ class PlacePlanner:
             options, hang = release_options(self.c, bag, spot, item, held), max(held.grasp_height, self.c.gripper_below)
         candidates = []
         for drop, pose in options:
+            if box_mode(self.c) and not self.hand_fits(pose, held_release_width(self.c, item, held),
+                                                     getattr(held, 'grip_width', held.face_width)):
+                continue
             high = pose.copy()
             high[2] = max(pose[2]+self.c.approach, top+max(hang, 0.)+self.c.carry_clearance)
             camera = pose_matrix(*high)
@@ -523,7 +542,7 @@ class PlacePlanner:
             release = pose_matrix(*pose)
             release[:3, 3] /= 1000
             after = self.scene(bag, item, held, placed_pose=release)
-            after.open(release_width(self.c, held_sides(item, held.face_width)[0])/1000)
+            after.open(held_release_width(self.c, item, held)/1000)
             if not self.checked(after, transfer[::-1], placed=True):
                 continue
             cost = float(abs(np.diff(transfer, axis=0)).sum()+abs(np.diff(descent, axis=0)).sum())+drop/100.
@@ -555,7 +574,7 @@ class Place:
         self.node = rclpy.create_node('place')
         group = ReentrantCallbackGroup()
         self.executor = spin(self.node)
-        # Normal speed for every place motion; only the final push down to the release pose is slower.
+        # 상품 운반 속도는 place에서 선택하고, 빈 손 탐색은 기본 속도를 사용합니다.
         self.robot = ObservationRobot(self.node, group, args.robot_namespace, args.motion_timeout,
                                       velocity=NORMAL_VELOCITY, acceleration=NORMAL_ACC, configure=False)
         self.RobotCommand = RobotCommand
@@ -672,12 +691,14 @@ class Place:
                 response.success = found is not None
                 if found is None:
                     response.message = f'No room in the bag for {request.product_id}'
+                    self.record_place(request, bag, item, None, 'none', 'no_room')
                 else:
                     mode, spot = found
                     self.reserved = request.product_id, spot, bag, mode
                     response.spot, response.mode = [spot.x, spot.y, self.config.center[2]+spot.base], mode
                     response.message = (f'{request.product_id} spot ({spot.x:.0f}, {spot.y:.0f}) {mode} on '
                                         f'{"floor" if spot.base == 0 else f"{spot.base:.0f} mm"}')
+                    self.record_place(request, bag, item, spot, mode, 'reserved')
             except ValueError as error:
                 response.success, response.message = False, str(error)
             except Exception as error:
@@ -723,14 +744,13 @@ class Place:
             return [('upright', item)]
         return ([('lying', lying_item(item))] if item.pid in self.config.lay_down else [])+[('drop', item)]
 
-    def configure(self, bag, item, mode, banned=()):
+    def configure(self, bag, item, mode, banned=(), held=None):
         """팔이 닿지 않았던 자리(banned)는 빼고, 단단한 상자면 손이 벽에 걸리지 않을 만큼 z를 올린 높이를 돌려줌
         (못 올리면 그 자리는 안 됨), 안의 물건은 옮기지 않음 (main _box_plan)"""
         box = box_mode(self.config)
         bag.allow_moves = self.config.basket_moves and not box
         checked = {}
-        held = SimpleNamespace(approach=[0., 0., 0.], center_offset=80.-item.length/2, grasp_height=item.height/2,
-                               face_width=item.width)
+        held = assumed_held(item) if held is None else held
 
         def fits(shape, spot):
             if any(math.hypot(spot.x-x, spot.y-y) < 12. and r == spot.rotated for x, y, r in banned):
@@ -739,26 +759,26 @@ class Place:
                 return spot.lift
             key = round(spot.x), round(spot.y), round(spot.base), spot.rotated, round(spot.lift)
             if key not in checked:
-                held.approach = [spot.x, spot.y, 0.]
                 highest = max(getattr(self.config, 'wall_height', 0.), bag.fill_limit)-spot.base
                 checked[key] = self.wall_lift(bag, spot, item, held, mode, highest)
             return checked[key]
         bag.fits = fits if box or banned else None
 
     def wall_lift(self, bag, spot, item, held, mode, highest, step=10.):
-        """손(RG2 · 손목 카메라)이 벽과 box_hand_margin 이상 떨어지는 가장 낮은 z 올림 (spot.lift 이상, highest 이하,
+        """손(RG2)이 벽과 box_hand_margin 이상 떨어지는 가장 낮은 z 올림 (spot.lift 이상, highest 이하,
         step mm 단위) 또는 None. 수평으로 놓는 방법(upright/drop)은 release_options가 이미 높이를 정하므로 그대로 검사."""
-        width = release_width(self.config, item.width)
+        width = held_release_width(self.config, item, held)
+        grip = getattr(held, 'grip_width', held.face_width)
         if mode not in ('lying', 'wall_drop'):
-            ok = any(self.planner.hand_fits(pose, width) for _, pose in release_options(self.config, bag, spot, item,
-                                                                                            held))
+            ok = any(self.planner.hand_fits(pose, width, grip)
+                     for _, pose in release_options(self.config, bag, spot, item, held))
             return spot.lift if ok else None
         support = above_rim(self.config, bag) if mode == 'wall_drop' else None
 
         def clear(lift):
             raised = replace(spot, lift=lift)
-            return any(self.planner.hand_fits(pose, width) for _, pose in lying_options(self.config, raised, item,
-                                                                                          held, support))
+            return any(self.planner.hand_fits(pose, width, grip)
+                       for _, pose in lying_options(self.config, raised, item, held, support))
         low, high = spot.lift, max(spot.lift, highest)
         if clear(low):
             return low
@@ -837,7 +857,7 @@ class Place:
         deadline, frames = time.monotonic()+10., []
         while len(frames) < max(int(self.config.basket_frames), 1):  # 연속 basket_frames 장의 픽셀별 가운뎃값
             try:
-                _, stamp, (_, depth) = self.camera.read(timeout=1.)
+                _, stamp, (bgr, depth) = self.camera.read(timeout=1.)
                 if stamp >= after:
                     frames.append(np.asarray(depth, float))
                     after = stamp+1
@@ -854,6 +874,9 @@ class Place:
         sampled &= np.isfinite(depth) & (depth > .15) & (depth < 2.)
         points = self.geometry.mask_to_base(depth, sampled, (k['fx'], k['fy'], k['ppx'], k['ppy']), pose)*1000
         bag = BasketMap(points, self.config, self.geometry.base_camera(pose)[:3, 3]*1000, self.placed)
+        bag.visual_points = points/1000
+        bag.capture = dict(bgr=bgr.copy(), base_camera=self.geometry.base_camera(pose),
+                           intrinsics=(k['fx'], k['fy'], k['ppx'], k['ppy']), stamp_ns=stamp)
         # Floors are already represented by the fixed table/bag geometry.
         bag.observed = points[points[:, 2] > self.config.center[2]+10.]/1000
         if not bag.points_inside:
@@ -927,51 +950,83 @@ class Place:
                 return response
             _, spot, bag, mode = self.reserved
             item = self.item(pid)
-            vertical = mode in ('lying', 'wall_drop')
-            shape = lying_item(item, request.face_width) if vertical else item
-            if vertical and shape != lying_item(item):  # grasped across the other side than prepare assumed
-                self.configure(bag, item, mode)
-                bag.fill_limit = self.config.fill[-1]
-                again = bag.find_spot(shape)
-                print(f'Place {pid}: held across {held_sides(item, request.face_width)[0]:.0f} mm, '
-                      + (f'spot ({spot.x:.0f}, {spot.y:.0f}) -> ({again.x:.0f}, {again.y:.0f})' if again
-                         else 'no spot for that shape; keeping the reserved one'), flush=True)
-                spot = again or spot
+            plan, shape = None, item
             try:
+                held = SimpleNamespace(approach=request.approach, center_offset=request.center_offset,
+                                       grasp_height=request.grasp_height, face_width=request.face_width,
+                                       grip_width=self.gripper_width())
+                vertical = mode in ('lying', 'wall_drop')
+                shape = lying_item(item, held.face_width) if vertical else item
+                if vertical and shape != lying_item(item):  # 실제 잡은 변으로 자리와 벽 여유를 다시 계산합니다.
+                    self.configure(bag, item, mode, held=held)
+                    bag.fill_limit = self.config.fill[-1]
+                    again = bag.find_spot(shape)
+                    print(f'Place {pid}: held across {held_sides(item, held.face_width)[0]:.0f} mm, '
+                          + (f'spot ({spot.x:.0f}, {spot.y:.0f}) -> ({again.x:.0f}, {again.y:.0f})' if again
+                             else 'no spot for that shape; keeping the reserved one'), flush=True)
+                    spot = again or spot
+                if box_mode(self.config):
+                    highest = max(self.config.wall_height, bag.fill_limit)-spot.base
+                    lift = self.wall_lift(bag, spot, item, held, mode, highest)
+                    if lift is None:
+                        response.message = f'No wall-clear release pose for the actual grasp of {pid}'
+                        self.record_place(request, bag, item, spot, mode, 'wall_blocked', shape=shape)
+                        return response
+                    spot = replace(spot, lift=lift)
                 joints = np.radians(self.robot.joints())
                 self.robot.validate_model(self.planner.tf, joints, self.robot.pose())
-                plan = self.reachable(bag, spot, item, request, joints, mode)
+                plan = self.reachable(bag, spot, item, held, joints, mode)
                 if plan is None:
                     response.message = f'No collision-free place path for {pid}'
                     print(f'{response.message}: {self.planner.last_contact[:1]}', flush=True)
+                    self.record_place(request, bag, item, spot, mode, 'no_path', shape=shape)
                     return response
                 print(f'Place plan {pid} ({mode}): release {np.round(plan.pose[:3], 1).tolist()}, '
                       f'drop {plan.drop:.0f} mm, transfer {len(plan.transfer)} / descent {len(plan.descent)} waypoints, '
                       f'max transfer joint change {np.degrees(abs(np.diff(plan.transfer, axis=0))).max():.1f} deg',
                       flush=True)
-                self.planner.execute(self.robot, plan.transfer)
-                self.planner.execute(self.robot, plan.descent, self.config.place_descent_speed)  # slow push down only
+                speed = self.config.fragile_place_speed if item.fragile else self.config.place_speed
+                self.record_place(request, bag, item, spot, mode, 'planned', plan, shape)
+                self.planner.execute(self.robot, plan.transfer, speed)
+                self.planner.execute(self.robot, plan.descent, speed*self.config.place_descent_speed)
             except Exception as error:
                 response.at_home = False
                 response.message = f'Place motion failed, still holding {pid}: {error}'
                 print(response.message, flush=True)
+                self.record_place(request, bag, item, spot, mode, 'motion_failed', plan, shape)
                 return response
             try:
-                self.release(item, request.face_width)
+                self.release(item, request.face_width, plan.pose, held_release_width(self.config, item, held))
                 response.holding = False
                 self.placed.append(Placed(pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base+shape.height,
                                           item.weight, item.fragile))
                 self.reserved = None
-                self.planner.execute(self.robot, plan.descent[::-1])
-                self.planner.execute(self.robot, plan.transfer[::-1])
+                self.planner.execute(self.robot, plan.descent[::-1], speed)
+                self.planner.execute(self.robot, plan.transfer[::-1], speed)
                 response.success = True
                 response.message = (f'{pid} placed {mode} at ({spot.x:.0f}, {spot.y:.0f})'
                                     + (f', released {plan.drop:.0f} mm above its support' if plan.drop > 1 else ''))
             except Exception as error:
                 response.at_home = False
                 response.message = f'Place failed after reaching the bag: {error}'
+            self.record_place(request, bag, item, spot, mode,
+                              'execution_complete' if response.success else 'execution_failed', plan, shape)
             print(response.message, flush=True)
         return response
+
+    def record_place(self, request, bag, item, spot, mode, stage, plan=None, shape=None):
+        """진단 저장 실패가 로봇 상태나 이미 완료된 배치의 결과를 바꾸지 않게 분리합니다."""
+        try:
+            from vision_project.visualization import save_place_report
+            shape = shape or (lying_item(item) if mode in ('lying', 'wall_drop') else item)
+            path = np.empty((0, 3))
+            if plan is not None:
+                path = np.array([(self.planner.tf.base_tcp(q)@self.planner.tf.pinch_controller)[:3, 3]
+                                 for q in np.vstack((plan.transfer, plan.descent))])
+            files = save_place_report(self.config, request, bag, shape, spot, mode, stage, plan, path)
+            print(f'Place visualization ({stage}): {files["summary"]}', flush=True)
+        except Exception as error:
+            print(f'Could not save place visualization ({stage}): {error}', flush=True)
 
     def reachable(self, bag, spot, item, held=None, start=None, mode='upright'):
         """Complete checked place/return plan; prepare evaluates it from HOME_J + 150 mm, where the worker carries
@@ -979,14 +1034,7 @@ class Place:
         20 mm beyond the frontal half-height center, with the RG2 pad/TCP offset.
         Actual execution uses the worker's registered/box-relative held geometry."""
         if held is None:
-            from vision_project.planning import fingers
-            _, _, _, gaps, (_, low, high) = fingers()
-            order = np.argsort(gaps)
-            contact = np.clip(item.width/1000, gaps.min(), gaps.max())
-            pad_offset = (np.interp(contact, gaps[order], low[order])+
-                          np.interp(contact, gaps[order], high[order]))/2
-            held = SimpleNamespace(approach=[spot.x, spot.y, 0.], center_offset=20.-pad_offset*1000,
-                                   grasp_height=item.height/2, face_width=item.width)
+            held = assumed_held(item)
         return self.planner.plan(bag, spot, item, held, home_lift(self.planner.tf)[-1] if start is None else start, mode)
 
     def move_empty(self, joints, bag=None):
@@ -1021,7 +1069,16 @@ class Place:
         finally:
             rg.close_connection()
 
-    def release(self, item, face_width):
+    def gripper_width(self):
+        """놓기 경로를 계산하기 전에 실제 RG2 폭 (mm)을 읽습니다."""
+        from vision_project.onrobot import RG
+        rg = RG('rg2', self.args.gripper_ip, self.args.gripper_port)
+        try:
+            return float(rg.get_width_with_offset())
+        finally:
+            rg.close_connection()
+
+    def release(self, item, face_width, pose=None, planned_width=None):
         """Open the RG2 over Modbus to the larger of the held product width (products.json side across the jaws)
         and the measured width (reg 275), plus the release margin: a face measured narrower than the held item would
         squeeze it instead of releasing. Opens fully if the width did not grow, and fails (still holding) if it still
@@ -1031,10 +1088,15 @@ class Place:
         try:
             held = rg.get_width_with_offset()
             target = min(rg.max_width/10, release_width(self.config, max(held, held_sides(item, face_width)[0])))
+            if planned_width is not None and target > planned_width+.1 and box_mode(self.config):
+                if not self.planner.hand_fits(pose, target, held):
+                    raise RuntimeError('RG2 release width changed; no wall-clear opening at the release pose')
             rg.move_gripper(int(target*10))
             self.wait_rg(rg)
             opened = rg.get_width_with_offset()
             if opened < min(held+2., target-3.):
+                if pose is not None and box_mode(self.config) and not self.planner.hand_fits(pose, rg.max_width/10, opened):
+                    raise RuntimeError('RG2 did not open; a full opening would contact the box walls')
                 print(f'RG2 did not open to {target:.0f} mm ({held:.0f} -> {opened:.0f} mm); opening fully', flush=True)
                 rg.open_gripper()
                 self.wait_rg(rg)

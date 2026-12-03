@@ -13,3 +13,4 @@ __pycache__/
 !/images/grasp/.gitkeep
 /images/basket_*
 /images/mesh_check/
+/images/place/

@@ -624,6 +624,7 @@ class GraspEngine:
         """
         from vision_project.planning import GraspPose, UP, PRE, LIFT, STEPS, straight, pick_paths, fingers
         self.stats, self.diagnostics, self.proposals, self.predictions = {}, {}, {}, {}
+        self.registrations = {}
         self.orbit_diagnostics = []
         index = max(range(len(result.masks)), key=lambda i: (result.scores[i], result.masks[i].sum()))
         mask, label = result.masks[index], result.labels[index]
@@ -756,6 +757,8 @@ class GraspEngine:
         # File/dependency/checkpoint/device failures must propagate. A deployment
         # failure must not masquerade as a low-similarity fallback.
         plans = self.normal_plan(depth, result, intrinsics, pose, joints, registration=registration)
+        # 거절된 정합도 진단에는 남기되 실제 집기·배치에 쓰는 predictions와 분리합니다.
+        self.registrations = {result.labels[index]: registration} if registration is not None else {}
         diagnostic = dict(error=error, registration=registration.fit if registration is not None else None,
                           accepted=registration is not None and registration.fit['registration_accepted'])
         for plan in plans:
@@ -769,6 +772,7 @@ class GraspEngine:
         self.stats, self.diagnostics = {}, {}
         self.proposals = {}
         self.predictions = {}
+        self.registrations = {}
         backend = self.args.grasp_backend
         if backend == 'foundationpose':
             return self.registered_plan(rgb, depths, result, intrinsics, pose, joints, observe_only)

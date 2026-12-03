@@ -133,6 +133,9 @@ class PlaceTests(unittest.TestCase):
         from vision_project.robot import home_lift
         config, bag, item, held, _ = setup()
         planner = PlacePlanner(config, CameraGeometry(calibration.load()))
+        node = object.__new__(Place)
+        node.config, node.planner = config, planner
+        node.configure(bag, item, 'lying', held=held)
         spot = bag.find_spot(lying_item(item))
         plan = planner.plan(bag, spot, item, held, home_lift(planner.tf)[-1], 'lying')
         self.assertIsNotNone(plan, planner.last_contact)
@@ -403,6 +406,7 @@ class PlaceTests(unittest.TestCase):
         node = object.__new__(Place)
         node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag, 'drop')
         node.robot, node.planner, node.release = Mock(), Mock(), Mock()
+        node.gripper_width = Mock(return_value=held.face_width)
         node.planner.last_contact = []
         node.robot.joints.return_value = HOME_J
         node.item = lambda pid: item
@@ -419,6 +423,7 @@ class PlaceTests(unittest.TestCase):
         node = object.__new__(Place)
         node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag, 'drop')
         node.robot, node.planner, node.release = Mock(), Mock(), Mock()
+        node.gripper_width = Mock(return_value=held.face_width)
         node.robot.joints.return_value = HOME_J
         node.item = lambda pid: item
         node.reachable = Mock(return_value=SimpleNamespace(pose=[0]*6, drop=0.,
@@ -461,14 +466,15 @@ class PlaceTests(unittest.TestCase):
         node.lock, node.config, node.reserved = Lock(), config, ('cola', spot, bag, 'drop')
         node.planner, node.robot, node.placed = planner, Robot(), []
         node.item, node.release = lambda pid: item, Mock()
+        node.gripper_width = Mock(return_value=held.face_width)
         reply = node.place(held, SimpleNamespace())
         self.assertTrue(reply.success, reply.message)
         self.assertFalse(reply.holding)
         self.assertTrue(reply.at_home)
         self.assertEqual(len(node.robot.paths), 4)
-        # transfer, push down, back up, return: only the push down is slow
-        self.assertEqual(node.robot.speeds, [1., config.place_descent_speed, 1., 1.])
-        node.release.assert_called_once_with(item, held.face_width)
+        self.assertEqual(node.robot.speeds, [config.place_speed, config.place_speed*config.place_descent_speed,
+                                           config.place_speed, config.place_speed])
+        node.release.assert_called_once_with(item, held.face_width, unittest.mock.ANY, release_width(config, 66.))
         np.testing.assert_allclose(node.robot.q, np.radians(HOME_J))
         self.assertIsNone(node.reserved)
         self.assertEqual(len(node.placed), 1)

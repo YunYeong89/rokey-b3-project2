@@ -116,6 +116,9 @@ class MeshCheckTests(unittest.TestCase):
                 self.assertIsNotNone(picture, name)
                 self.assertGreater(float(picture.std()), 5.)
             self.assertEqual(cv2.imread(row['images']['summary']).shape, (1260, 1200, 3))
+            self.assertEqual(cv2.imread(row['geometry_report']['summary']).shape, (940, 1440, 3))
+            geometry = json.loads(Path(row['geometry_report']['metadata']).read_text())
+            self.assertEqual(geometry['bbox_source'], 'registered_mesh_base_bounds')
             replay = Path(directory)/'replay'
             subprocess.run([sys.executable, '-m', 'vision_project.mesh_check', '--dry-run', '--grasp-backend', 'mesh',
                             '--replay', str(report.output), '--output', str(replay)], check=True, cwd=ROOT)
@@ -161,7 +164,8 @@ class MeshCheckTests(unittest.TestCase):
                                   if getattr(row, 'name', None) == 'grasp_backend'), 'foundationpose')
             values = dict(sim='false', robot_namespace='/test/', gripper_ip='test', grasp_backend='mesh',
                           mesh_grasp_config='', dry_run='true', coarse_backend='sam3', stationary='true',
-                          mesh_products='cola pepsi cup_ramen pepero', mesh_output='/tmp/mesh-check', bridge='true')
+                          mesh_products='cola pepsi cup_ramen pepero', mesh_output='/tmp/mesh-check', bridge='true',
+                          observe_speed='3.0')
             nodes = launch.nodes(values)
             self.assertEqual([n.executable for n in nodes], ['mesh_check'])
             args = create_check_parser().parse_args(nodes[0].arguments)

@@ -286,6 +286,7 @@ class Worker(InventoryCheck, GraspDetector):
                 raise RuntimeError(f'place node: {reply.message}')  # 로봇이 어디 있는지 모르면 계속하지 않음
             if not reply.success:
                 return bgr, self.skip(job, reply.message)
+            self.record_product_id, self.record_order_id = pid, job.goal.order_id
             self.start_item(self.products[pid]['sam3_prompts'][0])
             return bgr, f'{pid}: bag spot {reply.mode} at {[round(v) for v in reply.spot]}'
         if self.state == 'to_scan':

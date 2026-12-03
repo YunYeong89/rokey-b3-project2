@@ -100,6 +100,8 @@ class GraspDetector(ObjectDetector):
             self.grasp_recording = self.recorder.save(**context, plans=self.plans, selected=self.selected,
                                                        engine=self.engine, error=error)
             print(f'Grasp images: {self.grasp_recording["overlay"]}', flush=True)
+            if 'summary' in self.grasp_recording:
+                print(f'Object geometry images: {self.grasp_recording["summary"]}', flush=True)
             print(f'Grasp diagnostic data: {self.grasp_recording["metadata"]}', flush=True)
         except (OSError, ValueError, TypeError, cv2.error) as failure:
             self.grasp_recording = {'error': str(failure)}
@@ -179,7 +181,9 @@ class GraspDetector(ObjectDetector):
                     record_context = dict(bgr=bgr, depth=depth, result=None, intrinsics=intrinsics, pose=pose,
                                           joints=joints.copy(), stamp_ns=self.source.stamp_ns,
                                           stage='final_grasp' if refining else 'pre_grasp_observation',
-                                          instruction=self.pipeline.instruction, planning_attempted=False)
+                                          instruction=self.pipeline.instruction, planning_attempted=False,
+                                          product_id=getattr(self, 'record_product_id', None),
+                                          order_id=getattr(self, 'record_order_id', None))
                 if refining and getattr(self, 'focus_view', None) is not None:
                     from vision_project.perception import DetectionResult, boxes_of
                     anchor = self.focus_view
