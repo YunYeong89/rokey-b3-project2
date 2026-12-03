@@ -1,0 +1,7 @@
+# 웹 → bridge (/robot_command), bridge → supervisor (/supervisor/command)
+string command        # order | inventory | new_bag | reset | status (웹은 remove 도 보낼 수 있으나 아직 거절)
+int32 order_id
+string payload        # JSON — order: {"items": {...}, "source": "web", "plan": {...}}, bag 명령: {"req_id": ...}
+---
+bool accepted         # 받았는지 (진행 · 결과는 /order_status · /vision_count · /bag_status 토픽)
+string message

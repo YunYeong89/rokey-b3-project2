@@ -6,6 +6,11 @@ find_package(rosidl_default_generators REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/PickKeywords.srv"
+  "srv/PreparePlace.srv"
+  "srv/PlaceItem.srv"
+  "srv/RobotCommand.srv"
+  "action/PickPlace.action"
+  "action/InventoryCheck.action"
 )
 
 ament_export_dependencies(rosidl_default_runtime)

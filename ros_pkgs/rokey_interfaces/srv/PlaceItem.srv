@@ -1,0 +1,12 @@
+# pick 노드 → place 노드: 쥔 상품을 PreparePlace 가 정한 자리에 넣음
+int32 order_id
+string product_id
+float64[] approach    # 쥘 때 다가간 수평 방향 (robot base 단위벡터 [x, y, z]) — 놓을 때도 이 방향을 먼저 씀
+float64 center_offset # TCP 에서 상품 중심까지, approach 반대쪽 거리 (mm)
+float64 grasp_height  # 상품 바닥에서 TCP 까지 높이 (mm)
+float64 face_width    # 쥔 면의 폭 = 손가락이 닫히는 방향의 상품 길이 (mm)
+---
+bool success
+bool holding          # 실패 후에도 상품을 쥐고 있는지
+bool at_home          # 실패 후 HOME_J 까지 물러났는지
+string message

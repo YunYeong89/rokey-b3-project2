@@ -4,12 +4,16 @@
 로봇이 보내는 상태는 svc.handle_status / svc.handle_vision 으로 넘김
 """
 import json
+import os
 import random
 import threading
 import time
 
 from .catalog import IS_ROBOT, split_items
 from .planner import describe_ko
+
+# 로봇 명령 서비스 (vision_project bridge 노드, rokey_interfaces/srv/RobotCommand). "off" 면 예전 토픽 (/order · /scan_request · /bag_command)
+ROBOT_SERVICE = os.environ.get("PICKUP_ROBOT_SERVICE", "/robot_command")
 
 
 class RobotLink:
@@ -32,17 +36,44 @@ class RobotLink:
         self.node.create_subscription(String, "/bag_status", lambda m: svc.handle_bag_status(json.loads(m.data)), 10)
         self.node.create_subscription(String, "/order_status", lambda m: svc.handle_status(json.loads(m.data)), 10)
         self.node.create_subscription(String, "/vision_count", lambda m: svc.handle_vision(json.loads(m.data)), 10)
-        from .keywords_service import KeywordsCaller                          # 팀원 잡기 코드에 키워드 (ROS2 서비스)
+        from .keywords_service import COMPLETE_BY_SERVICE, KeywordsCaller    # 팀원 잡기 코드에 키워드 (ROS2 서비스)
         self.keywords = KeywordsCaller(self.node, svc.handle_keywords_result)
+        self.bridge = None
+        if ROBOT_SERVICE != "off" and not COMPLETE_BY_SERVICE:              # 완료 모드는 예전 키워드 방식 그대로
+            try:
+                from rokey_interfaces.srv import RobotCommand
+                self.RobotCommand = RobotCommand
+                self.bridge = self.node.create_client(RobotCommand, ROBOT_SERVICE)
+                print(f"[web] 로봇 명령 서비스: {ROBOT_SERVICE} (주문 · 재고 확인 · 봉투 명령)")
+            except ImportError as e:
+                print(f"[web] ⚠️ RobotCommand 를 불러오지 못해 예전 토픽으로 보냅니다 ({e}) — ros_pkgs 빌드 · source 확인")
         threading.Thread(target=rclpy.spin, args=(self.node,), daemon=True).start()
         print("[web] ROS2 로봇 모드")
 
     def _pub(self, pub, data):
         pub.publish(self.String(data=json.dumps(data, ensure_ascii=False)))
 
+    def _command(self, command, order_id, payload, failed):
+        """bridge 서비스로 명령 (비동기). 연결 안 됨 · 거절이면 failed(이유) — 진행 · 결과는 기존 토픽으로 옴"""
+        if not self.bridge.service_is_ready():
+            failed(f"로봇 명령 서비스 연결 안 됨 ({ROBOT_SERVICE})")
+            return
+        req = self.RobotCommand.Request(command=command, order_id=int(order_id or 0),
+                                        payload=json.dumps(payload, ensure_ascii=False))
+
+        def done(future):
+            res = future.result()
+            if res is None or not res.accepted:
+                failed(getattr(res, "message", "응답 없음"))
+        self.bridge.call_async(req).add_done_callback(done)
+
     def send_order(self, oid, items, source="web", stock=None, plan=None):
         """source: web(주문마다 새 봉투) / voice(같은 봉투에 이어 담기). stock: 장부 진열 재고 (가상 로봇이 매대를 맞춤)
         plan: 웹이 정한 담는 순서 · 키워드 (pickup/planner.py) — 있으면 로봇은 그 순서대로 (없으면 로봇이 정함)"""
+        if self.bridge is not None:
+            self._command("order", oid, {"items": items, "source": source, "plan": plan},
+                          lambda why: self.svc.handle_status({"order_id": oid, "state": "error", "message": f"로봇 명령 실패: {why}"}))
+            return
         msg = {"order_id": oid, "items": items, "source": source, "stock": stock or {}}
         if plan is not None:
             msg["plan"] = plan
@@ -51,9 +82,18 @@ class RobotLink:
         if plan is not None and keywords is not None and keywords.enabled:   # /order 다음에 잡기 키워드 서비스 (비동기)
             keywords.send(oid, plan.get("keywords") or [])
     def send_choice(self, data):      self._pub(self.pub_choice, data)
-    def request_scan(self):           self._pub(self.pub_scan, {"reason": "manual"})
+    def request_scan(self):
+        if self.bridge is not None:
+            self._command("inventory", 0, {}, lambda why: print(f"[web] 재고 확인 요청 실패: {why}"))
+        else:
+            self._pub(self.pub_scan, {"reason": "manual"})
     def send_pickup(self, oid, code): self._pub(self.pub_pickup, {"order_id": oid, "pickup_code": code})
-    def send_bag(self, data):         self._pub(self.pub_bag, data)
+    def send_bag(self, data):
+        if self.bridge is not None:
+            self._command(data.get("cmd"), 0, data, lambda why: self.svc.handle_bag_status(
+                {"req_id": data.get("req_id"), "ok": False, "cmd": data.get("cmd"), "error": why}))
+        else:
+            self._pub(self.pub_bag, data)
 
 
 class MockRobot:

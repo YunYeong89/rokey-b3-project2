@@ -1,0 +1,10 @@
+# supervisor → worker: 선반의 상품 개수 세기 (HOME_J 에서 시작하고 끝남)
+string[] product_ids  # 셀 상품 (비우면 상품 표 전부)
+---
+bool success
+string[] product_ids
+int32[] counts        # product_ids 와 같은 순서, -1: 범주에 도달하지 못함
+string message
+---
+string state
+string category       # 지금 세는 상위 범주
