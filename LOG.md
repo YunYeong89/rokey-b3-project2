@@ -1,5 +1,12 @@
 # Implementation log
 
+## 2026-12-03 — `robot.launch.py sim:=true` for the MuJoCo sim_robot; container rokey_interfaces mount
+
+- `resource/place_sim.json`: bag pose of the simulation box (simulation branch `sim_robot`, scene `place_box`): floor center (0, 550, 5) mm in the robot base frame, 300 x 240 mm inside, `view_joints` [85.38, 21.17, 42.38, -0.19, 117.73, 85.76] put the color camera 550 mm above the floor looking straight down with the real hand-eye mount (package `ModelKinematics` IK). Not the package default (`place.json` stays untaught), so the real robot never uses it.
+- `place --config FILE`: merged after the defaults and the taught `$ROS_HOME/vision_project/place.json`. `robot.launch.py sim:=true` passes `place_sim.json` and RG2 `127.0.0.1` to supervisor/worker/place (OpaqueFunction launch).
+- `docker/run.sh`: `ROKEY_INTERFACES=<web repo>/ros_pkgs/rokey_interfaces` mounts the interfaces into `/ros2_ws/src` so the container builds them (they were missing in the container). `setup.py`: data files keep only regular files (a deleted `inventory.json` left a dangling symlink in `--symlink-install` build directories and broke the build).
+- Validation: `load_config(place_sim.json)` merge, `agent_test/test_pick_place.py` 7 checks pass. Not run with ROS.
+
 ## 2026-12-03 — Supervisor / worker actions / place / bridge, SAM3.1 direct frontal pick and bag placement
 
 - Structure (`ros2 launch vision_project robot.launch.py`): `supervisor` (robot state at HOME_J idle pose, only node that sets tool/TCP, sends one action goal at a time; `/supervisor/command`, `/robot_state` JSON), `worker` (one process, nodes `/pick_and_place` and `/inventory_check` with actions of the same names; SAM3.1, RG2, camera shared), `place` (`/place/prepare`, `/place/item`), `bridge` (web `/robot_command` service, FIFO buffer, `/order_status`, `/vision_count`, `/bag_status`). Interfaces added to `rokey_interfaces` (web repo `ros_pkgs`): `PickPlace.action`, `InventoryCheck.action`, `RobotCommand.srv`, `PreparePlace.srv`, `PlaceItem.srv`. Removed: `pick` / `order_pick.py` (`/pick_keywords_srv`), standalone `inventory_check` executable, `resource/inventory.json` (-> `resource/products.json`, keyed by web product id), `Agent_util/validate_orders.py`, `Agent_util/fake_order_runtime.py`.

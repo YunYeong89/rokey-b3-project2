@@ -32,10 +32,12 @@ from vision_project.robot import HOME_J, CameraGeometry, ObservationRobot, spin
 USER_CONFIG = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_project'/'place.json'
 
 
-def load_config():
+def load_config(extra=None):
+    """resource/place.json <- 티칭 값($ROS_HOME/vision_project/place.json) <- extra (예: resource/place_sim.json)"""
     config = json.loads(package_resource('place.json').read_text())
-    if USER_CONFIG.exists():
-        config.update(json.loads(USER_CONFIG.read_text()))
+    for path in (USER_CONFIG, extra):
+        if path and Path(path).exists():
+            config.update(json.loads(Path(path).read_text()))
     return SimpleNamespace(**{key: value for key, value in config.items() if not key.startswith('_')})
 
 
@@ -92,7 +94,7 @@ class Place:
     def __init__(self, args):
         from rokey_interfaces.srv import PlaceItem, PreparePlace
         from vision_project.realsense import RosCamera
-        self.args, self.config = args, load_config()
+        self.args, self.config = args, load_config(args.config)
         if self.config.view_joints is None or self.config.center is None:
             raise SystemExit(f'Bag pose not taught: run `ros2 run vision_project place --teach view` and '
                              f'`--teach center` ({USER_CONFIG})')
@@ -283,6 +285,7 @@ def main():
     parser = argparse.ArgumentParser(description='Bag placement node (/place/prepare, /place/item).')
     parser.add_argument('--teach', choices=('view', 'center'), help='Save the current robot pose and exit.')
     parser.add_argument('--products', type=Path, default=package_resource('products.json'))
+    parser.add_argument('--config', type=Path, help='Placement JSON merged last (robot.launch.py sim:=true: place_sim.json).')
     parser.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')
     parser.add_argument('--motion-timeout', type=float, default=120.)
     parser.add_argument('--gripper-ip', default='192.168.1.1')

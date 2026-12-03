@@ -36,7 +36,9 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
-        (os.path.join('share', package_name, 'resource'), glob('resource/*.npy')+glob('resource/*.json')),
+        # isfile: --symlink-install 빌드 폴더에 남은 지운 파일의 끊긴 링크(예: inventory.json)는 빼기
+        (os.path.join('share', package_name, 'resource'),
+         [path for path in glob('resource/*.npy')+glob('resource/*.json') if os.path.isfile(path)]),
         (os.path.join('share', package_name, 'resource', 'mesh'), glob('resource/mesh/*.ply')),
         (os.path.join('share', package_name), ['requirements.txt']),
         (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),

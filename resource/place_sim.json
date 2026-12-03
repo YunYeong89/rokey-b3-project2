@@ -1,0 +1,7 @@
+{
+  "_note": "MuJoCo simulation (simulation branch sim_robot, scene place_box): floor center (0, 550, 5) mm in the robot base frame, 300 x 240 mm inside, view_joints put the color camera 550 mm above the floor looking straight down (real hand-eye mount). Used by robot.launch.py sim:=true; never on the real robot.",
+  "view_joints": [85.38, 21.17, 42.38, -0.19, 117.73, 85.76],
+  "center": [0.0, 550.0, 5.0],
+  "size": [300, 240],
+  "yaw": 0.0
+}
