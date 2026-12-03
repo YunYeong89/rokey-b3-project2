@@ -27,7 +27,8 @@ class ObjectDetector(InstructionStream):
         self.device = self.pipeline.device
         self.name = f'{args.model} + ROS detection'
         self.prompt_backend = 'SAM3 native text' if args.model == 'sam3' else f'DINOv3 + CLIP {args.clip_model}'
-        self.node = rclpy.create_node('detect_obj' if geometry is None else 'grasp_detection')
+        self.node = rclpy.create_node(getattr(args, 'node_name', None) or
+                                      ('detect_obj' if geometry is None else 'grasp_detection'))
         self.callback_group = ReentrantCallbackGroup()
         self.publisher = self.node.create_publisher(Image, 'detect_obj/image', 1)
         self.status_publisher = self.node.create_publisher(String, 'detect_obj/detections', 1)

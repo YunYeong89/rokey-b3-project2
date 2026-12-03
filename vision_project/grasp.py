@@ -680,6 +680,9 @@ class GraspEngine:
                          collision_checks=False, insertion_mm=80., face_percentile=5.,
                          face_projection_m=face, mask_center_pixel=pixel.tolist(),
                          observed_center_base_m=center.tolist(),
+                         # place 노드용: 손가락이 닫히는 방향(TCP +y)의 마스크 폭, 상품 바닥 높이
+                         face_width_m=float(np.ptp(np.percentile(points @ tcp[:3, 1], (2, 98)))),
+                         bottom_base_m=float(np.percentile(points[:, 2], 2)),
                          execution_motion='continuous_joint_splines',
                          execution_phases=['entry_through_pre_grasp', 'close', 'lift', 'retreat'])
             plans.append(GraspPose(center, tcp[:3, 3].copy(), tcp, gap, 0., q, reach, leave, 1., terms))

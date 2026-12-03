@@ -1,7 +1,7 @@
 """Package-local poses, calibrated RGB-D geometry and Doosan observation motion."""
 import time
 from collections import deque
-from threading import Condition
+from threading import Condition, Thread
 
 from vision_project.model_loader import package_resource
 
@@ -13,7 +13,18 @@ HOME_J = [0, 0, 90, 0, 90, 90]
 # Joint velocity (deg/s) and acceleration (deg/s^2) for initial real-robot validation.
 VELOCITY, ACC = 15, 5
 NORMAL_VELOCITY, NORMAL_ACC = 30, 20
+LINE_VELOCITY, LINE_ACC = (50., 30.), (50., 30.)  # move_line: mm/s, deg/s
+REACHED = 3.  # mm: 직선 이동 뒤 목표와의 허용 오차
 ORBIT_YAW, ORBIT_PITCH = 20., 15.  # degrees about the individual observation center
+
+
+def spin(node, threads=4):
+    """Spin a node in a background MultiThreadedExecutor (service calls wait on futures from other threads)."""
+    from rclpy.executors import MultiThreadedExecutor
+    executor = MultiThreadedExecutor(num_threads=threads)
+    executor.add_node(node)
+    Thread(target=executor.spin, daemon=True).start()
+    return executor
 
 
 def pose_matrix(x, y, z, rx, ry, rz):
@@ -215,7 +226,8 @@ class JointHistory:
 class ObservationRobot:
     """Synchronous M0609 services: observation poses, FK checks and planned joint paths."""
     def __init__(self, node, group, namespace='/dsr01/dsr_controller2/', motion_timeout=120.,
-                 velocity=VELOCITY, acceleration=ACC):
+                 velocity=VELOCITY, acceleration=ACC, configure=True):
+        """configure: 시작 시 tool/TCP 설정 (여러 노드가 함께 뜨면 supervisor 하나만 — 움직이는 중에는 설정 불가)."""
         from dsr_msgs2 import srv
         from vision_project import calibration
         self.node, self.group, self.srv = node, group, srv
@@ -229,11 +241,13 @@ class ObservationRobot:
                            ('motion/check_motion', srv.CheckMotion),
                            ('motion/fkin', srv.Fkin),
                            ('motion/ikin', srv.Ikin), ('motion/move_joint', srv.MoveJoint),
+                           ('motion/move_line', srv.MoveLine),
                            ('motion/move_spline_joint', srv.MoveSplineJoint), ('motion/move_stop', srv.MoveStop),
                            ('tool/get_current_tool', srv.GetCurrentTool), ('tool/set_current_tool', srv.SetCurrentTool),
                            ('tcp/get_current_tcp', srv.GetCurrentTcp), ('tcp/set_current_tcp', srv.SetCurrentTcp)):
             self.clients[name] = node.create_client(kind, self.namespace+name, callback_group=group)
-        self.configure_tool(calibration.TOOL_NAME, calibration.TCP_NAME)
+        if configure:
+            self.configure_tool(calibration.TOOL_NAME, calibration.TCP_NAME)
 
     def set_mode(self, mode):
         # Check the setter result first: DRFL can cache a requested mode even when it rejects it.
@@ -290,6 +304,47 @@ class ObservationRobot:
         request = self.srv.MoveJoint.Request(pos=list(map(float, joints)), vel=self.velocity, acc=self.acceleration,
                                              mode=0, sync_type=0, radius=0.)
         self.call('motion/move_joint', request, timeout=self.motion_timeout)
+
+    def move_line(self, pose):
+        """Straight TCP move to a controller pose (mm, ZYZ deg); the controller can stop short near singularities."""
+        request = self.srv.MoveLine.Request(pos=list(map(float, pose)), vel=list(LINE_VELOCITY), acc=list(LINE_ACC),
+                                            time=0., radius=0., ref=0, mode=0, blend_type=0, sync_type=0)
+        self.call('motion/move_line', request, timeout=self.motion_timeout)
+        self.reached(pose, REACHED)
+
+    def reached(self, pose, tolerance):
+        error = np.abs(np.subtract(self.pose()[:3], pose[:3])).max()
+        if error > tolerance:
+            raise RuntimeError(f'TCP stopped {error:.1f} mm from {np.round(pose[:3], 1).tolist()}')
+        return error
+
+    def ik_nearest(self, pose, min_elbow=20., min_wrist=10.):
+        """Controller IK over 8 solution spaces -> joints (deg) nearest the current ones, or None.
+        Near-straight elbow/wrist and arm-behind/elbow-down solutions go last (pickplace_sam2 movejx rule)."""
+        now, best = self.joints(), None
+        azimuth = np.degrees(np.arctan2(pose[1], pose[0]))
+        for space in range(8):
+            try:
+                q = np.array(self.call('motion/ikin', self.srv.Ikin.Request(
+                    pos=list(map(float, pose)), sol_space=space, ref=0)).conv_posj, float)
+            except RuntimeError:
+                continue
+            if len(q) != 6 or not np.isfinite(q).all() or abs(q).max() > 360:
+                continue
+            cost = abs(q-now).sum() + 1e4*(abs(q[2]) < min_elbow or abs(q[4]) < min_wrist) \
+                + 1e3*(abs((q[0]-azimuth+180) % 360-180) > 90) + 500*(q[2] < 0)
+            if best is None or cost < best[0]:
+                best = cost, q
+        return None if best is None else best[1]
+
+    def move_pose(self, pose):
+        """Joint-interpolated move to a controller pose (avoids straight-line singularities on long transfers)."""
+        q = self.ik_nearest(pose)
+        if q is None:
+            raise RuntimeError(f'No controller IK solution for {np.round(pose[:3], 1).tolist()}')
+        self.move(q)
+        if self.reached(pose, 50.) > REACHED:
+            self.move_line(pose)
 
     def move_path(self, radians):
         """Execute a phase in one spline, stopping only at its final waypoint."""

@@ -1,0 +1,43 @@
+{
+  "_note": "Robot products keyed by web product id (pickup_web products.json). category: upper category label for inventory; prompts: CLIP (sam2); sam3_prompts[0]: pick instruction; size_mm [length, width, height] and weight_g for bag placement. cider/pepero sizes from product_scan_3d, others from pickplace_sam2 PRODUCT_SPECS (example values).",
+  "cola": {
+    "name": "콜라", "category": "drinks",
+    "prompts": ["Coca-Cola can", "red Coca-Cola soda can"], "sam3_prompts": ["Coca-Cola can"],
+    "size_mm": [66, 66, 122], "weight_g": 370, "fragile": false
+  },
+  "pepsi": {
+    "name": "펩시", "category": "drinks",
+    "prompts": ["Pepsi can", "blue Pepsi soda can"], "sam3_prompts": ["Pepsi can"],
+    "size_mm": [66, 66, 122], "weight_g": 370, "fragile": false
+  },
+  "cider": {
+    "name": "사이다", "category": "drinks",
+    "prompts": ["cider can", "green cider lemon lime soda can"], "sam3_prompts": ["cider can"],
+    "size_mm": [53, 53, 134], "weight_g": 265, "fragile": false
+  },
+  "tuna_can": {
+    "name": "참치캔", "category": "canned_food",
+    "prompts": ["Dongwon tuna can", "round gold tin can of tuna with a Korean label"], "sam3_prompts": ["tuna can"],
+    "size_mm": [86, 86, 45], "weight_g": 180, "fragile": false
+  },
+  "spam_can": {
+    "name": "스팸 통조림", "category": "canned_food",
+    "prompts": ["SPAM can", "rectangular gold can of SPAM luncheon meat"], "sam3_prompts": ["Spam can"],
+    "size_mm": [100, 60, 75], "weight_g": 340, "fragile": false
+  },
+  "cup_ramen": {
+    "name": "컵라면", "category": "cup_noodles",
+    "prompts": ["cup of instant noodles", "instant ramen noodle cup"], "sam3_prompts": ["cup of instant noodles"],
+    "size_mm": [98, 98, 105], "weight_g": 80, "fragile": true
+  },
+  "pepero": {
+    "name": "빼빼로", "category": "boxed_snacks",
+    "prompts": ["Pepero box", "box of Pepero chocolate biscuit sticks"], "sam3_prompts": ["Pepero box"],
+    "size_mm": [88, 24, 163], "weight_g": 50, "fragile": false
+  },
+  "snack_bag": {
+    "name": "과자", "category": "bagged_snacks",
+    "prompts": ["bag of potato chips", "bag of snacks"], "sam3_prompts": ["bag of chips"],
+    "size_mm": [180, 130, 60], "weight_g": 60, "fragile": false
+  }
+}

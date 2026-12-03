@@ -1,4 +1,6 @@
 """ROS flow: category -> individual selection -> elevated centered view -> continuous RGB-D fusion -> checked grasp.
+With --model sam3 (default) the flow is direct: SAM3.1 instruction detection on the whole scan frame -> frontal view
+of the chosen mask -> grasp from that mask reprojected into the new view (no upper categories, CLIP or 2nd detection).
 
 --scan keeps detection-only observation; --grasp plans and re-observes; --pick executes once.
 """
@@ -27,6 +29,7 @@ class GraspDetector(ObjectDetector):
         super().__init__(args, CameraGeometry(calibration.load()))
         self.commands = SimpleQueue()
         self.state = 'start' if args.scan else 'detecting'
+        self.direct = args.model == 'sam3'
         self.fresh_after_ns = 0
         self.engine = None
         self.recorder = None
@@ -36,7 +39,7 @@ class GraspDetector(ObjectDetector):
             self.engine = GraspEngine(args, self.pipeline.geometry)
             self.recorder = GraspRecorder(args, self.pipeline.geometry)
         self.far, self.plans, self.selected = None, [], None
-        self.rg = None
+        self.rg, self.gripper_closed = None, False
         self.plan_joints = None
         self.target_views = []
         self.target_label = None
@@ -53,7 +56,8 @@ class GraspDetector(ObjectDetector):
                 qos_profile_sensor_data, callback_group=self.callback_group)
             print(f'Continuous observation joint states: {topic}', flush=True)
         profile = dict(velocity=NORMAL_VELOCITY, acceleration=NORMAL_ACC) if getattr(args, 'normal', False) else {}
-        self.robot = ObservationRobot(self.node, self.callback_group, args.robot_namespace, args.motion_timeout, **profile)
+        self.robot = ObservationRobot(self.node, self.callback_group, args.robot_namespace, args.motion_timeout,
+                                      configure=getattr(args, 'configure_tool', True), **profile)
         self.services = [
             self.node.create_service(Trigger, 'get_detections', self.get_detections, callback_group=self.callback_group),
             self.node.create_service(Trigger, 'get_grasp_positions', self.get_positions, callback_group=self.callback_group),
@@ -80,8 +84,8 @@ class GraspDetector(ObjectDetector):
             self.far, self.plans, self.selected, self.plan_joints = None, [], None, None
             self.target_views, self.target_label = [], None
             self.focus_view = None
-            if self.state == 'waiting' and self.pipeline.map_recorded:
-                self.state = 'select' if text else 'waiting'
+            if self.state == 'waiting' and (self.direct or self.pipeline.map_recorded):
+                self.state = ('fine' if self.direct else 'select') if text else 'waiting'
             elif self.state not in ('start', 'scan'):
                 self.state = 'rescan'
             self.result = empty_payload('moving')
@@ -127,7 +131,8 @@ class GraspDetector(ObjectDetector):
                 if not home_only:
                     self.publish(bgr, empty_payload('moving_scan'))
                     self.robot.move(SCAN_J)
-                self.settle_after_motion('home_ready' if home_only else 'scan')
+                first = ('fine' if self.pipeline.instruction else 'waiting') if self.direct else 'scan'
+                self.settle_after_motion('home_ready' if home_only else first)
                 return bgr, 'Waiting for a fresh settled RGB-D frame'
             if self.source.stamp_ns < self.fresh_after_ns:
                 return bgr, 'Waiting for a fresh settled RGB-D frame'
@@ -177,11 +182,12 @@ class GraspDetector(ObjectDetector):
                     from vision_project.perception import DetectionResult, boxes_of
                     anchor = self.focus_view
                     points = self.view_points(anchor)
-                    mask, _ = self.pipeline.track_target(rgb, depth, intrinsics, pose, points)
+                    mask = (self.pipeline.reproject(points, depth, intrinsics, pose) if self.direct else
+                            self.pipeline.track_target(rgb, depth, intrinsics, pose, points)[0])
                     result = DetectionResult(mask[None], boxes_of(mask[None]), np.zeros(1, int),
                         [self.target_label], np.array([np.median(depth[mask & (depth > 0)])]), np.ones(1), 'fine')
                 else:
-                    result = self.pipeline.fine(rgb, depth, intrinsics, pose)
+                    result = (self.pipeline.single if self.direct else self.pipeline.fine)(rgb, depth, intrinsics, pose)
                 if record_context is not None:
                     record_context['result'] = result
                 payload = self.pipeline.payload(result, depth, intrinsics, pose)
@@ -447,15 +453,14 @@ class GraspDetector(ObjectDetector):
             self.rg.close_gripper()
         else:
             self.rg.move_gripper(int(round(width*10)))
+        self.gripper_closed = width is None  # 닫은 뒤에는 쥐고 있다고 봄 (센서 판정 없이)
         time.sleep(.5)
         deadline = time.monotonic()+5.
         while True:
             status = self.rg.status_word()
             if status & 0b1111100:
                 raise RuntimeError(f'RG2 safety status: {status}')
-            if not status & 1:
-                if width is None and not status & 2:
-                    raise RuntimeError('RG2 closed without detecting a held object')
+            if not status & 1:  # 너비/물체 감지로 실패 처리하지 않음 (잘못 잡아도 그대로 진행)
                 return
             if time.monotonic() > deadline:
                 raise TimeoutError('RG2 did not finish its command')
@@ -477,8 +482,6 @@ class GraspDetector(ObjectDetector):
         self.robot.move_path(paths['retreat'][1:])
         payload.update(state='picked', ready=False, robot_tcp_mm_zyz_deg=self.robot.pose(),
                        gripper_width_mm=self.rg.get_width(), grip_detected=bool(self.rg.status_word() & 2))
-        if not payload['grip_detected']:
-            raise RuntimeError('RG2 lost the object during lift/extraction')
         self.state = 'picked'
         self.settle_after_motion('picked')
         while True:
@@ -514,13 +517,9 @@ class GraspDetector(ObjectDetector):
         return response
 
 
-def parse_args(normal_default=False, order_service=False, model_default='sam2'):
-    parser = create_parser()
-    parser.set_defaults(normal=normal_default, model=model_default)
-    if order_service:
-        parser.add_argument('--pick-service', default='/pick_keywords_srv', help='Ordered web-pick service name.')
-        parser.add_argument('--order-timeout', type=float, default=600.,
-                            help='Maximum seconds for a complete order; timeout locks further motion/orders.')
+def parse_args(parser=None):
+    """detection / worker 공통 인자 검사 (parser: 추가 인자를 넣은 create_parser())."""
+    parser = parser or create_parser()
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
     args.grasp = args.grasp or args.pick
     args.scan = args.scan or args.grasp
@@ -531,11 +530,6 @@ def parse_args(normal_default=False, order_service=False, model_default='sam2'):
     if (not np.isfinite(args.observation_min_distance) or args.observation_min_distance <= 0
             or not 0 < args.observation_fill < 1):
         parser.error('--observation-min-distance must be positive and --observation-fill must be between 0 and 1')
-    if order_service:
-        if args.instruction:
-            parser.error('pick waits for service requests; use detection --pick --instruction for a single manual pick')
-        if not np.isfinite(args.order_timeout) or args.order_timeout <= 0:
-            parser.error('--order-timeout must be positive and finite')
     return args
 
 

@@ -324,12 +324,13 @@ class StateTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertTrue(response.success)
 
-    def test_gripper_no_object_stops_before_lift(self):
+    def test_gripper_no_object_still_continues(self):
+        # 너비/물체 감지로 파지 실패를 판정하지 않음: 닫히면 그대로 진행하고 닫힌 상태로 기록
         node, _, _ = fake_node()
         node.rg = SimpleNamespace(close_gripper=lambda: None, status_word=lambda: 0)
         with patch('vision_project.detection.time.sleep'):
-            with self.assertRaisesRegex(RuntimeError, 'without detecting'):
-                GraspDetector.grip(node)
+            GraspDetector.grip(node)
+        self.assertTrue(node.gripper_closed)
 
 
 if __name__ == '__main__':

@@ -39,6 +39,7 @@ setup(
         (os.path.join('share', package_name, 'resource'), glob('resource/*.npy')+glob('resource/*.json')),
         (os.path.join('share', package_name, 'resource', 'mesh'), glob('resource/mesh/*.ply')),
         (os.path.join('share', package_name), ['requirements.txt']),
+        (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),
     ]+model_data()+robot_data(),
     install_requires=['setuptools'],
     zip_safe=False,
@@ -55,8 +56,10 @@ setup(
         'console_scripts': [
             'detection = vision_project.detection:main',
             'detect_obj = vision_project.detect_obj:main',
-            'pick = vision_project.pick:main',
-            'inventory_check = vision_project.inventory_check:main',
+            'worker = vision_project.worker:main',
+            'place = vision_project.place:main',
+            'supervisor = vision_project.supervisor:main',
+            'bridge = vision_project.bridge:main',
         ],
     },
 )

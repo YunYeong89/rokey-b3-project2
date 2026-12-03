@@ -17,6 +17,13 @@ def package_resource(name):
     return Path(get_package_share_directory('vision_project')) / 'resource' / name
 
 
+def products(path=None):
+    """웹 상품 id -> 로봇 상품 정보 (resource/products.json, '_'로 시작하는 키는 설명)."""
+    import json
+    rows = json.loads(Path(path or package_resource('products.json')).read_text())
+    return {pid: row for pid, row in rows.items() if not pid.startswith('_')}
+
+
 def model_directory():
     if os.environ.get('VISION_MODEL_DIR'):
         return Path(os.environ['VISION_MODEL_DIR']).expanduser().resolve()

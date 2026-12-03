@@ -205,7 +205,7 @@ class DetectionPipeline:
         direction = (base_camera[:3, 2] if direction is None else np.asarray(direction))* (self.args.region_rear if rear is None else rear)
         self.region = low-.03+np.minimum(direction, 0), high+.03+np.maximum(direction, 0)
 
-    def project_support(self, points, depth, intrinsics, pose):
+    def project_support(self, points, depth, intrinsics, pose, consistent=True):
         inverse = np.linalg.inv(self.geometry.base_camera(pose))
         local = points @ inverse[:3, :3].T+inverse[:3, 3]
         local = local[local[:, 2] > .05]
@@ -213,10 +213,15 @@ class DetectionPipeline:
         inside = ((uv >= 0) & (uv < depth.shape[::-1])).all(1)
         uv, local = uv[inside], local[inside]
         u, v = uv.T
-        seen = (depth[v, u] > 0) & (abs(depth[v, u]-local[:, 2]) < .03)
+        seen = (depth[v, u] > 0) & (abs(depth[v, u]-local[:, 2]) < .03) if consistent else np.ones(len(u), bool)
         support = np.zeros(depth.shape, np.uint8)
         support[v[seen], u[seen]] = 1
         return cv2.dilate(support, np.ones((7, 7), np.uint8)) > 0
+
+    def reproject(self, points, depth, intrinsics, pose):
+        """Earlier-view mask points in this view without a new detection: depth-consistent pixels, else all projected."""
+        support = self.project_support(points, depth, intrinsics, pose)
+        return support if support.sum() >= 20 else self.project_support(points, depth, intrinsics, pose, consistent=False)
 
     def focus(self, mask, depth, intrinsics, pose):
         core = cv2.erode(mask.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
@@ -416,7 +421,9 @@ class DetectionPipeline:
 def create_parser():
     parser = argparse.ArgumentParser(description='Calibrated ROS detection, continuous RGB-D fusion and measured-only geometric grasps for M0609/RG2.',
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    parser.add_argument('--model', choices=('sam2', 'fastsam', 'sam3'), default='sam2')
+    parser.add_argument('--model', choices=('sam2', 'fastsam', 'sam3'), default='sam3',
+                        help='sam3: SAM3.1 text detection on the whole scan frame, then a direct frontal grasp '
+                             '(no upper categories, CLIP or second detection); sam2/fastsam: category hierarchy.')
     parser.add_argument('--variant', help='Default: sam2.1_small or FastSAM-s.')
     parser.add_argument('--instruction', '--object', dest='instruction')
     parser.add_argument('--device', choices=('auto', 'cuda', 'mps', 'cpu'), default='auto')

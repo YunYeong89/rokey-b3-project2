@@ -1,0 +1,265 @@
+"""worker: pick_and_place · inventory_check 액션 서버를 한 프로세스에 둡니다 (SAM3.1, 로봇, RG2, 카메라를 공유).
+
+노드 /pick_and_place (액션 pick_and_place)와 /inventory_check (액션 inventory_check). 두 작업 모두 HOME_J(대기 자세)에서
+시작하고 끝나며 goal은 한 번에 하나만 받습니다 (보내는 쪽은 supervisor).
+
+pick_and_place, 상품마다:
+  place 노드 /place/prepare (봉투 촬영 -> 넣을 자리) -> SCAN_J에서 SAM3.1로 화면 전체 1차 검출 -> 고른 마스크의 정면 시점 ->
+  2차 검출 없이 그 마스크를 다시 투영해 마스크 중심을 가로로 쥐는 정면 집기 -> HOME_J -> place 노드 /place/item (넣기).
+  잘못 검출했거나 너비가 맞지 않아도 그대로 집습니다. 못 찾음 · 봉투 자리 없음 · 집기 동작 실패는 그 상품만 건너뛰고,
+  그리퍼를 닫은 뒤 실패하면 holding으로 멈춥니다 (supervisor reset 전까지). 취소는 상품 사이에서만 받습니다.
+inventory_check: inventory_check.InventoryCheck (SCAN_J 전체 검출로 개수).
+
+    ros2 run vision_project worker --headless
+"""
+from dataclasses import dataclass, field
+from pathlib import Path
+from threading import Event
+import time
+
+import rclpy
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+
+from vision_project.detection import GraspDetector, parse_args
+from vision_project.inventory_check import InventoryCheck
+from vision_project.model_loader import package_resource, products
+from vision_project.perception import create_parser
+from vision_project.robot import HOME_J, SCAN_J
+
+
+@dataclass
+class Job:
+    kind: str                 # order | inventory
+    goal: object
+    handle: object
+    finished: Event = field(default_factory=Event)
+    index: int = 0
+    prepared: bool = False
+    picked: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)  # [(상품 id, 이유)]
+    cancel: bool = False
+    result: dict = field(default_factory=dict)
+
+
+class Worker(InventoryCheck, GraspDetector):
+    def __init__(self, args):
+        from rokey_interfaces.action import InventoryCheck as InventoryAction, PickPlace
+        from rokey_interfaces.srv import PlaceItem, PreparePlace
+        super().__init__(args)
+        self.PickPlace, self.InventoryAction = PickPlace, InventoryAction
+        self.PlaceItem, self.PreparePlace = PlaceItem, PreparePlace
+        self.products = products(args.products)
+        self.state, self.job, self.last_feedback = 'idle', None, None
+        self.inventory_node = rclpy.create_node('inventory_check')
+        self.executor.add_node(self.inventory_node)
+        options = dict(goal_callback=self.accept, cancel_callback=lambda goal: CancelResponse.ACCEPT)
+        self.actions = [
+            ActionServer(self.node, PickPlace, 'pick_and_place', self.run_goal, callback_group=self.callback_group,
+                         **options),
+            ActionServer(self.inventory_node, InventoryAction, 'inventory_check', self.run_goal,
+                         callback_group=ReentrantCallbackGroup(), **options)]
+        self.prepare_client = self.node.create_client(PreparePlace, 'place/prepare', callback_group=self.callback_group)
+        self.place_client = self.node.create_client(PlaceItem, 'place/item', callback_group=self.callback_group)
+        print('Worker: actions /pick_and_place, /inventory_check (idle at HOME_J)', flush=True)
+
+    # 수동 입력 · 직접 이동 서비스는 쓰지 않음 (작업은 액션으로만)
+    def _read_input(self):
+        pass
+
+    def set_instruction(self, text):
+        pass
+
+    def queue(self, command, response):
+        response.success, response.message = False, f'{command} is disabled; use the worker actions'
+        return response
+
+    def get_positions(self, request, response):
+        response.success, response.message = False, 'use the pick_and_place action'
+        return response
+
+    # ------------------------------------------------------------------ 액션 (executor 스레드)
+    def accept(self, request):
+        return GoalResponse.ACCEPT if self.job is None and self.state == 'idle' else GoalResponse.REJECT
+
+    def run_goal(self, handle):  # GraspDetector.execute(payload)는 집기 실행이라 이름을 구분
+        order = isinstance(handle.request, self.PickPlace.Goal)
+        job = Job('order' if order else 'inventory', handle.request, handle)
+        if order:
+            self.state = 'order_next'
+        else:
+            self.start_inventory(list(handle.request.product_ids))
+        self.job = job  # 추론 스레드가 이 작업을 진행
+        job.finished.wait()
+        if job.result.pop('canceled', False):
+            handle.canceled()
+        elif job.result['success']:
+            handle.succeed()
+        else:
+            handle.abort()
+        return (self.PickPlace if order else self.InventoryAction).Result(**job.result)
+
+    # ------------------------------------------------------------------ 추론 스레드
+    def process(self, frame):
+        job = self.job
+        if job is None:
+            return frame[0], 'Idle at HOME_J: waiting for an action goal'
+        try:
+            if job.kind == 'inventory':
+                overlay, status = self.inventory_step(frame)
+                if self.state == 'inventory_done':
+                    ids = list(job.goal.product_ids) or list(self.items)
+                    counts = [-1 if self.counts.get(pid) is None else int(self.counts[pid]) for pid in ids]
+                    self.complete(job, success=True, product_ids=ids, counts=counts, message=status)
+                elif self.state != self.last_feedback:
+                    self.last_feedback = self.state
+                    job.handle.publish_feedback(self.InventoryAction.Feedback(state=self.state, category=''))
+                return overlay, status
+            return self.order_step(job, frame)
+        except Exception as error:
+            print(f'Worker {job.kind} failed: {error}', flush=True)
+            if job.kind == 'inventory':
+                return frame[0], self.complete(job, success=False, product_ids=[], counts=[], message=str(error))
+            return frame[0], self.complete(job, success=False, holding=self.gripper_closed, message=str(error))
+
+    def order_step(self, job, frame):
+        bgr, ids = frame[0], list(job.goal.product_ids)
+        if self.state == 'order_next':
+            job.cancel = job.cancel or job.handle.is_cancel_requested  # 취소는 상품 사이에서만
+            if job.cancel or job.index >= len(ids):
+                return bgr, self.complete(job, success=not job.cancel, canceled=job.cancel,
+                                          message='canceled' if job.cancel else 'order complete')
+            pid = ids[job.index]
+            if pid not in self.products:
+                return bgr, self.skip(job, 'not a robot product')
+            self.feedback(job, 'preparing_place')
+            reply = self.call(self.prepare_client, self.PreparePlace.Request(
+                order_id=job.goal.order_id, product_id=pid, new_bag=job.goal.new_bag and not job.prepared))
+            job.prepared = True
+            if not reply.success and reply.message.startswith('robot error'):
+                raise RuntimeError(f'place node: {reply.message}')  # 로봇이 어디 있는지 모르면 계속하지 않음
+            if not reply.success:
+                return bgr, self.skip(job, reply.message)
+            self.start_item(self.products[pid]['sam3_prompts'][0])
+            return bgr, f'{pid}: bag spot {reply.mode} at {[round(v) for v in reply.spot]}'
+        if self.state == 'to_scan':
+            self.feedback(job, 'picking')
+            self.robot.move(SCAN_J)
+            self.settle_after_motion('fine')
+            return bgr, 'At SCAN_J; waiting for a fresh settled RGB-D frame'
+        if self.state == 'picked':
+            return bgr, self.place(job, ids[job.index])
+        overlay, status = GraspDetector.process(self, frame)
+        if self.state == 'error':
+            if self.gripper_closed:
+                return bgr, self.complete(job, success=False, holding=True, message=status)
+            self.robot.move(HOME_J)
+            return overlay, self.skip(job, status)
+        return overlay, status
+
+    def start_item(self, prompt):
+        self.far, self.plans, self.selected, self.plan_joints = None, [], None, None
+        self.target_views, self.target_label, self.focus_view = [], None, None
+        self.grasp_recording = None
+        self.pipeline.parent, self.pipeline.region, self.pipeline.tracks = None, None, []
+        self.pipeline.set_instruction(prompt)
+        self.state = 'to_scan'
+
+    def place(self, job, pid):
+        self.feedback(job, 'placing')
+        self.robot.move(HOME_J)
+        request = self.held(job, pid)
+        if self.rg is not None:  # RG2 Modbus는 place 노드가 엶
+            self.rg.close_connection()
+            self.rg = None
+        reply = self.call(self.place_client, request, self.args.place_timeout)
+        if reply.success:
+            self.gripper_closed = False
+            job.picked.append(pid)
+            job.index += 1
+            self.state = 'order_next'
+            self.feedback(job, 'placed')
+            return f'{pid} placed ({len(job.picked)}/{len(job.goal.product_ids)}): {reply.message}'
+        self.gripper_closed = reply.holding
+        if reply.holding:
+            return self.complete(job, success=False, holding=True, message=reply.message)
+        if not reply.at_home:
+            self.robot.move(HOME_J)
+        return self.skip(job, reply.message)
+
+    def held(self, job, pid):
+        """쥔 상품의 TCP 기준 위치: 쥔 면 폭(손가락 방향), 상품 중심까지 거리, 바닥에서 TCP 높이 (mm)."""
+        tcp, terms = self.selected.tcp, self.selected.terms
+        approach = tcp[:3, 2]
+        face_width = terms['face_width_m']*1000
+        length, width, height = self.products[pid]['size_mm']
+        depth = width if abs(face_width-length) <= abs(face_width-width) else length  # 쥔 면이 아닌 수평 변
+        return self.PlaceItem.Request(
+            order_id=job.goal.order_id, product_id=pid, approach=approach.tolist(),
+            center_offset=float((tcp[:3, 3] @ approach - terms['face_projection_m'])*1000 - depth/2),
+            grasp_height=float(min(max((tcp[2, 3]-terms['bottom_base_m'])*1000, 0.), height)),
+            face_width=float(face_width))
+
+    def skip(self, job, reason):
+        pid = job.goal.product_ids[job.index]
+        job.skipped.append((pid, reason))
+        job.index += 1
+        self.state = 'order_next'
+        print(f'Skipped {pid}: {reason}', flush=True)
+        self.feedback(job, 'skipped')
+        return f'Skipped {pid}: {reason}'
+
+    def feedback(self, job, state):
+        ids = job.goal.product_ids
+        job.handle.publish_feedback(self.PickPlace.Feedback(
+            state=state, current=ids[job.index] if job.index < len(ids) else '', done=len(job.picked),
+            total=len(ids), picked=list(job.picked)))
+
+    def complete(self, job, **result):
+        holding = result.get('holding', False)
+        if job.kind == 'order':
+            result = dict(result, picked=job.picked, skipped=[p for p, _ in job.skipped],
+                          reasons=[r for _, r in job.skipped], holding=holding)
+        if not holding:
+            try:
+                self.robot.move(HOME_J)
+            except Exception as error:
+                result.update(success=False, message=f'{result.get("message", "")}; HOME_J failed: {error}')
+        self.state, self.job, self.last_feedback = 'idle', None, None
+        job.result = result
+        job.finished.set()
+        print(f'Worker {job.kind} finished: {result.get("message", "")}', flush=True)
+        return result.get('message', '')
+
+    def call(self, client, request, timeout=120.):
+        if not client.wait_for_service(timeout_sec=5.):
+            raise RuntimeError(f'{client.srv_name} unavailable (is the place node running?)')
+        future = client.call_async(request)
+        deadline = time.monotonic()+timeout
+        while not future.done():
+            if time.monotonic() > deadline:
+                raise TimeoutError(f'{client.srv_name} timed out')
+            time.sleep(.02)
+        return future.result()
+
+
+def main():
+    parser = create_parser()
+    parser.description = 'pick_and_place and inventory_check action servers (SAM3.1 direct frontal grasp).'
+    parser.set_defaults(normal=True, headless=True)
+    parser.add_argument('--products', type=Path, default=package_resource('products.json'))
+    parser.add_argument('--place-timeout', type=float, default=300., help='Seconds to wait for /place/item.')
+    args = parse_args(parser)
+    if args.model != 'sam3':
+        parser.error('worker needs --model sam3 (text-prompted SAM3.1 detection)')
+    args.scan = args.grasp = args.pick = True
+    args.instruction, args.node_name, args.configure_tool = None, 'pick_and_place', False
+    rclpy.init()
+    try:
+        Worker(args).run()
+    finally:
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
