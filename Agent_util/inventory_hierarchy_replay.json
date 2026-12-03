@@ -1,0 +1,399 @@
+{
+  "source": "/Users/wonjun/Desktop/wonjun/vision_with_ur5e/Agent_util/hierarchy_small",
+  "coarse_threshold": 0.5,
+  "clip_minimum": 0.2,
+  "reused_proposals_and_dino_features": true,
+  "ground_truth_inference_input": false,
+  "fine_sam3_not_run": true,
+  "views": [
+    {
+      "view": 0,
+      "mask_count": 14,
+      "object_masks": 10,
+      "dino_reference_correct": 10,
+      "dino_clip_correct": 10,
+      "non_object_masks": 4,
+      "classified_non_object_masks": 4,
+      "rows": [
+        {
+          "mask": 1,
+          "purity": 0.844,
+          "dino_reference": 1,
+          "dino_clip": 1,
+          "clip_score": 0.3302,
+          "object": "calbee_hot_spicy_1",
+          "truth": 1
+        },
+        {
+          "mask": 3,
+          "purity": 0.798,
+          "dino_reference": 1,
+          "dino_clip": 1,
+          "clip_score": 0.3302,
+          "object": "calbee_prawn_crackers_1",
+          "truth": 1
+        },
+        {
+          "mask": 4,
+          "purity": 0.997,
+          "dino_reference": 0,
+          "dino_clip": 0,
+          "clip_score": 0.2936,
+          "object": "nongshim_kimchi_cup_1",
+          "truth": 0
+        },
+        {
+          "mask": 5,
+          "purity": 0.996,
+          "dino_reference": 2,
+          "dino_clip": 2,
+          "clip_score": 0.3366,
+          "object": "coca_cola_1",
+          "truth": 2
+        },
+        {
+          "mask": 8,
+          "purity": 0.988,
+          "dino_reference": 3,
+          "dino_clip": 3,
+          "clip_score": 0.3124,
+          "object": "dongwon_tuna_1",
+          "truth": 3
+        },
+        {
+          "mask": 9,
+          "purity": 0.984,
+          "dino_reference": 3,
+          "dino_clip": 3,
+          "clip_score": 0.3124,
+          "object": "dongwon_tuna_2",
+          "truth": 3
+        },
+        {
+          "mask": 10,
+          "purity": 0.875,
+          "dino_reference": 2,
+          "dino_clip": 2,
+          "clip_score": 0.3366,
+          "object": "sprite_1",
+          "truth": 2
+        },
+        {
+          "mask": 11,
+          "purity": 0.989,
+          "dino_reference": 0,
+          "dino_clip": 0,
+          "clip_score": 0.2936,
+          "object": "nongshim_claypot_cup_1",
+          "truth": 0
+        },
+        {
+          "mask": 12,
+          "purity": 0.966,
+          "dino_reference": 3,
+          "dino_clip": 3,
+          "clip_score": 0.3124,
+          "object": "spam_2",
+          "truth": 3
+        },
+        {
+          "mask": 13,
+          "purity": 0.878,
+          "dino_reference": 4,
+          "dino_clip": 4,
+          "clip_score": 0.2494,
+          "object": "pepero_1",
+          "truth": 4
+        }
+      ],
+      "non_object_rows": [
+        {
+          "mask": 0,
+          "purity": 0.0,
+          "dino_reference": 100,
+          "dino_clip": 3,
+          "clip_score": 0.247
+        },
+        {
+          "mask": 2,
+          "purity": 0.0,
+          "dino_reference": 102,
+          "dino_clip": 3,
+          "clip_score": 0.2362
+        },
+        {
+          "mask": 6,
+          "purity": 0.0,
+          "dino_reference": 100,
+          "dino_clip": 3,
+          "clip_score": 0.247
+        },
+        {
+          "mask": 7,
+          "purity": 0.0,
+          "dino_reference": 100,
+          "dino_clip": 3,
+          "clip_score": 0.247
+        }
+      ]
+    },
+    {
+      "view": 1,
+      "mask_count": 10,
+      "object_masks": 10,
+      "dino_reference_correct": 10,
+      "dino_clip_correct": 10,
+      "non_object_masks": 0,
+      "classified_non_object_masks": 0,
+      "rows": [
+        {
+          "mask": 0,
+          "purity": 0.801,
+          "dino_reference": 1,
+          "dino_clip": 1,
+          "clip_score": 0.3245,
+          "object": "calbee_prawn_crackers_1",
+          "truth": 1
+        },
+        {
+          "mask": 1,
+          "purity": 0.998,
+          "dino_reference": 0,
+          "dino_clip": 0,
+          "clip_score": 0.2991,
+          "object": "nongshim_kimchi_cup_1",
+          "truth": 0
+        },
+        {
+          "mask": 2,
+          "purity": 0.995,
+          "dino_reference": 2,
+          "dino_clip": 2,
+          "clip_score": 0.3352,
+          "object": "coca_cola_1",
+          "truth": 2
+        },
+        {
+          "mask": 3,
+          "purity": 0.995,
+          "dino_reference": 0,
+          "dino_clip": 0,
+          "clip_score": 0.2991,
+          "object": "nongshim_claypot_cup_1",
+          "truth": 0
+        },
+        {
+          "mask": 4,
+          "purity": 0.849,
+          "dino_reference": 1,
+          "dino_clip": 1,
+          "clip_score": 0.3245,
+          "object": "calbee_hot_spicy_1",
+          "truth": 1
+        },
+        {
+          "mask": 5,
+          "purity": 0.986,
+          "dino_reference": 3,
+          "dino_clip": 3,
+          "clip_score": 0.3151,
+          "object": "dongwon_tuna_1",
+          "truth": 3
+        },
+        {
+          "mask": 6,
+          "purity": 0.981,
+          "dino_reference": 3,
+          "dino_clip": 3,
+          "clip_score": 0.3151,
+          "object": "dongwon_tuna_2",
+          "truth": 3
+        },
+        {
+          "mask": 7,
+          "purity": 0.879,
+          "dino_reference": 2,
+          "dino_clip": 2,
+          "clip_score": 0.3352,
+          "object": "sprite_1",
+          "truth": 2
+        },
+        {
+          "mask": 8,
+          "purity": 0.953,
+          "dino_reference": 3,
+          "dino_clip": 3,
+          "clip_score": 0.3151,
+          "object": "spam_1",
+          "truth": 3
+        },
+        {
+          "mask": 9,
+          "purity": 0.998,
+          "dino_reference": 3,
+          "dino_clip": 3,
+          "clip_score": 0.3151,
+          "object": "spam_2",
+          "truth": 3
+        }
+      ],
+      "non_object_rows": []
+    },
+    {
+      "view": 2,
+      "mask_count": 17,
+      "object_masks": 12,
+      "dino_reference_correct": 12,
+      "dino_clip_correct": 11,
+      "non_object_masks": 5,
+      "classified_non_object_masks": 5,
+      "rows": [
+        {
+          "mask": 0,
+          "purity": 0.803,
+          "dino_reference": 1,
+          "dino_clip": 1,
+          "clip_score": 0.3421,
+          "object": "calbee_prawn_crackers_1",
+          "truth": 1
+        },
+        {
+          "mask": 3,
+          "purity": 0.993,
+          "dino_reference": 0,
+          "dino_clip": 0,
+          "clip_score": 0.3127,
+          "object": "nongshim_claypot_cup_1",
+          "truth": 0
+        },
+        {
+          "mask": 4,
+          "purity": 0.994,
+          "dino_reference": 2,
+          "dino_clip": 2,
+          "clip_score": 0.3371,
+          "object": "coca_cola_1",
+          "truth": 2
+        },
+        {
+          "mask": 7,
+          "purity": 0.991,
+          "dino_reference": 0,
+          "dino_clip": 0,
+          "clip_score": 0.3127,
+          "object": "nongshim_kimchi_cup_1",
+          "truth": 0
+        },
+        {
+          "mask": 8,
+          "purity": 0.852,
+          "dino_reference": 1,
+          "dino_clip": 1,
+          "clip_score": 0.3421,
+          "object": "calbee_hot_spicy_1",
+          "truth": 1
+        },
+        {
+          "mask": 9,
+          "purity": 0.987,
+          "dino_reference": 0,
+          "dino_clip": 1,
+          "clip_score": 0.296,
+          "object": "nongshim_kimchi_cup_2",
+          "truth": 0
+        },
+        {
+          "mask": 10,
+          "purity": 0.992,
+          "dino_reference": 3,
+          "dino_clip": 3,
+          "clip_score": 0.3075,
+          "object": "spam_1",
+          "truth": 3
+        },
+        {
+          "mask": 12,
+          "purity": 0.863,
+          "dino_reference": 2,
+          "dino_clip": 2,
+          "clip_score": 0.3371,
+          "object": "sprite_1",
+          "truth": 2
+        },
+        {
+          "mask": 13,
+          "purity": 0.964,
+          "dino_reference": 3,
+          "dino_clip": 3,
+          "clip_score": 0.3075,
+          "object": "dongwon_tuna_2",
+          "truth": 3
+        },
+        {
+          "mask": 14,
+          "purity": 0.999,
+          "dino_reference": 3,
+          "dino_clip": 3,
+          "clip_score": 0.3075,
+          "object": "dongwon_tuna_1",
+          "truth": 3
+        },
+        {
+          "mask": 15,
+          "purity": 0.794,
+          "dino_reference": 1,
+          "dino_clip": 1,
+          "clip_score": 0.3421,
+          "object": "calbee_prawn_crackers_1",
+          "truth": 1
+        },
+        {
+          "mask": 16,
+          "purity": 0.866,
+          "dino_reference": 4,
+          "dino_clip": 4,
+          "clip_score": 0.27,
+          "object": "pepero_1",
+          "truth": 4
+        }
+      ],
+      "non_object_rows": [
+        {
+          "mask": 1,
+          "purity": 0.0,
+          "dino_reference": 100,
+          "dino_clip": 2,
+          "clip_score": 0.248
+        },
+        {
+          "mask": 2,
+          "purity": 0.0,
+          "dino_reference": 100,
+          "dino_clip": 2,
+          "clip_score": 0.248
+        },
+        {
+          "mask": 5,
+          "purity": 0.0,
+          "dino_reference": 100,
+          "dino_clip": 2,
+          "clip_score": 0.248
+        },
+        {
+          "mask": 6,
+          "purity": 0.0,
+          "dino_reference": 100,
+          "dino_clip": 2,
+          "clip_score": 0.248
+        },
+        {
+          "mask": 11,
+          "purity": 0.0,
+          "dino_reference": 100,
+          "dino_clip": 2,
+          "clip_score": 0.248
+        }
+      ]
+    }
+  ]
+}

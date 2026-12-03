@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from vision_project.hierarchy import Hierarchy, Sam3Hierarchy, UNKNOWN, labels as category_labels
+from vision_project.hierarchy import DinoClipHierarchy, Hierarchy, Sam3Hierarchy, UNKNOWN, labels as category_labels
 from vision_project.model_loader import MODEL_DIR, load_grasp_clustering, load_sam3, package_resource
 from vision_project.robot import CameraGeometry
 
@@ -80,6 +80,7 @@ class DetectionPipeline:
         self.map_recorded = False
         self.tracks = []
         self.predictor = None
+        self.coarse_pipeline = None
         if args.category_map is None:
             args.category_map = Path(os.environ.get('ROS_HOME', str(Path.home()/'.ros'))) / 'vision_project' / args.model / 'categories.json'
         self.background = None
@@ -118,6 +119,8 @@ class DetectionPipeline:
         self.instruction = text
         if self.args.model == 'sam3':
             self.segmenter.instruction = text
+            if getattr(self, 'coarse_pipeline', None) is not None:
+                self.coarse_pipeline.set_instruction(text)
         elif text:
             self.selector.set_text(text)
         else:
@@ -173,6 +176,21 @@ class DetectionPipeline:
         if pose is None:
             raise ValueError('A calibrated robot TCP pose is required to record a base-frame category map')
         if self.args.model == 'sam3':
+            if getattr(self.args, 'coarse_backend', 'sam3') in ('dino-clip', 'dino-reference'):
+                if self.coarse_pipeline is None:
+                    options = argparse.Namespace(**vars(self.args))
+                    options.model, options.variant = 'sam2', self.args.coarse_variant
+                    options.instruction = self.instruction
+                    self.coarse_pipeline = DetectionPipeline(options, self.geometry)
+                    coarse = self.coarse_pipeline
+                    if self.args.coarse_backend == 'dino-clip':
+                        coarse.hierarchy = DinoClipHierarchy(coarse.selector, options.coarse_sim,
+                            options.category_map, options.categories, options.coarse_min_score, options.margin)
+                self.coarse_pipeline.gripper_filter = self.gripper_filter
+                result = self.coarse_pipeline.scan(rgb, depth, intrinsics, pose)
+                self.hierarchy, self.tracks = self.coarse_pipeline.hierarchy, self.coarse_pipeline.tracks
+                self.map_recorded = True
+                return result
             raw = self.category_detection(rgb, depth, intrinsics, pose)
             self.hierarchy.record_scan(rgb, raw, depth, intrinsics, np.asarray(pose), self.geometry)
             result = self.result(raw.masks, raw.boxes, -raw.prompts-1, depth, 'scan', raw.scores)
@@ -183,9 +201,15 @@ class DetectionPipeline:
                 masks, boxes, _ = self.merger(depth, masks, boxes)
             features = self.features(rgb, masks, boxes)
             groups = self.hierarchy.coarse(features)
-            parents = self.hierarchy.parent_ids(features, groups)
-            self.hierarchy.record(rgb, masks, boxes, features, groups, depth, intrinsics, pose, self.geometry)
-            result = self.result(masks, boxes, -parents-1, depth, 'scan')
+            confidence, metadata = None, None
+            if isinstance(self.hierarchy, DinoClipHierarchy):
+                parents, groups, confidence = self.hierarchy.classify(rgb, masks, boxes, groups)
+                metadata = self.hierarchy.metadata
+            else:
+                parents = self.hierarchy.parent_ids(features, groups)
+            self.hierarchy.record(rgb, masks, boxes, features, groups, depth, intrinsics, pose, self.geometry,
+                                  parents=parents, metadata=metadata, scores=confidence)
+            result = self.result(masks, boxes, -parents-1, depth, 'scan', confidence)
         self.tracks = [self.geometry.mask_to_base(depth, cv2.erode(mask.astype(np.uint8),
                        np.ones((5, 5), np.uint8)).astype(bool), intrinsics, pose) for mask in result.masks]
         self.map_recorded = True
@@ -423,9 +447,17 @@ def create_parser():
     parser = argparse.ArgumentParser(description='Calibrated ROS detection, continuous RGB-D fusion and measured-only geometric grasps for M0609/RG2.',
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument('--model', choices=('sam2', 'fastsam', 'sam3'), default='sam3',
-                        help='sam3: SAM3.1 text detection on the whole scan frame, then a direct frontal grasp '
-                             '(no upper categories, CLIP or second detection); sam2/fastsam: category hierarchy.')
+                        help='Fine detection model. sam3 uses --coarse-backend for category scan/approach; '
+                             'sam2/fastsam retain their DINO/CLIP hierarchy.')
     parser.add_argument('--variant', help='Default: sam2.1_small or FastSAM-s.')
+    parser.add_argument('--coarse-backend', choices=('dino-reference', 'dino-clip', 'sam3', 'direct'),
+                        default='dino-reference',
+                        help='SAM3 robot detection/inventory: frozen DINO categories plus CLIP instruction routing '
+                             '(default), experimental DINO groups with CLIP image/text labeling, native SAM3 '
+                             'categories, or direct whole-frame SAM3. Fine SAM3 detection stays unchanged.')
+    parser.add_argument('--coarse-variant', default='sam2.1_small', help='SAM2 proposal model for DINOv3/CLIP scan.')
+    parser.add_argument('--coarse-min-score', type=float, default=.20,
+                        help='Minimum CLIP upper-category image/text cosine; otherwise retain an unknown group.')
     parser.add_argument('--instruction', '--object', dest='instruction')
     parser.add_argument('--device', choices=('cuda', 'cpu'), default='cuda',
                         help='The package runs on CUDA (Ubuntu); cpu only for offline debugging.')

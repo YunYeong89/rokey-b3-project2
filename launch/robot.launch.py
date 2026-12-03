@@ -25,7 +25,8 @@ def nodes(context):
     common = dict(package='vision_project', output='screen', emulate_tty=True,
                   additional_env={'PYTHONUNBUFFERED': '1'})
     actions = [Node(executable='supervisor', arguments=robot, **common),
-               Node(executable='worker', arguments=['--headless']+robot, **common),
+               Node(executable='worker', arguments=['--headless', '--coarse-backend', value('coarse_backend')]+robot,
+                    **common),
                Node(executable='place', arguments=place, **common)]
     if value('bridge').lower() in ('true', '1'):
         actions.append(Node(executable='bridge', **common))
@@ -38,5 +39,8 @@ def generate_launch_description():
         DeclareLaunchArgument('gripper_ip', default_value='192.168.1.1'),
         DeclareLaunchArgument('sim', default_value='false', description='MuJoCo sim_robot: local RG2, simulated box.'),
         DeclareLaunchArgument('bridge', default_value='true', description='Start the web command bridge.'),
+        DeclareLaunchArgument('coarse_backend', default_value='dino-reference',
+                              choices=['dino-clip', 'dino-reference', 'sam3', 'direct'],
+                              description='Inventory category scan; fine counting uses SAM3. Ordered picks stay direct.'),
         OpaqueFunction(function=nodes),
     ])

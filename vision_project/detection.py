@@ -1,6 +1,6 @@
-"""ROS flow: category -> individual selection -> elevated centered view -> continuous RGB-D fusion -> checked grasp.
-With --model sam3 (default) the flow is direct: SAM3.1 instruction detection on the whole scan frame -> frontal view
-of the chosen mask -> grasp from that mask reprojected into the new view (no upper categories, CLIP or 2nd detection).
+"""ROS flow: upper-category scan/approach -> individual selection -> centered observation -> checked grasp.
+SAM3 fine detection uses --coarse-backend dino-reference (default), dino-clip or sam3 for category scan/routing.
+--coarse-backend direct and worker ordered picks keep the direct SAM3 whole-frame/frontal pick flow.
 
 --scan keeps detection-only observation; --grasp plans and re-observes; --pick executes once.
 """
@@ -29,7 +29,7 @@ class GraspDetector(ObjectDetector):
         super().__init__(args, CameraGeometry(calibration.load()))
         self.commands = SimpleQueue()
         self.state = 'start' if args.scan else 'detecting'
-        self.direct = args.model == 'sam3'
+        self.direct = args.model == 'sam3' and getattr(args, 'coarse_backend', 'direct') == 'direct'
         self.fresh_after_ns = 0
         self.engine = None
         self.recorder = None
@@ -527,6 +527,8 @@ def parse_args(parser=None):
         args.orbit = False
     if min(args.top_k, args.positions, args.grasp_frames) < 1:
         parser.error('--top-k, --positions and --grasp-frames must be positive')
+    if not np.isfinite(args.coarse_min_score) or not -1 <= args.coarse_min_score <= 1:
+        parser.error('--coarse-min-score must be a finite cosine in [-1, 1]')
     if (not np.isfinite(args.observation_min_distance) or args.observation_min_distance <= 0
             or not 0 < args.observation_fill < 1):
         parser.error('--observation-min-distance must be positive and --observation-fill must be between 0 and 1')

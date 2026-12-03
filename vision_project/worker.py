@@ -8,7 +8,7 @@ pick_and_place, 상품마다:
   2차 검출 없이 그 마스크를 다시 투영해 마스크 중심을 가로로 쥐는 정면 집기 -> HOME_J -> place 노드 /place/item (넣기).
   잘못 검출했거나 너비가 맞지 않아도 그대로 집습니다. 못 찾음 · 봉투 자리 없음 · 집기 동작 실패는 그 상품만 건너뛰고,
   그리퍼를 닫은 뒤 실패하면 holding으로 멈춥니다 (supervisor reset 전까지). 취소는 상품 사이에서만 받습니다.
-inventory_check: inventory_check.InventoryCheck (SCAN_J 전체 검출로 개수).
+inventory_check: SCAN_J 상위 범주 -> 범주 시점 접근 -> SAM3.1 단독 정밀 검출로 개수.
 
     ros2 run vision_project worker --headless
 """
@@ -47,6 +47,7 @@ class Worker(InventoryCheck, GraspDetector):
         from rokey_interfaces.action import InventoryCheck as InventoryAction, PickPlace
         from rokey_interfaces.srv import PlaceItem, PreparePlace
         super().__init__(args)
+        self.direct = True  # Ordered picks keep the existing direct SAM3 flow; inventory uses scan() separately.
         self.PickPlace, self.InventoryAction = PickPlace, InventoryAction
         self.PlaceItem, self.PreparePlace = PlaceItem, PreparePlace
         self.products = products(args.products)
@@ -113,7 +114,8 @@ class Worker(InventoryCheck, GraspDetector):
                     self.complete(job, success=True, product_ids=ids, counts=counts, message=status)
                 elif self.state != self.last_feedback:
                     self.last_feedback = self.state
-                    job.handle.publish_feedback(self.InventoryAction.Feedback(state=self.state, category=''))
+                    job.handle.publish_feedback(self.InventoryAction.Feedback(
+                        state=self.state, category=(getattr(self, 'visit', None) or {}).get('category', '')))
                 return overlay, status
             return self.order_step(job, frame)
         except Exception as error:

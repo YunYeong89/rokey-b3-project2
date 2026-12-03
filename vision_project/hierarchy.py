@@ -1,9 +1,9 @@
-"""DINO-only coarse clusters, persisted locations, and instruction-time CLIP matching.
+"""Coarse DINO clusters, persisted locations, CLIP instruction routing and optional CLIP visual naming.
 
 DINO and CLIP have different embedding spaces. Named DINO categories are routed
 by CLIP text-to-text cosine after an English instruction arrives.
-Semantic names come from explicitly named frozen DINO reference clusters, not
-from CLIP or a trained classifier. Reference lookup follows coarse clustering.
+The default Hierarchy names clusters with frozen DINO references. DinoClipHierarchy instead names groups
+using CLIP images/text and records those scores separately; it is an experimental alternative.
 """
 import json
 from pathlib import Path
@@ -120,8 +120,9 @@ class Hierarchy:
                 if 'sam3_prompts' in category: row['sam3_prompts'] = category['sam3_prompts']
                 observed.append(row)
             payload.update(category_reference_file=str(self.category_path),
-                category_assignment=('nearest frozen DINO reference after unsupervised clustering' if features is not None
-                                     else 'SAM3 native text-prompt segmentation'), categories=observed)
+                category_assignment=(metadata or {}).get('category_assignment',
+                    'nearest frozen DINO reference after unsupervised clustering' if features is not None
+                    else 'SAM3 native text-prompt segmentation'), categories=observed)
             if features is not None: payload['minimum_category_similarity'] = self.catalog['minimum_similarity']
         temporary = self.path.with_suffix('.tmp')
         temporary.write_text(json.dumps(payload, ensure_ascii=False)); temporary.replace(self.path)
@@ -188,6 +189,59 @@ class Hierarchy:
         for group, members in enumerate(grouper.cluster(features)):
             groups[members] = int(parent) * STRIDE + group
         return groups
+
+
+class DinoClipHierarchy(Hierarchy):
+    """DINO groups denoise coarse appearance; CLIP names them using upper-category text only.
+
+    No product names, product reference images or frozen DINO category centers are used for assignment.
+    The two models' embedding vectors stay in their separate spaces.
+    """
+    def __init__(self, selector, threshold, path, categories, minimum=.20, margin=.025):
+        super().__init__(selector, threshold, path, categories)
+        self.minimum, self.margin = minimum, margin
+        self._category_texts = None
+        self.metadata = {}
+
+    def classify(self, rgb, masks, boxes, groups):
+        categories = self.catalog['categories']
+        if self._category_texts is None:
+            centers = []
+            for category in categories:
+                center = self.selector.encode_texts(category['language_prompts']).mean(0)
+                centers.append(center/max(np.linalg.norm(center), 1e-9))
+            self._category_texts = np.asarray(centers)
+        parents = np.empty(len(groups), int)
+        scores = np.empty(len(groups))
+        individual = np.empty((0, len(categories)))
+        grouped = {}
+        if len(groups):
+            images = self.selector.embed(rgb, masks, boxes)
+            individual = images @ self._category_texts.T
+            for group in np.unique(groups):
+                members = np.flatnonzero(groups == group)
+                center = images[members].mean(0)
+                confidence = self._category_texts @ (center/max(np.linalg.norm(center), 1e-9))
+                grouped[str(int(group))] = confidence.tolist()
+                winner = int(confidence.argmax())
+                for i in members:
+                    own = int(individual[i].argmax())
+                    # A DINO cluster may mix visually similar cans from different upper categories.
+                    split = own != winner and individual[i, own]-individual[i, winner] > self.margin
+                    chosen, score = (own, individual[i, own]) if split else (winner, confidence[winner])
+                    parents[i] = categories[chosen]['id'] if score >= self.minimum else UNKNOWN+int(group)
+                    scores[i] = score
+        keys, named = {}, []
+        for group, parent in zip(groups, parents):
+            key = int(group), int(parent)
+            named.append(keys.setdefault(key, len(keys)))
+        self.metadata = dict(algorithm='DINOv3 average-link groups + CLIP upper-category image/text cosine',
+            category_assignment='CLIP category text after DINO grouping, with confident mixed-group splits',
+            coarse_backend='dino-clip', proposal_model='sam2', minimum_clip_similarity=self.minimum,
+            mixed_group_margin=self.margin, dino_groups=np.asarray(groups).tolist(),
+            clip_category_labels=[c['label'] for c in categories], clip_instance_scores=individual.tolist(),
+            clip_group_scores=grouped)
+        return parents, np.asarray(named, int), scores
 
 
 def labels(groups):
