@@ -1,5 +1,9 @@
 # Implementation log
 
+## 2026-12-03 — Use white bag as the SAM3 placement-container instruction
+
+- Changed the default detection instruction from `box` to `white bag` (`resource/place.json` `basket_prompts`). On a top-down photo of the real cell's bag-lined box (640x480, SAM3.1), `white bag` scored 0.99 with one mask covering the whole box including the rim; `white plastic bag` 0.98, `plastic bag` 0.95, `bag` 0.91, while `box` gave no detection above 0.1 and `white box` only 0.16. Search motions, HOME +150 mm, and the confidence retry remain unchanged.
+
 ## 2026-12-03 — Use box as the SAM3 placement-container instruction
 
 - Changed the default detection instruction from `basket` to `box` at the user's request. Search motions, HOME +150 mm, and confidence retry remain unchanged.

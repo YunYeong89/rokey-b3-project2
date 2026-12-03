@@ -3,7 +3,7 @@
   "view_joints": null,
   "center": null,
   "auto_locate": true,
-  "basket_prompts": ["box"],
+  "basket_prompts": ["white bag"],
   "basket_fallback_prompts": [],
   "basket_confidence": 0.3,
   "basket_search_home_z_offset_mm": 150,
