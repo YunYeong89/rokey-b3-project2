@@ -304,7 +304,7 @@ def build_reference(sessions, settings, product, corrections=None, remove_robot=
                'scan_settings': [asdict(s) for s in settings],
                'camera_corrections': [None if c is None else {
                    'matrix': c.matrix.tolist(), 'camera_frame': c.camera_frame,
-                   'validated_files': sorted(c.files)} for c in corrections],
+                   'validated_files': 'any (hand-eye)' if c.files is None else sorted(c.files)} for c in corrections],
                'table_removed': True, 'robot_removed': remove_robot,
                'robot_padding_m': robot_padding_m,
                'status': ('reference_consistent' if all(f.quality['status'] == 'reference_consistent' for f in fits)

@@ -316,6 +316,7 @@ python3 -m pytest -q
 | `product-scan-view` | 저장된 촬영을 표시하고 PLY로 저장 (`./view_scan.py`와 같음) |
 | `product-scan-correct` | 저장된 촬영의 테이블로 카메라 TF 임시 보정을 추정 |
 | `python -m product_scan.view_registration` | 시점끼리 겹치는 표면으로 카메라 장착 보정을 추정 ([시점 정합](view-registration.md)) |
+| `python -m product_scan.hand_eye` | hand-eye 결과(`T_gripper2camera.npy`)로 모든 촬영에 쓰는 카메라 보정을 만듦 ([hand-eye](hand-eye.md)) |
 
 치수를 재기 전에 모양과 크기를 확인한다. 테이블을 제거하고 표면을 정리한 뒤 크기를 계산한다.
 
