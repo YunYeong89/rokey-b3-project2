@@ -1,5 +1,6 @@
 """motion_plan 으로 움직이는 가상 로봇 (robot_server.SimBackend 의 담기 순서 · 봉투 자리 계산은 그대로).
 같은 상품이 여러 개면 '지금 안 걸리고 꺼낼 수 있는 것'부터 집는다. 꺼낼 수 없으면 부딪히지 않고 건너뛴다."""
+import contextlib
 import hashlib
 import itertools
 import json
@@ -19,10 +20,13 @@ import robot_server as RS
 from logic.basket import Placed
 from logic import sim_world
 from robot import sim_arm as SA
-from robot.robot_arm import MotionError, PlaceFailed
+from robot.robot_arm import Interrupted, MotionError, PlaceFailed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.expanduser(os.environ.get("PHOTO_CACHE", "~/.cache/rokey_photo_sim.pkl"))          # 한 번 찾은 집는 방법 (파일이 바뀌면 다시 계산)
+
+
+CANS = {"cola", "pepsi"}                                            # 같은 크기 캔 — 3개면 짧은 변과 나란히 눕혀 한 줄로 깔고 그 위에 쌓음
 
 
 class PlannedBackend(RS.SimBackend):
@@ -31,9 +35,11 @@ class PlannedBackend(RS.SimBackend):
     def __init__(self, speed, publish_joints, shelf_file=None):
         super().__init__(speed, publish_joints, shelf_file=shelf_file)
         self.planner = MP.Planner(json.load(open(shelf_file, encoding="utf-8")))
+        self.planner.cancel = lambda: self.arm.check_stop()          # 경로 · 배치 계산 중에도 음성 '멈춰'를 봄 (robot_server 가 arm.stop 을 줌)
         wrap = SA._wrap_near                                        # movej 는 계획한 관절값 그대로 (한 바퀴 다르게 감지 않음 — 두산 movej 와 같음)
         SA._wrap_near = lambda q, ref: list(q) if ref is self.arm.q else wrap(q, ref)
         self.stage_item = None                                      # 탁자에 잠깐 놓은 상품
+        self.doing = None                                           # 옮기는 중인 상품 {pid, s, g, put, g2, grip: g · g2 · None(탁자 위 · 아직 안 쥠)} — 멈췄을 때 되돌리기용
         self.eye = None                                             # 가상 RealSense (sim/virtual_realsense.py)
         self.pushing = None                                         # 굴리는 중인 캔 (item, push)
         self.side_items = []                                        # 상자에 안 들어가 장바구니 왼쪽 탁자에 둔 상품
@@ -41,7 +47,7 @@ class PlannedBackend(RS.SimBackend):
         h = hashlib.md5()
         for f in (shelf_file, os.path.join(HERE, "motion_plan.py"), os.path.join(HERE, "depth_fit.py"), os.path.join(HERE, "collision.py"), os.path.join(HERE, "photo_sim.py"), os.path.join(HERE, "planned_backend.py")):
             h.update(open(f, "rb").read())
-        h.update(str((config.BASKET_CENTER, config.BASKET_YAW, config.BASKET_SIZE, config.SIM_BAG_WALL)).encode())
+        h.update(str((config.BASKET_CENTER, config.BASKET_YAW, config.BASKET_SIZE, config.SIM_BAG_WALL, config.CONTAINER_DEPTH, config.CONTAINER_MAX)).encode())
         self.sig, self.cache = h.hexdigest(), {}
         try:
             sig, c = pickle.load(open(CACHE, "rb"))
@@ -214,7 +220,7 @@ class PlannedBackend(RS.SimBackend):
     ROWS = [(("row", -1, 0), False), (("row", 9, 0), False), (("row", 0, 0), False), (("row", -1, 1), False), (("row", 1, -1), False)]     # 캔 한 줄 + 나머지를 채우는 구석
     VARIANTS = [ROWS[0], ((-1, 0), False), ((-1, 1), True), ((-1, -1), True), ((-1, 1), False), ((-1, -1), False), ((1, 1), True), ((1, -1), False)]
     loose = False                                                    # 쌓기 규칙(무게 · 위에 못 올림)을 무시하고 자리 · 안정만 봄
-    PLAN_BUDGET = float(os.environ.get("PLAN_BUDGET", "150"))          # 배치를 더 찾아보는 최대 시간(초)
+    PLAN_BUDGET = float(os.environ.get("PLAN_BUDGET", "150"))          # 배치를 더 찾아보는 최대 시간(초) — 9개 주문에서 200초와 담은 개수가 같았음
 
     def _plan_order(self, seq, corner, stand):
         """seq 를 차례로 (막힌 것은 뒤로 미뤄) 담는 계획 → (단계 목록, 못 담는 것)"""
@@ -238,7 +244,7 @@ class PlannedBackend(RS.SimBackend):
                 continue
             memo = ("bag", pid, s["x"], s["y"], tuple(sorted((o["pid"], o["x"], o["y"]) for p in left for o in left[p])),
                     tuple((x["pid"], *np.round(x["c"], 1)) for x in bag + self.side_items), "L" if self.loose else stand, row,
-                    None if row and pid == "cola" and len(bag) < 3 else self.planner.corner)     # (콜라 한 줄은 구석 설정과 상관없음)
+                    None if row and pid in CANS and len(bag) < 3 else self.planner.corner)     # (콜라 한 줄은 구석 설정과 상관없음)
             if memo not in self.cache:                              # 같은 상황은 한 번만 계산 (10번 연속 실행 등)
                 try:
                     self.cache[memo] = self.plan_bag(pid, s, g, bag, stand, row)
@@ -358,28 +364,34 @@ class PlannedBackend(RS.SimBackend):
             k = next(j for j, v in enumerate(ss) if j >= i and (v["x"], v["y"]) == (s["x"], s["y"]))
             ss[i], ss[k] = ss[k], ss[i]
             self.shelf.take(pid)
+            self.doing = dict(pid=pid, s=s, g=g, put=put, g2=g2, grip=None)
             rest = g["obs"] + [x["box"] for x in bag + self.side_items]
             arm = self.arm
             try:
                 self._take(g, s, np.eye(3), [s["x"], s["y"], s["z"] + s["height"] / 2], rest)
+                self.doing["grip"] = "g"
                 arm.movel(self.pose(g["M_lift"]))
                 if g["pull"] > 0:
                     arm.movel(self.pose(g["M_exit"]))
                 self.stage = "탁자에 놓기" if put else "상자로 옮기기"
-                if put:                                             # 탁자에 놓고 → 손을 빼고 → 위에서 다시 잡음
-                    self.go(put["q_above"], g["w"], g["held"], rest)
-                    arm.movel(self.pose(put["M_place"]))
-                    self._open(g["width"])
-                    self.stage_item = dict(s, x=put["c"][0], y=put["c"][1], z=0.0, R=put["R_item"])
-                    arm.movel(self.pose(put["M_back"]))
-                    self._take(g2, s, put["R_item"], put["c"] - [0, 0, 4.0], rest, [MP.obstacle(g2["item"])])
-                    self.stage_item = None
-                    arm.movel(self.pose(g2["M_exit"]))
+                if put:                                             # 탁자에 놓고 → 손을 빼고 → 위에서 다시 잡음 (팔 · 카메라는 탁자와 30mm)
+                    with self._near_table():
+                        self.go(put["q_above"], g["w"], g["held"], rest)
+                        arm.movel(self.pose(put["M_place"]))
+                        self._open(g["width"])
+                        self.stage_item = dict(s, x=put["c"][0], y=put["c"][1], z=0.0, R=put["R_item"])
+                        self.doing["grip"] = None
+                        arm.movel(self.pose(put["M_back"]))
+                        self._take(g2, s, put["R_item"], put["c"] - [0, 0, 4.0], rest, [MP.obstacle(g2["item"])])
+                        self.stage_item = None
+                        self.doing["grip"] = "g2"
+                        arm.movel(self.pose(g2["M_exit"]))
                 self.stage = "상자로 옮기기"
                 self.go(pl["q_above"], g2["w"], g2["held"], rest)
                 self.stage = "상자에 넣기"
                 arm.movel(self.pose(pl["M_place"]))
                 self._open(pl["rel"])
+                self.doing = None                                           # (상자에 놓았음 — 이제 멈춰도 되돌릴 것 없음)
                 settled = pl.get("extra") and pl["extra"][0] == "settle"
                 self.bag_items = after if settled else bag + [item.get("release", item)]    # (셋째 캔은 놓는 순간 벌어지며 내려앉음, 홈에 놓은 것은 손이 빠진 뒤 굴러 들어감)
                 arm.movel(self.pose(pl["M_above"]))
@@ -393,8 +405,17 @@ class PlannedBackend(RS.SimBackend):
                     self.bag_items, self.pushing = after, None
                     arm.movel(self.pose(p["M_up"]))
                 self.bag_items = after
-                self.pp.placed = [Placed(x["pid"], x["c"][0], x["c"][1], 2 * x["h"][0], 2 * x["h"][1], x["top"] - 2 * x["h"][2], x["top"],
-                                         x["weight"], x["fragile"], stackable=x["stack"]) for x in self.bag_items]
+                self._sync_placed()
+            except Interrupted:                                     # 음성 '멈춰' (robot_server 가 되돌리기 · 홈 이동을 이어서 함)
+                if self.doing is None:                              # 상자에 놓고 물러나던 중 → 넣은 것으로 기록
+                    self.bag_items, self.pushing = after, None
+                    self._sync_placed()
+                    done[pid] = done.get(pid, 0) + 1
+                    try:
+                        progress(pid, sum(done.values()))
+                    except Interrupted:
+                        pass
+                raise
             except (MP.NoPlan, MotionError) as e:
                 self.stage_item = None
                 if arm.held is not None:                            # 쥔 채 실패 → 떨어뜨리지 않고 그 자리에 멈춤 (직원이 받음)
@@ -417,9 +438,11 @@ class PlannedBackend(RS.SimBackend):
             k = next(j for j, v in enumerate(ss) if j >= i and (v["x"], v["y"]) == (s["x"], s["y"]))
             ss[i], ss[k] = ss[k], ss[i]
             self.shelf.take(pid)
+            self.doing = dict(pid=pid, s=s, g=g, put=None, g2=None, grip=None)
             rest = g["obs"] + [x["box"] for x in self.bag_items + self.side_items]
             try:
                 self._take(g, s, np.eye(3), [s["x"], s["y"], s["z"] + s["height"] / 2], rest)
+                self.doing["grip"] = "g"
                 arm.movel(self.pose(g["M_lift"]))
                 if g["pull"] > 0:
                     arm.movel(self.pose(g["M_exit"]))
@@ -427,6 +450,7 @@ class PlannedBackend(RS.SimBackend):
                 self.go(put["q_above"], g["w"], g["held"], rest)
                 arm.movel(self.pose(put["M_place"]))
                 self._open(g["width"])
+                self.doing = None
                 self.side_items = self.side_items + [item]
                 arm.movel(self.pose(put["M_back"]))
             except (MP.NoPlan, MotionError) as e:
@@ -448,19 +472,19 @@ class PlannedBackend(RS.SimBackend):
         best, t0 = None, time.time()
         cans = sum(p in sim_world.ROUND and bool((self.info.get(p, {}).get("packing") or {}).get("rolls_when_lying")) for p in seq)
         variants = [v for v in self.VARIANTS if v[0][0] != "row" or (cans >= 1 and len(seq) >= 2)]
-        must = seq.count("cola") >= 3                               # 콜라 3개는 한 줄 배치로만 들어감 → 콜라를 먼저 다 담는 배치 안에서만 고름
+        must = sum(p in CANS for p in seq) >= 3                               # 콜라 3개는 한 줄 배치로만 들어감 → 콜라를 먼저 다 담는 배치 안에서만 고름
         if must:
             variants = self.ROWS
         elif cans:
             variants = variants[:1] + [(("row", 9, 0), False)] * (variants[0][0][0] == "row") + variants[1:]
-        rest = [p for p in seq if p != "cola"]                      # 콜라 다음 상품들의 담는 순서도 바꿔 봄 (무거운 것 먼저가 기본)
+        rest = [p for p in seq if p not in CANS]                      # 콜라 다음 상품들의 담는 순서도 바꿔 봄 (무거운 것 먼저가 기본)
         if len(rest) <= 3:
             perm = list(dict.fromkeys(itertools.permutations(rest)))
         else:                                                       # 많으면 몇 가지만 (가벼운 것 먼저 · 무작위 — 같은 주문이면 늘 같음)
             rng = random.Random(str(seq))
             vol = lambda p: -float(np.prod(MP.dims(self.shelf.slots[p][0]))) if self.shelf.slots.get(p) else 0.0
             perm = list(dict.fromkeys([tuple(sorted(rest, key=vol)), tuple(rest[::-1])] + [tuple(rng.sample(rest, len(rest))) for _ in range(8)]))
-        orders = [list(seq)] + [q for q in ([p for p in seq if p == "cola"] + list(q) for q in perm) if q != list(seq)][:5]
+        orders = [list(seq)] + [q for q in ([p for p in seq if p in CANS] + list(q) for q in perm) if q != list(seq)][:5]
         if must:
             pairs = [(v, q) for v in variants for q in orders]
         else:
@@ -481,7 +505,7 @@ class PlannedBackend(RS.SimBackend):
                 self.loose = self.planner.loose = False
             # 많이 담는 것 → 같으면 덜 움직이는 것 (탁자에 놓았다 다시 잡기는 약 25초)
             sec = sum(st[5].get("time", 0.0) for st in r[0])
-            n_must = sum(st[0] == "cola" for st in r[0]) if must else 0
+            n_must = sum(st[0] in CANS for st in r[0]) if must else 0
             if best is None or (n_must, len(r[0]), -sec) > (best[3], len(best[0]), -best[2]):
                 best = (*r, sec, n_must)
             full = not any("봉투" in w for _, w in best[1])
@@ -551,6 +575,70 @@ class PlannedBackend(RS.SimBackend):
         self.arm.gripper.open_to(width)
         self.arm.held = None
 
+    def _sync_placed(self):
+        """상자 안 기록(bag_items) → 실제 코드의 넣은 목록 (pp.placed)"""
+        self.pp.placed = [Placed(x["pid"], x["c"][0], x["c"][1], 2 * x["h"][0], 2 * x["h"][1], x["top"] - 2 * x["h"][2], x["top"],
+                                 x["weight"], x["fragile"], stackable=x["stack"]) for x in self.bag_items]
+
+    # ---------------------------------------------------------------- 음성 '멈춰' 뒤 (robot_server 의 /robot_actions)
+    def holding(self):
+        """쥐고 있는 상품 id (없으면 None)"""
+        return self.doing["pid"] if self.doing and self.doing["grip"] else None
+
+    def busy_item(self):
+        """옮기는 중인 상품 id — 쥐고 있거나, 탁자에 잠깐 놓았거나, 집으러 가는 중"""
+        return self.doing["pid"] if self.doing else None
+
+    def return_held(self):
+        """멈춘 자리에서 쥔 상품(또는 탁자에 잠깐 놓은 상품)을 매대 원래 자리에 되돌림 → 되돌린 상품 id (없으면 None).
+        위에서 다시 잡은 것은 탁자에 내려놓고 앞에서 다시 잡아 꺼낼 때의 반대로. 길을 못 찾으면 MP.NoPlan / MotionError (쥔 채)"""
+        d, arm = self.doing, self.arm
+        if d is None:
+            return None
+        s, g, put = d["s"], d["g"], d["put"]
+        rest = g["obs"] + [x["box"] for x in self.bag_items + self.side_items]
+        if d["grip"] is None and self.stage_item is None:               # 아직 안 쥠 (집으러 가는 중) → 매대 기록만 되돌림
+            arm.target_item = None
+            self.shelf.put_back(s)
+            self.doing = None
+            return None
+        self.stage = "되돌리기"
+        with self._near_table():                                        # (탁자 쪽 되돌리기도 팔 · 카메라는 탁자와 30mm)
+            if d["grip"] == "g2":                                       # 위에서 다시 잡은 채 → 탁자 그 자리에 내려놓음
+                g2 = d["g2"]
+                self.go(g2["q_pre"], g2["w"], g2["held"], rest)
+                arm.movel(self.pose(g2["M_grasp"]))
+                self._open(g2["width"])
+                self.stage_item = dict(s, x=put["c"][0], y=put["c"][1], z=0.0, R=put["R_item"])
+                d["grip"] = None
+                arm.movel(self.pose(SA.fk(g2["q_pre"])))
+            if d["grip"] is None:                                       # 탁자 위 → 놓을 때 쥐었던 대로 앞에서 다시 잡음
+                item_obs = [MP.obstacle(dict(s, x=put["c"][0], y=put["c"][1], z=0.0))]
+                arm.gripper.open_to(g["width"])
+                self.go(put["q_back"], g["width"], None, rest + item_obs)
+                arm.target_item = dict(s, length=MP.dims(s)[0], width=MP.dims(s)[1], grip_width=g["w"], T_world=MP.mat(np.array(put["R_item"]), put["c"]))
+                arm.movel(self.pose(put["M_place"]))
+                arm.gripper.grip()
+                self.stage_item = None
+                d["grip"] = "g"
+                arm.movel(self.pose(SA.fk(put["q_above"])))
+        self.go(g["q_exit"], g["w"], g["held"], rest)                   # 매대에서 쥔 그대로 → 꺼낼 때의 반대로 밀어 넣고 놓음
+        if g["pull"] > 0:
+            arm.movel(self.pose(g["M_lift"]))
+        arm.movel(self.pose(g["M_grasp"]))
+        self._open(g["width"])
+        self.shelf.put_back(s)
+        self.doing = None
+        arm.movel(self.pose(SA.fk(g["q_pre"])))
+        return d["pid"]
+
+    def home_safely(self):
+        """대기 자세로 — 상자 · 매대 · 쥔 것과 안 부딪히는 길"""
+        self.stage = "대기 자세로"
+        held = self.doing["g2" if self.doing["grip"] == "g2" else "g"]["held"] if self.holding() else None
+        self.go(config.JREADY, self.arm.gripper.width, held, [x["box"] for x in self.bag_items + self.side_items]
+                + [MP.obstacle(s) for p in self.shelf.slots for s in self._left(p)])
+
     def _take(self, g, s, R, c, rest, extra=None):
         """g 의 방법으로 다가가 쥠. R · c: 상품의 지금 방향 · 중심"""
         arm, d = self.arm, MP.dims(s)
@@ -569,9 +657,19 @@ class PlannedBackend(RS.SimBackend):
         key = ("stage", s["pid"], s["x"], s["y"], tuple(np.round(a["M_grasp"], 1).ravel()), tuple(np.round(a["q_exit"])),
                tuple(sorted(tuple(np.round(o.c).tolist()) for o in obs)))
         if key not in self.cache:
-            self.cache[key] = list(itertools.islice(self.planner.stage(a, s, obs), 6))
+            with self._near_table():
+                self.cache[key] = list(itertools.islice(self.planner.stage(a, s, obs), 6))
             self.save_cache()
         return self.cache[key]
+
+    @contextlib.contextmanager
+    def _near_table(self):
+        """탁자에 놓았다 다시 잡는 동안: 팔 · 카메라가 탁자와도 선반처럼 SHELF_ARM(30mm) 떨어지게"""
+        self.planner.table_arm = True
+        try:
+            yield
+        finally:
+            self.planner.table_arm = False
 
     def plan_bag(self, pid, s, g, bag, stand=False, row=False):
         """→ (탁자에 놓기 또는 None, 매대에서 집는 방법, 봉투에 넣을 때 쥔 방법, 놓기). 세우기가 우선, 눕혀도 되는 상품만 눕힘"""
@@ -586,8 +684,8 @@ class PlannedBackend(RS.SimBackend):
         def rule(b, valley=False):                                  # 그 위에 올려도 되나. valley: 굴러 멈춘 골에서 기대는 것
             if b.get("tilt"):                                       # 비스듬히 기댄 것 위에는 안 됨
                 return False
-            if self.planner._lying(b) and not b["stack"] and b["top"] - 2 * b["h"][2] < 1.0 and not self.planner.confined(b, bag):
-                return False                                        # 바닥에 누워 굴러다닐 수 있는 캔 위에는 안 됨
+            # 바닥에 누워 굴러갈 수 있는 캔 위 · 골도 됨 — 단 두 군데로 받쳐야 하고 (support: 꼭대기 선 하나로는 안 됨)
+            # 5cm 넘게 떨어뜨리지 않음 (motion_plan.ROLL_DROP). 그래도 구르면 다음 깊이 사진으로 다시 계획
             if self.loose:                                          # 상품 위에 상품 올려도 됨 (규칙대로 안 들어갈 때)
                 return True
             return strict(b, valley)
@@ -631,7 +729,8 @@ class PlannedBackend(RS.SimBackend):
                 return got
         got = lean() if pid in self.planner.LEAN_LAY else None
         # 2. 뒤에 집는 상품(상자에 물건이 이미 있음)은 상자 바로 위에서 떨어뜨려도 됨 — '좁게' 배치는 탁자에서 다시 잡아 세우는 것을 먼저
-        late, narrow = bool(bag) and pid != "cola", self.planner.corner == (9, 0)
+        late = bool(bag) and pid not in CANS
+        narrow = self.planner.corner == (9, 0) or (pid in self.planner.STACK_SAME and any(b["pid"] == pid for b in bag))   # (같은 상품 위에 살짝 얹으려면 다시 잡기 먼저)
         if not got and late and not narrow:
             got = from_rim()
         if got:

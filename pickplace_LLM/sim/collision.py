@@ -20,8 +20,11 @@ XACRO = WS + "/m0609_rg2_bringup/urdf/m0609_with_rg2.urdf.xacro"
 PKG = {"dsr_description2": WS + "/doosan-robot2/dsr_description2",
        "onrobot_rg_description": WS + "/onrobot-ros2/onrobot_rg_description"}
 VOXEL = 9.0                                   # 점 간격 mm (판 두께 · 여유보다 촘촘하게)
-# 손목 카메라 (RealSense + 브래킷) 상자: link_6 좌표 mm (도구 y 쪽 = 정면 집기 때 위) — 핸드아이 값 (33, 76, -233) 과 사진으로 잡음
-CAMERA_BOX = ((-50, 40, -25), (60, 105, 25))
+# 손목 카메라: RealSense D435i 본체 (90 x 25 x 25mm) + 브래킷 판 — link_6 좌표 mm (도구 y 쪽 = 정면 집기 때 위)
+# m0609_with_rg2_camera.urdf.xacro 의 camera_link · bracket_link 위치 그대로 (한 상자로 감싸면 '아래로 36mm + 옆으로 121mm' 덩어리가 되어
+# 상자 안에 낮게 놓을 때 벽 윗면에 걸림 — 실제로는 아래쪽은 본체만, 멀리 나온 것은 플랜지 높이의 얇은 판)
+CAMERA_BOXES = [((-55, 50, 11), (35, 75, 36)),       # D435i 본체
+                ((-57, 0, -8), (37, 121, 4))]        # 브래킷 판
 SKIP_STATIC = {"base_link", "link_1"}         # 탁자에 고정된 부분
 HAND = ("link_5", "link_6", "camera", "rg2")
 BODY = ("base_link", "link_1", "link_2")
@@ -132,7 +135,7 @@ class Robot:
                 pts.append(P @ M[:3, :3].T + M[:3, 3])
             if pts:
                 self.cloud[l.get("name")] = np.concatenate(pts)
-        self.cloud["camera"] = box_points(*CAMERA_BOX)
+        self.cloud["camera"] = np.concatenate([box_points(*b) for b in CAMERA_BOXES])
 
     def frames(self, q_deg, finger):
         from logic import sim_world as W

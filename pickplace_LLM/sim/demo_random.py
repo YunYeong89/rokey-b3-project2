@@ -11,8 +11,10 @@
 import argparse, csv, itertools, json, os, random, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXTRA = ["cider", "cup_ramen", "tuna_can", "spam_can", "snack_bag", "pepero"]      # 매대에 있는 나머지 상품
-NAME = {"cola": "콜라", "cider": "사이다", "cup_ramen": "컵라면", "tuna_can": "참치", "spam_can": "스팸", "snack_bag": "과자", "pepero": "빼빼로"}
+SHELF = os.path.join(HERE, "..", "pickplace_sam2", "data", {"rows": "fixed_shelf_rows.json", "photo": "fixed_shelf_photo.json"}.get(
+    os.environ.get("PHOTO_SHELF", "rows"), os.environ.get("PHOTO_SHELF", "")))                   # sim/photo_sim.py 와 같은 매대
+EXTRA = [p for p in json.load(open(SHELF, encoding="utf-8"))["products"] if p != "cola"]        # 매대에 있는 나머지 상품
+NAME = {"cola": "콜라", "pepsi": "펩시", "pineapple": "파인애플", "cider": "사이다", "cup_ramen": "컵라면", "tuna_can": "참치", "spam_can": "스팸", "snack_bag": "과자", "pepero": "빼빼로"}
 
 
 def orders(n, seed):
@@ -24,13 +26,13 @@ def cases(which):
     """pair: 콜라 3 + 서로 다른 상품 1개씩 (모든 조합) · same: 콜라 3 + 같은 상품 2개 (매대에 2개 있는 것만)"""
     if which == "pair":
         return [{"cola": 3, a: 1, b: 1} for a, b in itertools.combinations(EXTRA, 2)]
-    shelf = json.load(open(os.path.join(HERE, "..", "pickplace_sam2", "data", "fixed_shelf_photo.json"), encoding="utf-8"))["products"]
+    shelf = json.load(open(SHELF, encoding="utf-8"))["products"]
     return [{"cola": 3, p: 2} for p in EXTRA if len(shelf.get(p, {}).get("slots", [])) >= 2]
 
 
 def mixed(n, seed, most=6):
     """매대에 있는 것 중 무작위 3 ~ most 개 (콜라도 무작위)"""
-    shelf = json.load(open(os.path.join(HERE, "..", "pickplace_sam2", "data", "fixed_shelf_photo.json"), encoding="utf-8"))["products"]
+    shelf = json.load(open(SHELF, encoding="utf-8"))["products"]
     pool = [p for p in ["cola"] + EXTRA for _ in shelf.get(p, {}).get("slots", [])]
     rng, out = random.Random(seed), []
     for _ in range(n):

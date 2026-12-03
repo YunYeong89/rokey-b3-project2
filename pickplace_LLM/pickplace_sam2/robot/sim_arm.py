@@ -170,7 +170,12 @@ class SimArm(DoosanArm):
         if self.on_state:
             self.on_state(list(self.q), self.gripper.width)
 
+    _gripping = False       # 그리퍼를 여닫는 중 (쥐다 만 채로 멈추지 않게 이때는 멈춤 신호를 보지 않음)
+
     def _sleep(self, dt):
+        """움직이는 중 한 걸음 쉼 — 멈춤 신호가 켜지면 그 자리에서 Interrupted (가상 팔은 동작 도중에도 멈춤)"""
+        if not self._gripping:
+            self.check_stop()
         if dt > 0:
             time.sleep(dt)
 
@@ -190,10 +195,14 @@ class SimArm(DoosanArm):
 
     def _animate_gripper(self, width, duration=0.6):
         start, steps = self.gripper.width, max(int(duration / self.speed * self.hz), 1)
-        for k in range(1, steps + 1):
-            self.gripper.width = start + (width - start) * k / steps
-            self._emit()
-            self._sleep(1.0 / self.hz)
+        self._gripping = True                                               # (쥐다 만 채로 멈추지 않게 그리퍼는 끝까지)
+        try:
+            for k in range(1, steps + 1):
+                self.gripper.width = start + (width - start) * k / steps
+                self._emit()
+                self._sleep(1.0 / self.hz)
+        finally:
+            self._gripping = False
 
     # ---------------------------------------------------------------- 관절 이동
     def movej(self, joints, slow=False):

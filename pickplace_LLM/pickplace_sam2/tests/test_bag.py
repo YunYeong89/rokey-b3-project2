@@ -244,3 +244,26 @@ def test_no_camera_or_turned_off_uses_taught_place(monkeypatch):
     monkeypatch.setattr(config, "BAG_DETECT", False)
     pp.run_order({"cola": 1})
     assert log == ["담기 200x200"]
+
+
+def write_record(x, y, yaw):
+    r = bag.BagRect(x, y, yaw, config.BAG_LONG, config.BAG_SHORT, 1.0, config.BAG_LONG, config.BAG_SHORT, 0.0)
+    with open(config.BAG_RECT_FILE, "w", encoding="utf-8") as f:
+        json.dump({**bag.asdict(r), "floor_z": 0.0}, f)
+
+
+def test_turned_off_uses_record_without_looking(monkeypatch):
+    pp, log = fake_pp(monkeypatch, lambda: make_bag(605, -53, 90))
+    monkeypatch.setattr(config, "BAG_DETECT", False)
+    write_record(615.0, -40.0, 80.0)
+    pp.run_order({"cola": 1})
+    assert log == ["담기 250x150"]                                   # 찍지 않고 기록한 자리 · 크기
+    assert config.BASKET_CENTER[:2] == [615.0, -40.0] and config.BASKET_YAW == 80.0 and config.BASKET_CENTER[2:] == HOME[2:]
+
+
+def test_record_far_from_taught_is_ignored(monkeypatch):
+    pp, log = fake_pp(monkeypatch, lambda: make_bag(605, -53, 90))
+    monkeypatch.setattr(config, "BAG_DETECT", False)
+    write_record(605.0 + config.BAG_MAX_SHIFT + 50, -53.0, 90.0)
+    pp.run_order({"cola": 1})
+    assert log == ["담기 200x200"] and config.BASKET_CENTER == HOME

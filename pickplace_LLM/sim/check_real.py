@@ -9,7 +9,7 @@ sys.path[:0] = [HERE, PP_DIR]
 import numpy as np                                                  # noqa: E402
 import config                                                       # noqa: E402
 
-config.BASKET_CENTER = [500.0, 6.0, 10.0, 0.0, 180.0, -90.0]
+config.BASKET_CENTER = [505.71, -1.05, 9.12, 0.0, 180.0, 89.27]   # 실제 상자 안 바닥 중심 (펜던트 2026-12-02, 손 방향은 수직으로 맞춤 — pickplace_sam2/positions.json 과 같음)
 config.BASKET_SIZE, config.BASKET_YAW = (200.0, 150.0), 90.0
 config.PICK_PRIORITY = "weight"
 config.SIM_BAG_WALL, config.SIM_WALL_THICK = 200.0, 10.0             # 검사용 진짜 상자 (안 바닥에서 200, 벽 10mm)
@@ -25,7 +25,8 @@ import robot_server as RS                                           # noqa: E402
 from robot import sim_arm as SA                                     # noqa: E402
 from robot.robot_arm import MotionError, PlaceFailed                # noqa: E402
 
-FILE = os.path.join(PP_DIR, "data", "fixed_shelf_photo.json")
+FILE = os.path.join(PP_DIR, "data", {"rows": "fixed_shelf_rows.json", "photo": "fixed_shelf_photo.json"}.get(os.environ.get("PHOTO_SHELF", "rows"),
+                                                                    os.environ.get("PHOTO_SHELF", "")))    # sim/photo_sim.py 와 같은 매대
 DEFAULT = ["cola=1", "cider=1", "cup_ramen=1", "cola=2", "cola=2,cider=1", "tuna_can=1", "spam_can=1", "snack_bag=1", "milk_pack=1", "soap_box=1", "mini_tissue=1",
            "choco_box=1", "pepero=1", "spam_can=1,soap_box=1,mini_tissue=1", "cola=1,soap_box=1,mini_tissue=1"]
 

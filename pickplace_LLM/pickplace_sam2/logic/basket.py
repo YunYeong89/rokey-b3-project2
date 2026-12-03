@@ -158,6 +158,19 @@ class BasketMap:
         if m > 0:                                # (m=0 이면 [-0:] 이 배열 전체가 되므로 건너뜀)
             self.edge[:m, :] = self.edge[-m:, :] = self.edge[:, :m] = self.edge[:, -m:] = True
         self.occupied &= ~self.edge
+        # 상자 벽 쪽 띠: 상자에 붙은 비닐 옆면이 깊이에 물건처럼 보임 → 깊이는 쓰지 않고 빈 곳으로 (공간은 상자 벽 기준).
+        # 그 띠에 우리가 넣은 물건은 기록으로 채움 (벽에 붙여 넣은 캔 등을 놓치지 않게)
+        self.side = self._side_band()
+        if self.side.any():
+            self.occupied &= ~self.side
+            self.unknown &= ~self.side
+            tops = self._placed_tops()
+            rec = self.side & (tops > config.OCCUPIED_HEIGHT)
+            self.occupied |= rec
+            self.height = np.where(self.side, np.where(rec, tops, 0.0), self.height)
+        self.filled = 0
+        if getattr(config, "UNKNOWN_AS_EMPTY", False) and self.unknown.any():
+            self._fill_unknown()
         self.objects = self._find_objects()
         self.shadow = self._occluded_floor()
         self.unknown &= ~self.shadow
@@ -172,6 +185,43 @@ class BasketMap:
         mask = np.zeros((self.nu, self.nv), bool)
         mask[max(0, i0):max(0, i0 + nu), max(0, j0):max(0, j0 + nv)] = True
         return mask
+
+    def _fill_unknown(self):
+        """깊이를 못 읽은 칸 (비닐 반사 · 가려짐): 새 봉투는 바닥 0 · 높이 20cm 가 비어 있는 상자로 보므로 빈 곳으로 채움.
+        단 넣은 기록이 있는 칸은 그 높이, 물건 덩어리 안에 뚫린 구멍(윗면 반사)은 그 덩어리 높이 (비었다고 보고 그 위에 넣지 않게)"""
+        unk = self.unknown & ~self.edge
+        blobs = ndimage.binary_fill_holes(self.occupied)
+        holes = blobs & ~self.occupied & unk
+        if holes.any():
+            labels, n = ndimage.label(blobs)
+            top = np.asarray(ndimage.maximum(np.where(self.occupied, self.height, 0.0), labels, index=np.arange(1, n + 1)), float)
+            fill = np.zeros_like(self.height)
+            fill[labels > 0] = top[labels[labels > 0] - 1]
+            self.occupied |= holes
+            self.height = np.where(holes, fill, self.height)
+        rest = unk & ~holes
+        tops = self._placed_tops()
+        rec = rest & (tops > config.OCCUPIED_HEIGHT)
+        self.occupied |= rec
+        self.height = np.where(rest, np.where(rec, tops, 0.0), self.height)
+        self.filled = int(rest.sum())
+        self.unknown = np.zeros_like(self.unknown)
+
+    def _side_band(self):
+        """상자 벽에서 BAG_SIDE_BAND 안쪽 띠 칸 (비닐 옆면으로 보는 곳)"""
+        band = np.zeros((self.nu, self.nv), bool)
+        b = int(math.ceil(float(getattr(config, "BAG_SIDE_BAND", 0.0) or 0.0) / self.cell))
+        if b > 0:
+            band[:b, :] = band[-b:, :] = band[:, :b] = band[:, -b:] = True
+        return band
+
+    def _placed_tops(self):
+        """우리가 넣은 물건 기록 → 칸별 윗면 높이 (없으면 0)"""
+        tops = np.zeros((self.nu, self.nv))
+        for p in self.placed:
+            m = self._footprint_mask(p.x, p.y, p.du, p.dv)
+            tops[m] = np.maximum(tops[m], p.top)
+        return tops
 
     def _mark_stacks(self):
         """우리가 쌓은 물건이 걸친 덩어리는 옮기지 않는다 (위 물건만 집히거나 아래가 무너질 수 있음)"""

@@ -69,6 +69,7 @@ RECORD_SECONDS = 5                 # "네, 말씀하세요" 뒤 녹음 시간
 SPEECH_RMS_MIN = 1000              # 마이크 소리가 작으면 낮추기 (예: 500)
 MIN_SPEECH_SEC = 0.5
 OPENAI_MODEL = "gpt-4o"            # 문장 → 품목/개수/행동 추출 LLM
+INTERRUPT_MODEL = "gpt-4o"         # 음성 끼어들기 판단 (main.py --ros/--web — 멈출지 · 끝나고 할지 · 동작 순서)
 
 
 # ==================================================================== 4. 안내 음성 (TTS)

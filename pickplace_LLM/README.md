@@ -1,12 +1,35 @@
-# pickplace_LLM: 음성 주문 + 카메라(SAM2 + DINOv3)로 집어 비닐봉투에 넣는 로봇
+# pickplace_LLM: 음성 · 웹 주문으로 상품을 집어 상자에 담는 로봇 (두산 m0609 + RG2 + RealSense D435i)
 
-**"자비스, 콜라 두 개랑 라면 하나 추가해줘"** 라고 말하면, 로봇이 카메라로 매대를 보고(SAM2 로 물건 나누기 + DINOv3 로 상품 맞히기)
-**① 가까운 것 → ② 무거운 것** 순서로 집어 비닐봉투 빈자리에 넣습니다. **"콜라 하나 빼줘"** 하면 봉투에서 꺼내 탁자 위 '내려놓는 곳' 에 둡니다.
+**"자비스, 콜라 두 개랑 라면 하나 추가해줘"** 라고 말하거나 웹에서 주문하면, 로봇이 매대에서 상품을 집어
+**상자(안쪽 200 x 150 x 200mm)** 빈자리에 담습니다. 담는 순서는 LLM 이 정하고, 담는 중에 "멈춰 · 그거 넣지마 · 계속해" 로 끼어들 수 있습니다.
+
+## 먼저 볼 것
+
+| 하고 싶은 것 | 폴더 · 문서 |
+|---|---|
+| **실제 로봇으로 돌리기** (상자 자리 · 집기 · 넣기 + 웹 · 음성 주문) | **[pickplaceLLM/](pickplaceLLM/README.md)** — 실제 실행에 필요한 파일만 모은 복사본 |
+| 로봇 없이 RViz 로 보기 (실제 배치 시뮬레이션 · 충돌 검사) | [sim/README.md](sim/README.md) — `sim/run_photo.sh` |
+| 웹 주문 → 실제 팔 연동 기록 (성공한 실행 순서 · 문제 해결) | [README_web_robot.md](README_web_robot.md) |
+| 코드 전체 설명 (인식 · 티칭 · 설정 · 끼어들기 …) | 아래 0 ~ 15절 |
+
+> ⚠️ **사용 전에 OpenAI 키를 넣어야 합니다** (git 에 올라가지 않음 — 조원에게 받은 키를 각자 PC 에서):
+> `cp LLM_sam2/.env.example LLM_sam2/.env` 후 `OPENAI_API_KEY=sk-...` 에 키. 실제 로봇 폴더는 **`pickplaceLLM/LLM_sam2/.env`** 에 따로 (같은 방법).
+> 음성 해석 · 끼어들기 판단 · LLM 담는 순서(packing_planner 가 `../LLM_sam2/.env` 를 읽음)가 이 파일을 씁니다. `.env` 는 커밋 금지.
+
+- 상품 인식은 다른 조원 코드를 `pickplace_sam2/vision/external.py` 로 연결합니다 (8절). 이 폴더의 SAM2 + DINOv3 인식기는 예전 시험용입니다.
+- 비닐봉투는 쓰지 않습니다. 코드 안 이름(`bag`, `봉투`, `BASKET_*`)은 그대로이고 **'봉투' = 상자**입니다.
+
+### 2026-12 작업 요약
+| 부분 | 내용 | 자세히 |
+|---|---|---|
+| 상자 자리 | 인식하지 않고 기록으로: 펜던트로 잰 안 바닥 중심 (505.71, -1.05, 9.12), 긴 쪽 y (`positions.json` · `data/bag_rect.json`) | 13절 |
+| 상자 안 공간 | 넣을 때마다 깊이 10장 가운뎃값 → 높이 지도. 벽 쪽 10mm 는 넣은 기록, 못 읽은 칸은 빈 곳. 평소 200mm, 넘치면 220mm 까지 | 13절 · `config.py` 6절 |
+| 손이 벽에 안 닿게 | 팔 · RG2 · D435i · 쥔 상품이 벽(10mm)과 8mm 이상. 손이 못 들어가는 자리는 가벼운 상품만 벽 위에서 떨어뜨림 (`BOX_DROP_MAX_G`) | 14절 |
+| 끼어들기 | "자비스" 하나로 주문 + 끼어들기 (gpt-4o 판단 → 안전 규칙 → `/robot_actions`) | 15절 |
+| 시뮬레이션 | 선반과 팔 · 카메라 30mm, 콜라 줄 · 골 배치, 9개 주문 검증, 계산 시간 한도 150초 | [sim/README.md](sim/README.md) |
 
 - 이 폴더 **안에서만** 돕니다. 폴더 밖에서 쓰는 것은 ROS 2 작업 공간 `~/cobot2_ws`(두산 m0609 · RG2 · RealSense)와 파이썬 패키지, 모델 캐시뿐입니다.
 - `LLM_sam2` 와 `pickplace_sam2` 는 같이 다녀야 합니다. LLM_sam2 가 `../pickplace_sam2` 를 씁니다.
-- ⚠️ 기본 인식기(Grounding DINO + SAM2 + DINOv3) 중 Grounding DINO · SAM2 는 매대 사진으로 돌려 봤고, **DINOv3 는 진짜 가중치로 아직 돌려 보지 않았습니다** (사용 승인 필요). 처음에는 아래 4절 `realsense_check.py` 로 꼭 확인하세요.
-  대체 인식기로 Grounding DINO(`--detector gdino`, 원래 pickplace 방식 — 가상 로봇 시험으로 확인됨)가 있습니다.
 
 ---
 
@@ -15,8 +38,10 @@
 ```
 pickplace_LLM/
 ├── README.md
+├── pickplaceLLM/                 ▶ 실제 로봇용 (아래 세 폴더에서 필요한 파일만 복사) — pickplaceLLM/README.md
+├── sim/                          RViz 시뮬레이션 · 충돌 검사 — sim/README.md
 ├── LLM_sam2/                     음성 → 명령 → 판단 → pickplace_sam2 에 '넣어 줘 / 꺼내 줘'
-│   ├── main.py                   ▶ 실행: 음성(또는 --text 키보드) 주문
+│   ├── main.py                   ▶ 실행: 음성(또는 --text 키보드) 주문 + 일하는 중 끼어들기 "멈춰 · 그거 넣지마" (15절)
 │   ├── order_voice_node.py       ▶ 실행: 주문 확인(QR) 음성 안내 ROS2 노드 (7절)
 │   ├── config.py                 ⚙ 품목·호출어·녹음·안내 음성·QR 설정
 │   ├── .env.example              🔑 복사해서 .env (OPENAI_API_KEY)
@@ -26,6 +51,8 @@ pickplace_LLM/
 │       ├── command_parser.py     문장 → [품목, 개수, 행동] (gpt-4o, 실패하면 규칙)
 │       ├── store_robot.py        판단 (판매 품목? 개수? 봉투에 있나?) → 넣기/꺼내기 요청
 │       ├── pickplace_bridge.py   pickplace_sam2 를 따로 띄운 작업 프로세스에서 돌리고 명령을 주고받음
+│       ├── interrupt_planner.py  끼어들기 판단 (gpt-4o · 규칙 · 안전 규칙, 15절)
+│       ├── ros_link.py           robot_server 와 ROS 로 주고받기 (--ros)
 │       └── order_pickup.py       QR 주문 확인 흐름
 ├── packing_planner/              담는 순서를 LLM 이 정함 (--priority llm, 11절) — 로봇 없이도 돎
 │   ├── planner.py                주문 + 상품 속성 → OpenAI → 순서 · 이유 (실패하면 무게 순서)
@@ -33,6 +60,7 @@ pickplace_LLM/
 │   ├── prompts/system_ko.txt     지시문 (코드 수정 없이 고칠 수 있음)
 │   └── tests/                    pytest (OpenAI 는 가짜)
 └── pickplace_sam2/               카메라 인식 + 로봇 동작
+    ├── robot_server.py           ▶ 실행: 웹 · 음성 주문을 받아 담는 로봇 서버 (12절)
     ├── main.py                   ▶ 실행: 키보드 주문 (음성 없이)
     ├── teach.py                  ▶ 실행: 위치 티칭 (2절)
     ├── realsense_check.py        ▶ 실행: 카메라 한 장으로 인식 확인 · 갤러리 사진 모으기 (3·4절)
@@ -100,7 +128,7 @@ python3 teach.py 봉투바닥 내려놓는곳    # 일부만 다시
 | `봉투바닥` | 그리퍼를 아래로, 끝을 봉투 바닥 **중심**에 댄 자세 (z = 바닥 높이) | 좌표 |
 | `내려놓는곳` | 봉투에서 꺼낸 상품을 놓을 **첫째 자리** — 그리퍼를 아래로, 끝을 탁자 면에 댄 자세 | 좌표 |
 
-- 봉투 크기·깊이는 `config.py` 의 `BASKET_SIZE`(상자 안쪽 20x15cm), `CONTAINER_DEPTH`(150mm, 넘칠 때 `CONTAINER_MAX` 200mm), 기울기 `BASKET_YAW`.
+- 봉투 크기·깊이는 `config.py` 의 `BASKET_SIZE`(상자 안쪽 20x15cm), `CONTAINER_DEPTH`(200mm = 상자 안쪽 높이, 넘칠 때 `CONTAINER_MAX` 220mm), 기울기 `BASKET_YAW`.
 - 내려놓는 곳 다음 자리는 `RETURN_STEP`(첫째 자리에서 y −130mm 씩) 간격으로 `RETURN_SLOTS`(3)자리.
   ⚠️ 쥔 채 옮기는 높이에서 팔이 다 펴지는 곳(로봇에서 약 650mm 넘게)은 특이점이라 멈춥니다. 로봇 가까이로 티칭하세요.
 - 티칭하지 않은 위치가 있으면 실행할 때 알려 줍니다 — `pickplace_sam2/main.py` 는 계속할지 묻고, `LLM_sam2/main.py` 는 멈춥니다 (예시 좌표로 해 보려면 `--yes`).
@@ -156,6 +184,7 @@ python3 main.py                               # 음성 + 실제 RG2 직결 (Modb
 python3 main.py --gripper ros --text          # 마이크 대신 키보드로 문장 입력
 python3 main.py --gripper ros --text --rule   # OpenAI 없이 규칙 기반 해석
 python3 main.py --gripper ros --detector gdino   # 인식기 바꾸기
+python3 main.py --ros                         # robot_server 에 ROS 로 바로 (가상 sim/run_photo.sh 도) — 일하는 중 끼어들기 됨 (15절)
 ```
 1. `🎙 '자비스' 라고 불러주세요` → **"자비스"** → 🔊 "네, 말씀하세요." 가 끝나면 5초 안에 → **"콜라 두 개 추가해줘"**
    (한 번에 "자비스, 콜라 두 개 추가해줘" 도 됨)
@@ -169,6 +198,8 @@ python3 main.py --gripper ros --detector gdino   # 인식기 바꾸기
 | `--rule` | OpenAI 없이 규칙으로만 해석 (키가 없으면 `--text` 일 때 자동) |
 | `--detector sam2_dinov3 / gdino / external` | 물체 인식기 (기본 `sam2_dinov3`) |
 | `--yes` | 티칭 안 한 위치가 있어도 예시 좌표로 진행 |
+| `--ros` / `--web URL` | 로봇은 robot_server.py 가 움직임 (ROS 로 바로 / 웹을 거쳐). 이때만 일하는 중 끼어들기 (15절) |
+| `--dry-run` | 끼어들기는 판단만 출력하고 로봇에는 보내지 않음 |
 | `--priority near_heavy / weight / llm` | 담는 순서 (기본 `near_heavy`). `llm` = LLM 이 주문 전체를 보고 정함 (11절). `pickplace_sam2/main.py` 에도 있음 |
 
 말할 수 있는 것: 품목 = 콜라(펩시 포함), 사이다, 쫄병, 빼빼로, 스팸, 참치캔, 라면 / 행동 = 추가(넣어·담아·줘 …), 빼기(빼줘·취소 …) / 개수 = 하나·두 개·3개 …, "다·전부"(빼기만).
@@ -207,7 +238,7 @@ python3 main.py --gripper ros [--detector gdino]
 3. **봉투 자리 먼저**: 봉투를 찍어 높이 지도 → 바닥 빈자리 → 다른 물건 위(쌓기) → 그래도 없으면 안의 물건을 옮겨 자리 만들기 → 안 되면 그 상품은 건너뜀.
 4. **집기**: 캔·컵라면(`FRONT_GRASP`)은 **정면에서 정중앙을 수평으로**, 손가락은 '상품 폭 + 양쪽 8mm' 만 벌림. 옆 물건에 손가락이 닿으면 그 물건을 잠깐 옆으로 옮겼다가 나중에 제자리로.
    쥔 뒤 상품 뒷면이 선반 끝에서 100mm(`SHELF_CLEARANCE`) 떨어질 때까지 수평으로 뺌.
-5. **넣기**: 세운 채 수평으로 입구에 안 들어가면 **눕혀서** (`LAY_DOWN`), 받침면 위 5mm 에서 놓음. 평소 150mm 까지, 넘칠 때만 200mm 까지 채움.
+5. **넣기**: 세운 채 수평으로 입구에 안 들어가면 **눕혀서** (`LAY_DOWN`), 받침면 위 5mm 에서 놓음. 평소 200mm(상자 높이)까지, 넘칠 때만 220mm 까지 채움 (벽 위로 나온 물건이 있으면 옮길 때 그 위로).
 6. **꺼내기** (음성 "빼기"): 넣을 때 남긴 기록으로 그 상품 자리를 알고, 봉투를 찍어 확인 → 위에서 집어 봉투 입구보다 높이 들고 → 내려놓는 곳에.
    위에 다른 물건이 쌓인 것은 꺼내지 않음. **이번 실행 중에 넣은 것만** 앎 (다시 켜면 기록 없음). 매대 재진열은 직원.
 
@@ -313,7 +344,7 @@ SAM2 + DINOv3 인식기의 분류 방식만 바꾸고 싶으면 `vision/sam2_din
 - 인터넷 필요: 호출어 확인·받아 적기·문장 해석(OpenAI), 모델 처음 내려받기(Hugging Face), 안내 음성 처음 만들기.
 - git 에 안 올라가는 것 (`.gitignore`): `LLM_sam2/.env`(키), `sounds/cache/`, `data/last_*`, `data/realsense_check.jpg`, `data/gallery/embeddings.npz`, `__pycache__`.
   `positions.json`(티칭 결과)과 `data/gallery/` 사진은 같은 로봇·매대를 쓰면 올려서 같이 쓰면 됩니다.
-- 비닐봉투는 입구를 벌려 세워 두세요 (오므라들면 카메라에 바닥이 안 보임).
+- 상자는 기록한 자리(`data/bag_rect.json` · 티칭한 `봉투바닥`)에 놓으세요. 비닐봉투는 쓰지 않습니다.
 
 ---
 
@@ -419,7 +450,16 @@ python3 robot_server.py --gripper ros --fixed-shelf  # 실제 팔 (다른 파일
 
 ## 13. 봉투 · 상자 인식 (테두리 → 20 x 15cm 직사각형, `pickplace_sam2/vision/bag.py`)
 
-**물건을 집기 전에 봉투마다 한 번**, 봉투 촬영 자세에서 RealSense 로 찍어 봉투 자리를 정합니다 (카메라를 쓰는 실행 방법 모두).
+**비닐봉투는 쓰지 않고 상자(안쪽 200 x 150 x 200)만 씁니다.** 상자 자리는 인식하지 않고 기록한 자리를 씁니다 — 비닐 옆면 · 구김을 과하게 봐서 자리가 틀어지는 일이 있었음.
+- 상자 벽 두께 `BOX_WALL_THICK` 10mm, 벽 윗면 = 안 바닥 + 200mm (`BOX_RIM_EXTRA` 0 — 예전에는 겉에 접은 비닐 8mm · 5mm 를 더 봄)
+- 상자 자리 = `data/bag_rect.json` (아래 인식이나 `bag_check.py --robot` 이 마지막으로 저장한 자리) → 없으면 티칭한 `봉투바닥` · `basket_yaw`
+- 기록이 티칭한 자리에서 `BAG_MAX_SHIFT`(200mm) 넘게 떨어졌거나 팔이 닿지 않으면 티칭한 자리
+- 상자 안 빈 공간은 넣을 때마다 깊이로 봄. 새 봉투는 늘 '바닥 0, 높이 20cm 가 빈 상자' 로 시작 (빈 상자 깊이를 따로 찍지 않음)
+  - 벽 쪽 `BAG_SIDE_BAND` 10mm 띠: 벽 안쪽 면이 상자 자리 · 카메라 보정 오차만큼 번져 물건처럼 보일 수 있어 깊이 대신 넣은 기록으로 (비닐을 쓸 때는 20)
+  - 상자를 찍을 때 같은 자세에서 깊이 `BASKET_FRAMES`(10)장을 받아 픽셀마다 가운뎃값 (절반 넘게 읽힌 픽셀만, `BASKET_MIN_VALID`) — 깜빡이는 비닐 · 금속 반사 구멍과 튀는 값이 줄어듦 (약 0.35초 더 걸림)
+  - 깊이를 못 읽은 칸(캔 금속 반사 등, `UNKNOWN_AS_EMPTY`): 빈 곳으로. 넣은 기록이 있으면 그 높이, 물건 덩어리 안의 구멍은 그 물건 높이
+
+`--bag-detect` (또는 `PICKPLACE_BAG_DETECT=1`) 이면 예전처럼 **물건을 집기 전에 봉투마다 한 번**, 봉투 촬영 자세에서 RealSense 로 찍어 봉투 자리를 정합니다.
 1. 봉투 테두리: Grounding DINO 상자 → SAM2.1 tiny (`sam2_dinov3` 인식기일 때는 매대와 같은 모델을 같이 씀)
 2. 깊이로 로봇 좌표로 옮겨 위에서 본 모양 → 손잡이 · 꼬리(폭 5cm 미만)를 뗌 → **넓이 중심 = 중앙 점**
 3. 테두리의 긴 쪽 방향으로 **20 x 15cm 직사각형** (`BAG_LONG` · `BAG_SHORT` — 상자 안쪽 크기)
@@ -465,5 +505,47 @@ python3 -m pytest tests -q                     # 가상 봉투 시험
 | 확인 | 명령 |
 |---|---|
 | 가상 시험 (벽 · 시작 거부 · 두산 API 흉내) | `python3 -m pytest tests -q` |
-| 로봇 메시로 벽까지 거리 재기 | `python3 ../sim/check_real.py` (상자 자리: `BOX=500,6,90`) |
+| 로봇 메시로 벽까지 거리 재기 | `python3 ../sim/check_real.py` (상자 자리: `BOX=505.7,-1.1,90`) |
 | 손 크기 표 다시 만들기 | `python3 ../sim/make_hand_profile.py` |
+
+## 15. 일하는 중에 말로 끼어들기 (`LLM_sam2/main.py --ros` · `--web`)
+
+마이크 하나("자비스")로 주문과 끼어들기를 같이 듣습니다. 주문은 뒤에서 하나씩 처리하고 **그동안에도 계속 들어서**, 로봇이 담는 중에 한 말을 **지금 멈출지 / 지금 상품을 다 넣고 할지** 판단해 `robot_server.py` 가 실행합니다.
+
+```
+"자비스" → 문장 → 나누기 (logic/interrupt_planner.classify)
+   ├ 끼어들기 → 판단 (gpt-4o, 실패하면 규칙 → 안전 규칙으로 고침) + /robot_state → /robot_actions → robot_server.py
+   └ 주문 · 빼기 → 예전 흐름 (뒤에서 하나씩)
+```
+
+| 말 (예) | 모드 · 우선순위 | 로봇이 하는 일 |
+|---|---|---|
+| 멈춰 | 즉시 중단 · 1 | 멈춤 → (쥐었으면) 매대 원래 자리에 되돌림 → 대기 자세. 주문은 **보류** |
+| 그거 넣지마 / (담는 중인) 콜라 취소해 | 즉시 중단 · 1 | 멈춤 → 되돌림 → 그 상품을 주문에서 뺌 → 대기 자세 |
+| 멈추고 재고 확인해줘 | 즉시 중단 · 1 | 위 복구 → 매대 재고 확인 → 부족하면 보충 |
+| 그거 끝나고 재고 확인해줘 | 완료 후 · 2 | 지금 상품을 다 넣은 뒤 재고 확인 → 부족하면 보충 → **남은 주문을 이어서** |
+| 계속해 | 완료 후 · 3 | 보류한 주문을 같은 봉투에 이어서 담음 |
+| 콜라 두 개 더 넣어줘 · 콜라 빼줘 | (주문) | 지금 일이 끝난 뒤 차례로 (빼기는 봉투에서 꺼냄) |
+
+- 나누는 기준: 멈춤 · 넣지마 · 끝나고 · 재고 · 계속 같은 말이면 끼어들기. "콜라 취소해 / 빼줘" 는 **지금 담는 주문에 콜라가 있으면** 끼어들기(빼기), 아니면 봉투에서 꺼내는 주문.
+- 판단 규칙은 `logic/interrupt_planner.py` 의 `_SYSTEM`. LLM 결과는 마지막에 `enforce()` 로 고칩니다 — 쥔 채 즉시 중단이면 STOP_MOTION → RETURN_HELD_ITEM → (EXCLUDE_ITEM) → MOVE_HOME 이 반드시 먼저, 재고 확인 뒤엔 조건부 보충.
+- 급할 때는 **"자비스, 멈춰"** 처럼 한 번에 (안내 음성 · 5초 녹음을 건너뜀). 그래도 Whisper · 판단에 몇 초 걸리므로 **비상 정지 대신 쓰면 안 됩니다**.
+- 멈추는 시점: **가상 팔은 움직이던 도중 · 배치 계산 중에도**, 실제 팔은 **지금 movej · movel 이 끝난 뒤 다음 동작 전**.
+- 쥔 상품 되돌리기는 **가상(sim/planned_backend.py)에서만**: 꺼낼 때의 반대로 매대에 밀어 넣고 놓음 (탁자에서 위로 다시 잡은 것은 탁자에 내려놓고 앞에서 다시 잡아서). 실제 팔은 아직 되돌리는 동작이 없어 **쥔 채 멈추고 직원을 부릅니다** (놓기 실패와 같은 처리).
+- 재고 보충: '부족' = 진열 상품 중 매대에 `RESTOCK_BELOW`(2)개보다 적은 것. 가상은 매대를 다시 채우고, 실제는 `/restock_request` 로 직원에게 알립니다.
+- 보류 중에는 웹에 `picking` 그대로 (메시지로 멈춤 표시) — 그 사이 들어온 주문은 보류가 끝난 뒤 차례로.
+- 직접 모드(`--ros` · `--web` 없이)는 로봇이 이 프로세스 안에서 움직여 끼어들기를 하지 않습니다.
+
+```bash
+# 시뮬레이션: 터미널 1
+pickplace_LLM/sim/run_photo.sh --speed 3
+# 터미널 2: 주문 + 끼어들기 (키보드) — OpenAI 키가 없으면 --rule
+source /opt/ros/jazzy/setup.bash; source ~/cobot2_ws/install/setup.bash
+export ROS_DOMAIN_ID=199 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+cd pickplace_LLM/LLM_sam2 && python3 main.py --ros --text
+```
+마이크로 하려면 `--text` 없이. 판단만 보려면 `--dry-run`. 상태 보기: `ros2 topic echo /robot_state std_msgs/msg/String`
+
+| 확인 | 명령 |
+|---|---|
+| 나누기 · 판단 규칙 · 안전 규칙 (OpenAI 없이) | `cd LLM_sam2 && python3 -m pytest tests -q` |

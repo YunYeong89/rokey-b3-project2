@@ -69,3 +69,17 @@ def yawed(posx, yaw_deg):
 def tool_z_axis(posx):
     """그리퍼가 향하는 방향(도구 z축)의 base 좌표 단위 벡터"""
     return pose_matrix(posx)[:3, 2]
+
+
+def merge_depth(frames, min_valid=0.5):
+    """같은 자세에서 연속으로 찍은 깊이 여러 장 → 한 장 (픽셀마다: 읽힌 값들의 가운뎃값, 읽힌 장이 min_valid 비율 미만이면 0)
+    비닐 · 금속처럼 프레임마다 읽혔다 안 읽혔다 하는 반사 구멍을 메우고, 한두 장에서 튀는 값은 버린다 (평균과 달리 끌려가지 않음)"""
+    stack = np.stack([np.asarray(f) for f in frames]).astype(np.float32)
+    valid = stack > 0
+    need = max(int(np.ceil(min_valid * len(frames) - 1e-9)), 1)
+    stack[~valid] = np.nan
+    with warnings.catch_warnings():                                   # (한 번도 안 읽힌 픽셀 — 아래에서 0 으로)
+        warnings.simplefilter("ignore", RuntimeWarning)
+        med = np.nanmedian(stack, axis=0)
+    out = np.where(valid.sum(0) >= need, np.nan_to_num(med), 0.0)
+    return np.round(out).astype(np.asarray(frames[0]).dtype)

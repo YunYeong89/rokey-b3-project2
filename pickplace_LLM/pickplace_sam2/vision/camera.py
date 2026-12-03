@@ -45,3 +45,11 @@ class Camera(Node):
                                          ("camera_info", self.intrinsics)) if not ok]
         raise RuntimeError(f"카메라 사진을 받지 못했습니다 ({', '.join(missing)}) — "
                            "bringup 을 camera:=true 로 띄웠는지, 토픽 이름(config.COLOR_TOPIC 등)을 확인하세요")
+
+    def capture_many(self, rclpy, n, min_valid=0.5):
+        """같은 자세에서 새 사진 n 장 → (마지막 컬러, 합친 깊이 mm, 내부값). 깊이는 픽셀마다 읽힌 값들의 가운뎃값 (vision/geometry.merge_depth)"""
+        from vision import geometry
+        shots = [self.capture(rclpy) for _ in range(max(int(n), 1))]
+        if len(shots) == 1:
+            return shots[0]
+        return shots[-1][0], geometry.merge_depth([s[1] for s in shots], min_valid), shots[-1][2]

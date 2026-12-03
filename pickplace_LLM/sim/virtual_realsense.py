@@ -19,9 +19,9 @@ from vision import bag, geometry
 
 WID, HEI, F = 640, 360, 465.0                    # D435 컬러 16:9 (69° x 42°)
 INTR = {"fx": F, "fy": F, "ppx": WID / 2, "ppy": HEI / 2}
-COLOR = {"cola": (190, 25, 30), "cider": (60, 120, 215), "cup_ramen": (205, 60, 35), "tuna_can": (235, 200, 40), "spam_can": (40, 50, 110),
+COLOR = {"cola": (190, 25, 30), "pepsi": (25, 30, 60), "pineapple": (205, 160, 40), "cider": (60, 120, 215), "cup_ramen": (205, 60, 35), "tuna_can": (235, 200, 40), "spam_can": (40, 50, 110),
          "pepero": (20, 100, 60), "snack_bag": (235, 160, 40)}      # RGB
-SHORT = {"spam_can": "스팸", "tuna_can": "참치", "cup_ramen": "컵라면", "pepero": "빼빼로"}
+SHORT = {"pepsi": "펩시", "pineapple": "파인애플", "spam_can": "스팸", "tuna_can": "참치", "cup_ramen": "컵라면", "pepero": "빼빼로"}
 NAME = {"탁자": (214, 184, 140), "벽": (205, 208, 210)}
 FONT = next((f for f in ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
                          "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc") if os.path.exists(f)), None)

@@ -42,7 +42,7 @@ NEW_PRODUCTS = []
 #   packing 이 없는 상품은 보수적 기본값 (rigid false, top_only true, stack_on_top "no")
 # 키보드·명령에서 쓰는 다른 이름 → 상품 id
 PRODUCT_ALIASES = {
-    "펩시": "cola", "pepsi": "cola", "코카콜라": "cola", "코크": "cola", "coke": "cola",
+    "펩시": "pepsi", "펩시콜라": "pepsi", "pepsi": "pepsi", "코카콜라": "cola", "코크": "cola", "coke": "cola",
     "사이다": "cider", "cider": "cider",
     "라면": "cup_ramen", "신라면": "cup_ramen", "ramen": "cup_ramen",
     "빼빼로": "pepero", "pepero": "pepero", "쫄병": "snack_bag", "참치": "tuna_can", "스팸": "spam_can",
@@ -60,7 +60,8 @@ DINO_PROMPTS = {
     "mini_tissue": "tissue pack",
     "egg_pack":    "egg carton",
     "new_item":    "object",
-    "cola":        ["red coca cola can", "black pepsi can"],   # 목록 = 여러 이름 모두 이 상품 (펩시도 일단 콜라 범주)
+    "cola":        "red coca cola can",
+    "pepsi":       "black pepsi can",    # 매대에 따로 놓는 상품 (2026-12-02 배치). 예전에는 콜라 범주였음
     "cider":       "white cider can",    # 시뮬 실측: "cider can" 이면 펩시를 사이다로 부름 → 색을 넣으니 펩시·사이다가 갈림
     "cup_ramen":   "red noodle cup",     # 실측(첫 매대 사진): "ramen cup" 0.38 → "red noodle cup" 0.55, 콜라 2개도 그대로 찾음
     "pepero":      "pepero box",         # (시뮬 확인 안 함)
@@ -161,7 +162,7 @@ VIEW_POSES = {
     "upper": [-40.9, -27.6, 75.2, 32.7, 85.8, 61.0],      # 카메라 (180, -15, 760), 35° 아래 → 윗칸 컵라면~사이다가 한 화면에
     "lower": [-18.0, -22.6, 147.8, 113.2, 17.4, -32.6],   # 카메라 (250, -5, 330) → 아래 칸 물건 쪽
 }
-# 담는 곳 = 비닐봉투 (거치대에 입구를 벌려 세워 둔 봉투). 코드 안 이름은 BASKET_* 그대로 쓴다.
+# 담는 곳 = 단단한 상자 (안쪽 200 x 150 x 200, 비닐봉투는 쓰지 않음). 코드 안 이름은 BASKET_* · bag(봉투) 그대로 쓴다 — '새 봉투' = 새 빈 상자.
 # 봉투 촬영 자세 (joint, deg) — 카메라가 봉투 '바로 위'에서 내려다보는 자세가 좋다
 #   (비스듬히 보면 높은 물건 뒤 바닥이 가려져 깊이가 비고, 봉투 일부가 화면 밖으로 나감)
 #   예시값: 아래 BASKET_CENTER 기준 카메라가 중심에서 8mm, 바닥 위 555mm (가상 로봇에서 계산)
@@ -174,8 +175,12 @@ BASKET_SIZE = (200.0, 150.0)       # 상자(봉투) 안쪽 크기 (가로, 세�
 BASKET_YAW = 0.0                   # 봉투 가로 방향이 base x축과 이루는 각도(deg) — 빨간 네모가 x 방향으로 긴 모양
 # --- 봉투 인식 (vision/bag.py) — 물건을 집기 전에 봉투 촬영 자세에서 RealSense 로 찍어, 불규칙한 봉투를 직사각형으로
 #   SAM 테두리 → 중앙 점 → 테두리의 긴 쪽 방향에 BAG_LONG x BAG_SHORT. 찾으면 위의 BASKET_CENTER(x, y) · BASKET_SIZE · BASKET_YAW 를 덮어씀
-#   못 찾으면 담기를 시작하지 않음 (BagError). 끄기: PICKPLACE_BAG_DETECT=0 (티칭한 자리를 그대로 씀)
-BAG_DETECT = os.environ.get("PICKPLACE_BAG_DETECT", "1") != "0"
+#   못 찾으면 담기를 시작하지 않음 (BagError).
+#   기본은 꺼짐 — 비닐을 과하게 봐서(옆면 · 구김) 자리가 틀어지는 일이 있어, 처음 상자 자리는 기록으로만 정함:
+#     data/bag_rect.json (bag_check.py --robot 이나 인식이 마지막으로 저장한 자리) 이 있으면 그 값, 없으면 티칭한 자리 (positions.json)
+#   켜기: PICKPLACE_BAG_DETECT=1 (봉투마다 다시 인식). 상자 안 빈 공간은 어느 쪽이든 깊이로 봄 (BasketMap)
+BAG_DETECT = os.environ.get("PICKPLACE_BAG_DETECT", "0") == "1"
+BAG_USE_RECORD = True                # 인식을 끈 때 data/bag_rect.json 기록을 쓸지 (False: 언제나 티칭한 자리)
 BAG_LONG, BAG_SHORT = 200.0, 150.0   # 직사각형 긴 쪽 · 짧은 쪽 (mm) — 상자 안쪽 200 x 150 (바깥 220 x 170 x 210)
 BAG_PROMPTS = ["white plastic bag"]  # 봉투를 찾을 말 (Grounding DINO) → 테두리는 SAM2 (SAM2_MODEL)
 BAG_MIN_SCORE = 0.5                  # 상자 · 마스크 점수가 이 이상
@@ -190,8 +195,9 @@ BAG_MAX_SHIFT = 200.0                # 티칭한 봉투 자리에서 이보다 �
 BAG_MAX_CUT = 40.0                   # 봉투 몸통이 사진 가장자리에서 이보다 길게(mm) 잘리면 안 믿음
 BAG_MIN_DEPTH = 0.4                  # 봉투 픽셀 중 깊이를 읽은 비율이 이 이상 (비닐은 잘 안 읽힘)
 BAG_MAX_HEIGHT = 350.0               # 봉투 바닥 위 이보다 높은 깊이는 잘못 잰 것 (mm)
-CONTAINER_DEPTH = 150.0            # 평소 채우는 높이(mm) — 쌓은 물건 윗면을 바닥에서 이 높이까지 (넣기 편하게 정한 기준, 비닐은 여유 있게 펼쳐 둠)
-CONTAINER_MAX = 200.0              # 넘칠 것 같을 때 최대(mm) — 150mm 안에 자리가 없을 때만 여기까지 채움
+CONTAINER_DEPTH = 200.0            # 평소 채우는 높이(mm) — 쌓은 물건 윗면을 바닥에서 이 높이까지 (상자 안쪽 높이 200 = 벽 윗면)
+CONTAINER_MAX = 220.0              # 넘칠 것 같을 때 최대(mm) — 200mm 안에 자리가 없을 때만 여기까지 (벽 위로 20mm 까지 나옴).
+                                   #   벽보다 높은 물건이 있으면 상자로 옮길 때 손 · 쥔 상품을 그 위로 띄움 (box_walls.above_z)
 BAG_WALL_HEIGHT = 0.0              # 실제 봉투 벽(입구 테두리) 높이(mm) — 수평 그리퍼(정면 집기 상품)가 입구에 안 들어갈 때 이 높이 위에서 놓음
                                    #   0 = 벽을 눌러 펴 둠 (봉투 안 물건이 있으면 그 물건 위로). None = CONTAINER_DEPTH 높이 벽으로 봄
 
@@ -199,13 +205,15 @@ BAG_WALL_HEIGHT = 0.0              # 실제 봉투 벽(입구 테두리) 높이(
 # --- 단단한 상자 (logic/box_walls.py) — 팔 · 그리퍼 · 손목 카메라 · 쥔 상품이 벽에 닿지 않게. 0 이면 벽을 보지 않음 (비닐봉투만 펴 둘 때)
 #   켜져 있으면: 위에서 · 눕혀서만 넣음 / 벽 위로 완전히 올라온 높이로 옮겨 수직으로 내려감 / 조금만 벌려 놓음 / 벽에 닿을 이동은 하지 않음
 BOX_WALL_HEIGHT = float(os.environ.get("PICKPLACE_BOX_WALL", "200"))   # 안 바닥에서 벽 윗면까지 (mm)
-BOX_WALL_THICK = 18.0              # 벽 두께 10 + 겉에 접어 내린 비닐 8
-BOX_RIM_EXTRA = 5.0                # 윗면에 접힌 비닐 두께
+BOX_WALL_THICK = 10.0              # 벽 두께 (바깥 220 x 170 - 안 200 x 150). 비닐은 쓰지 않음 (예전 18 = 벽 10 + 겉에 접어 내린 비닐 8)
+BOX_RIM_EXTRA = 0.0                # 벽 윗면 위에 더 있는 두께 (예전 접힌 비닐 5)
 BOX_RIM_CLEAR = 15.0               # 옮길 때 손 · 상품을 벽 윗면보다 더 띄우는 높이
 BOX_HAND_MARGIN = 8.0              # 자리를 고를 때 손과 벽 사이 최소 거리
 BOX_ITEM_MARGIN = 2.0              # 쥔 상품과 벽 사이 최소 거리 (상품도 벽에 닿으면 안 됨)
 BOX_GUARD_MARGIN = 4.0             # 움직이기 전 검사에서 이보다 가까워지면 움직이지 않음
 BOX_MAX_RAISE = 30.0               # 낮은 상품은 손목 카메라가 벽 윗면에 닿으므로, 깨지지 않는 상품을 이만큼까지 더 위에서 놓음 (mm)
+BOX_DROP_MAX_G = 150.0             # 손이 상자 안에 못 들어가는 자리면 벽 위에서 떨어뜨림 — 깨지지 않고 이 무게(g) 이하 · 키가 폭보다 크지 않은 상품만
+                                   #   (RG2 손가락 관절 · 손목 카메라가 상자 폭에 비해 커서: 과자 · 초콜릿은 빈 상자에도 손이 못 들어감). 0 이면 끔
 BOX_RELEASE_OPEN = 10.0            # 상자 안에서 놓을 때 상품 폭보다 더 벌리는 폭 (다 벌리면 벽에 닿음)
 
 
@@ -224,11 +232,18 @@ DEPTH_WINDOW = 7                   # 깊이를 읽을 때 중심 주변 7x7 픽�
 GRID_CELL = 5.0                    # 격자 한 칸(mm) — 1cm 안으로 붙은 두 물건도 따로 구분되게
 OCCUPIED_HEIGHT = 15.0             # 바닥보다 이만큼 높으면 물건 있음(mm)
 WALL_MARGIN = 5.0                  # 봉투 벽에서 띄울 거리(mm) — 비닐 벽은 밀리므로 5mm (10mm 면 입구 20x15cm 에 눕힌 캔 2개가 안 들어감)
+BAG_SIDE_BAND = 10.0               # 상자 벽에서 이 폭(mm) 안의 깊이는 무시 → 빈 곳으로 봄 (상자 벽 기준으로 공간 판단).
+                                   #   비닐 없이 상자만: 벽 안쪽 면이 상자 자리 · 손목 카메라 보정 오차만큼 안으로 번져 물건처럼 보이는 것만 막음 (비닐을 쓸 때는 20).
+                                   #   그 띠에 있는 물건은 로봇이 넣은 기록(placed)으로 채움. 0 이면 깊이를 다 씀
 FINGER_CLEARANCE = 15.0            # 상품 둘레 손가락이 내려올 자리(mm) — 이 둘레는 손가락 끝보다 낮아야 함
 FINGER_SAFETY = 5.0                # 손가락 끝과 둘레 물건 사이 여유(mm)
 GRIPPER_CLEARANCE = 15.0           # 봉투 안 물건을 옮길 때 물건 둘레에 더 비워 둘 거리(mm, 손가락 자리)
 SPOT_SAFETY = 5.0                  # 빈자리를 찾을 때 물건 둘레에 더 두는 안전 여유(mm) — 격자 반올림·깊이 흔들림 대비
-MAX_UNKNOWN_RATIO = 0.1            # 빈자리 안에 깊이를 못 읽은 칸이 이 비율까지는 허용
+MAX_UNKNOWN_RATIO = 0.1            # 빈자리 안에 깊이를 못 읽은 칸이 이 비율까지는 허용 (UNKNOWN_AS_EMPTY 를 끈 때)
+BASKET_FRAMES = 10                 # 상자 안을 찍을 때 합칠 깊이 장 수 (같은 자세에서 연속, 약 0.35초) — 1 이면 예전처럼 한 장
+BASKET_MIN_VALID = 0.5             # 픽셀마다 이 비율 이상의 장에서 읽힌 경우만 씀 (가운뎃값). 낮추면 더 채우지만 튀는 값 위험
+UNKNOWN_AS_EMPTY = True            # 깊이를 못 읽은 칸(캔 금속 반사 등)을 빈 상자(바닥 0, 20cm 비어 있음)로 봄 — 넣은 기록이 있으면 그 높이,
+                                   #   물건 덩어리 안의 구멍은 그 물건 높이. False: 예전처럼 모르는 칸으로 두고 그런 자리는 피함
 MIN_OBJECT_AREA = 400.0            # 이보다 작은 덩어리(mm², 2x2cm)는 잡음으로 보고 무시
 MIN_MOVE_DIST = 30.0               # 물건을 옮길 때 최소 이동 거리(mm) — 제자리 이동 방지
 # 옮겨도 되는 물건인지 (아니면 장애물로만 취급) — 여러 물건이 붙어 한 덩어리로 보이면 그 '사이'를 집게 되므로
@@ -270,7 +285,8 @@ PRODUCT_SPECS = {
     "mini_tissue": dict(weight=20,  size=(110, 55, 30)),
     "egg_pack":    dict(weight=100, size=(160, 100, 65)),
     "new_item":    dict(weight=100, size=(80, 80, 80)),
-    "cola":        dict(weight=370, size=(66, 66, 122)),    # 350ml 캔 (펩시도 같은 크기)
+    "cola":        dict(weight=370, size=(66, 66, 122)),    # 350ml 캔
+    "pepsi":       dict(weight=370, size=(66, 66, 122)),    # 355ml 캔 (콜라와 같은 크기)
     "cider":       dict(weight=265, size=(60, 60, 122)),    # 245ml 캔 (사진에서 콜라보 약간 가늚 — 예시값)
     "cup_ramen":   dict(weight=80,  size=(98, 98, 105)),    # 컵라면 (소컵)
     "pepero":      dict(weight=50,  size=(75, 25, 155)),    # 빼빼로 상자 (예시값)
@@ -287,6 +303,7 @@ DEFAULT_SPEC = dict(weight=100, size=(80, 80, 80))   # 표에 없는 상품
 #               (--priority llm 으로도 고를 수 있음, OpenAI 키: ../LLM_sam2/.env 또는 OPENAI_API_KEY)
 PICK_PRIORITY = "near_heavy"
 PRIORITIES = ("near_heavy", "weight", "llm")
+RESTOCK_BELOW = 2                  # 음성 '재고 확인': 매대에 이보다 적게 남은 상품을 '부족'으로 보고 보충 (가상은 매대를 채움, 실제는 /restock_request 로 직원에게)
 PLANNER_MODEL = "gpt-4o"           # llm 모드: 담는 순서를 정하는 모델
 PLANNER_TIMEOUT = 20.0             # llm 모드: 응답을 기다리는 최대 시간(초) — 넘으면 weight 순서로
 NEAR_ORIGIN = (0.0, 0.0)           # 거리를 재는 기준점 (base x, y mm) — (0, 0) = 로봇 받침 중심
@@ -300,7 +317,7 @@ RESURVEY_EACH_PICK = False         # True: 예전처럼 매번 다시 찍기 (�
 # 매대 촬영 자세에서 카메라가 보는 방향(수평 성분)으로 다가가, 상품 앞면 가운데에서 반지름만큼 들어간 '정중앙'을
 # 그리퍼를 수평으로 두고 손가락이 좌우(수평)로 닫히게 집는다. 봉투에도 수평 그대로 내려서 놓는다.
 # ⚠️ 매대 촬영 자세(VIEW_POSES)는 카메라가 매대를 '정면에서 수평으로' 보도록 티칭해야 한다 (위에서 내려다보면 위에서 집음)
-FRONT_GRASP = {"cola", "cider", "cup_ramen", "pineapple"}     # 캔 음료를 더 추가하면 여기에 상품 id 를 넣기
+FRONT_GRASP = {"cola", "pepsi", "cider", "cup_ramen", "pineapple"}     # 캔 음료를 더 추가하면 여기에 상품 id 를 넣기
 FRONT_RELEASE_CLEARANCE = 5.0      # 상품 바닥을 봉투 바닥(받침면) 위 이만큼에서 놓는다(mm)
 # 봉투 입구에 걸리지 않게 — 수평 그리퍼가 입구 아래로 내려가려면 손가락 끝~플랜지~손목이 '전부' 입구 안에 들어가야 한다.
 # 안 들어가면 그리퍼 바닥이 입구 테두리 위에 오는 높이에서 놓는다 (그만큼 떨어뜨림 — 로그에 표시)
@@ -329,7 +346,7 @@ NARROW_MARGIN = 7.0                # 치울 물건을 집을 때 물건 양쪽�
 SHIFT_MAX = 250.0                  # 치울 물건을 옆으로 옮겨 볼 최대 거리(mm)
 SHELF_PLACE_CLEARANCE = 3.0        # 선반에 다시 놓을 때 선반 위로 띄워 놓는 높이(mm)
 NEIGHBOR_MARGIN = 20.0             # 잠깐 둘 자리에서 다른 물건과 띄울 거리(mm) — 사진으로 잰 위치 오차(시뮬 15mm) 대비
-LAY_DOWN = {"cola", "cider", "cup_ramen"}   # 세운 채 수평 그리퍼가 입구에 못 들어가면 '눕혀서' 넣는 상품 (캔 음료, 컵라면)
+LAY_DOWN = {"cola", "pepsi", "cider", "cup_ramen"}   # 세운 채 수평 그리퍼가 입구에 못 들어가면 '눕혀서' 넣는 상품 (캔 음료, 컵라면)
 BRIDGE_ON_LYING = True             # 눕힌 캔 위에는 안 쌓지만, 나란히 누운 두 개 '사이 홈'에 걸쳐서는 얹을 수 있음
                                    #   그리퍼를 아래로 돌리면 정중앙을 쥔 캔이 눕고, 수직 그리퍼는 입구에 들어가 바닥 위 5mm 에 놓을 수 있음
 WRIST_REACH = (300.0, 750.0)       # 수평으로 놓을 때 플랜지(손목)가 로봇 받침 축에서 떨어질 거리 범위(mm)

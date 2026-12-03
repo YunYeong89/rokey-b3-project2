@@ -11,7 +11,7 @@ import collision as COL                                             # noqa: E402
 import motion_plan as MP                                            # noqa: E402
 from planned_backend import PlannedBackend                          # noqa: E402
 
-FILE = os.path.join(photo_sim.PP_DIR, "data", "fixed_shelf_photo.json")
+FILE = photo_sim.SHELF_FILE
 DEFAULT = ["cola=1", "cider=1", "cup_ramen=1", "tuna_can=1", "spam_can=1", "pepero=1", "snack_bag=1",
            "cup_ramen=2", "tuna_can=2", "cola=2,cider=1", "spam_can=1,tuna_can=1,pepero=1", "cola=1,cup_ramen=1,tuna_can=1,spam_can=1", "cola=4,cider=1"]
 

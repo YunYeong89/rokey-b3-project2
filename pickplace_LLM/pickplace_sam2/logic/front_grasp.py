@@ -116,12 +116,12 @@ def lying_release(spot, lying, bm=None):
     floor = config.BASKET_CENTER[2]
     zc = floor + spot.base + config.FRONT_RELEASE_CLEARANCE + lying.height / 2
     pose = [float(spot.x), float(spot.y), float(zc)] + angles
-    # 내려오기 시작하는 높이: 봉투 입구(평소 채움 높이)와 지금 봉투 안 가장 높은 물건 위로 (최대 높이 200mm 로 잡으면 팔을 너무 뻗음)
+    # 내려오기 시작하는 높이: 봉투 입구(평소 채움 높이)와 지금 봉투 안 가장 높은 물건 위로 (최대 높이로 잡으면 팔을 너무 뻗음)
     tallest = float(np.nanmax(bm.height_grid())) if bm is not None and bm.points_inside else config.CONTAINER_MAX
     wall = max(config.CONTAINER_DEPTH, tallest)
     above = max(zc + config.BASKET_APPROACH, floor + wall + lying.height / 2 + config.RIM_MARGIN)
     if box_walls.active():                     # 단단한 상자: 손 · 캔이 벽 위로 완전히 올라온 높이에서 수직으로
-        above = max(zc + 30.0, box_walls.above_z(lying.height / 2))
+        above = max(zc + 30.0, box_walls.above_z(lying.height / 2, tallest if bm is not None and bm.points_inside else None))
     return Release(pose, above, True, 0.0)
 
 

@@ -11,7 +11,7 @@ import json
 import math
 import os
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 
 import cv2
 import numpy as np
@@ -281,6 +281,20 @@ class BagFinder:
               f"(테두리 {r.seen_long:.0f}x{r.seen_short:.0f}mm, 봉투 안 {r.cover * 100:.0f}%, SAM {r.score:.2f}, "
               f"{len(got)}장 차이 {spread:.0f}mm, {time.time() - t0:.1f}s)")
         return r
+
+
+def load_rect():
+    """data/bag_rect.json (마지막으로 인식 · 확인한 봉투(상자) 자리 — bag_check.py 나 인식이 저장) → BagRect 또는 None"""
+    if not os.path.exists(config.BAG_RECT_FILE):
+        return None
+    try:
+        with open(config.BAG_RECT_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        names = {f.name for f in fields(BagRect)}
+        return BagRect(**{k: v for k, v in d.items() if k in names})
+    except (OSError, ValueError, TypeError) as e:
+        print(f"    [bag] ⚠️ {config.BAG_RECT_FILE} 를 읽지 못함 ({e})")
+        return None
 
 
 def save_rect(r, mask, shot, posx):

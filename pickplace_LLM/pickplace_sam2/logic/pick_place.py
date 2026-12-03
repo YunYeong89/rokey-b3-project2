@@ -194,6 +194,8 @@ class PickPlace:
     def __init__(self, arm, camera, detector, products):
         self.arm, self.camera, self.detector = arm, camera, detector
         self.info = {p["id"]: p for p in products}
+        self._taught_basket = (list(config.BASKET_CENTER), float(config.BASKET_YAW), tuple(config.BASKET_SIZE))   # 티칭한 상자 자리 (기록이 이상하면 되돌림)
+        self._bag_note = None           # 상자 자리 안내를 봉투마다 한 번만
         self.reserved_spot = None       # prepare_basket 이 찾아 둔 상품 자리
         self.placed = []                # 우리가 봉투에 넣은 물건 기록 [Placed] — 쌓기 규칙에 사용
         self.held_height = None         # 매대에서 잰 상품 높이 (mm) — 놓는 높이 계산에 사용
@@ -230,7 +232,8 @@ class PickPlace:
         """새 봉투로 바꿨을 때 — 넣은 물건 기록을 비운다"""
         self.placed = []
         self.reserved_spot = None
-        self.bag_rect = None            # 다음 담기 전에 새 봉투를 다시 인식
+        self.bag_rect = None            # 다음 담기 전에 새 봉투를 다시 인식 (기록을 쓰면 다시 읽음)
+        self._bag_note = None
 
     # ------------------------------------------------------------ 단단한 상자 벽 피하기 (logic/box_walls.py)
     def use_box_guard(self):
@@ -257,8 +260,10 @@ class PickPlace:
     def _box_poses(self, item, spot, mode, height=None):
         """상자 안 자리에 놓는 손 자세 후보 [(자세, 올라온 높이, 놓을 때 폭)]
         손목 카메라 방향(180°) · 정사각 상품은 90° 도 / 카메라가 벽에 닿으면 조금 더 위에서 놓기 (깨지지 않는 상품만)"""
+        bm = self.basket_map
+        top = float(np.nanmax(bm.height_grid())) if bm is not None and bm.points_inside else None   # 벽보다 높이 쌓였으면 그 위로 옮김
         if mode == "lying":
-            rel = front_grasp.lying_release(spot, item, None)
+            rel = front_grasp.lying_release(spot, item, bm)
             pose, below, w = rel.pose, item.height / 2, item.width
         else:
             h = item.height if height is None else height
@@ -276,8 +281,25 @@ class PickPlace:
             for p in poses:
                 q = list(p)
                 q[2] += up
-                out.append((q, max(q[2] + 30.0, box_walls.above_z(below)), box_walls.release_width(w)))
+                out.append((q, max(q[2] + 30.0, box_walls.above_z(below, top)), box_walls.release_width(w)))
+        if mode != "lying" and getattr(self, "_box_drop", False) and self._box_droppable(item):   # 마지막 수단 (_box_plan): 손은 벽 위, 상품 바닥이 벽 윗면 위에서 놓음
+            z = box_walls.above_z(below, top)
+            for p in poses:
+                q = list(p)
+                q[2] = max(q[2], z)
+                out.append((q, q[2] + 30.0, box_walls.release_width(w)))
         return out
+
+    def drop_height(self, pose, item, spot, height=None):
+        """이 놓는 자세에서 상품 바닥이 받침면 위 몇 mm 에서 떨어지나"""
+        h = item.height if height is None else height
+        return pose[2] - max(h - config.PICK_DEPTH, 0.0) - (config.BASKET_CENTER[2] + spot.base)
+
+    @staticmethod
+    def _box_droppable(item):
+        """벽 위에서 떨어뜨려도 되는 상품: 깨지지 않고 가볍고 (BOX_DROP_MAX_G) 키가 폭보다 크지 않음 (넘어지지 않게)"""
+        return (not item.fragile and item.weight <= float(getattr(config, "BOX_DROP_MAX_G", 0.0) or 0.0)
+                and item.height <= item.width)
 
     def _box_choose(self, item, spot, mode, height=None):
         """벽에 안 닿고 팔이 닿는 놓는 자세 → (자세, 올라온 높이, 폭) 또는 None (움직이지 않고 계산만)"""
@@ -306,10 +328,14 @@ class PickPlace:
         guard.width = min(w + 6.0, config.GRIPPER_OPEN)
 
     def ensure_bag(self):
-        """물건을 집기 전에 (봉투마다 한 번): 봉투 촬영 자세에서 RealSense 로 봉투를 찾아 직사각형으로 저장하고 그 자리를 쓴다.
-        카메라가 없거나 config.BAG_DETECT 가 꺼져 있으면 티칭한 자리를 그대로 씀. 못 찾으면 BagError (집기를 시작하지 않음)"""
-        if not config.BAG_DETECT or self.camera is None or self.bag_rect is not None:
+        """물건을 집기 전에 (봉투마다 한 번): 봉투(상자) 자리를 정한다.
+        config.BAG_DETECT 가 꺼져 있으면 (기본) 비닐을 인식하지 않고 기록으로: data/bag_rect.json 이 있으면 그 자리, 없으면 티칭한 자리.
+        켜져 있으면 봉투 촬영 자세에서 RealSense 로 봉투를 찾아 직사각형으로 저장하고 그 자리를 쓴다 (못 찾으면 BagError — 집기를 시작하지 않음).
+        카메라가 없으면 (가상 · 고정 매대) 티칭한 자리 그대로"""
+        if self.camera is None or self.bag_rect is not None:
             return self.bag_rect
+        if not config.BAG_DETECT:
+            return self._bag_from_record()
         from vision import bag
         if self.bag_finder is None:
             self.bag_finder = bag.BagFinder(self.detector)
@@ -334,10 +360,36 @@ class PickPlace:
         if not self.placed:                                            # 빈 봉투인데 구겨진 비닐이 물건처럼 보이는지
             _, depth, intrinsics = shots[-1]
             bm = BasketMap(geometry.depth_to_base_points(depth, intrinsics, posx), camera=geometry.camera_position(posx))
-            inner = ~bm.edge
+            inner = ~(bm.edge | bm.side)                      # (벽 쪽 비닐 띠는 빼고)
             full = float((bm.occupied & inner).sum()) / max(int(inner.sum()), 1)
             if full > 0.1:
                 print(f"    [bag] ⚠️ 빈 봉투 안의 {full * 100:.0f}% 가 구겨진 비닐 때문에 물건처럼 보입니다 — 안쪽을 눌러 펴 주세요")
+        return r
+
+    def _bag_from_record(self):
+        """비닐 인식 없이 기록한 상자 자리 (data/bag_rect.json) → BagRect, 없거나 믿을 수 없으면 None (티칭한 자리)"""
+        from vision import bag
+        r = bag.load_rect() if config.BAG_USE_RECORD else None
+        home, why = self._taught_basket, None
+        if r is not None:
+            d = math.hypot(r.x - home[0][0], r.y - home[0][1])
+            if d > config.BAG_MAX_SHIFT:
+                why = f"티칭한 자리에서 {d:.0f}mm 떨어져 있음 (최대 {config.BAG_MAX_SHIFT:.0f})"
+            else:
+                bag.apply_rect(r)
+                try:
+                    self._check_bag_reach(r)
+                except bag.BagError as e:
+                    why = str(e)
+        if why is not None or r is None:
+            config.BASKET_CENTER, config.BASKET_YAW, config.BASKET_SIZE = list(home[0]), home[1], home[2]
+            if self._bag_note != "taught":
+                print(f"    [bag] 티칭한 상자 자리를 씁니다 (중심 ({home[0][0]:.0f}, {home[0][1]:.0f}), 방향 {home[1]:.0f}°)"
+                      + (f" — 기록 {config.BAG_RECT_FILE} 은 쓰지 않음: {why}" if why else " — 기록 data/bag_rect.json 없음"))
+                self._bag_note = "taught"
+            return None
+        print(f"    [bag] 기록한 상자 자리를 씁니다 (중심 ({r.x:.0f}, {r.y:.0f}), 방향 {r.yaw:.0f}°, {config.BAG_RECT_FILE}) — 비닐은 인식하지 않음")
+        self.bag_rect, self._bag_note = r, "record"
         return r
 
     def _check_bag_reach(self, r):
@@ -687,7 +739,9 @@ class PickPlace:
         if got is None:
             raise MotionError("손이 상자 벽에 닿아 놓을 수 없음")
         pose, above, width = got
-        print(f"    [basket] {self.info.get(pid, {}).get('name', pid)} 을(를) 상자 ({spot.x:.0f}, {spot.y:.0f}) 에 수직으로 놓습니다 "
+        drop = self.drop_height(pose, item, spot, height)
+        how = f"벽 위에서 {drop:.0f}mm 떨어뜨립니다 (손이 상자 안에 들어갈 자리가 없음)" if pose[2] >= box_walls.rim_z() else "수직으로 놓습니다"
+        print(f"    [basket] {self.info.get(pid, {}).get('name', pid)} 을(를) 상자 ({spot.x:.0f}, {spot.y:.0f}) 에 {how} "
               f"(벽까지 손 {box_walls.hand_gap(box_walls.pose_T(pose), width):.0f}mm, {width:.0f}mm 만 벌림)")
         self.arm.place(pose, slow=item.fragile, above_z=above, joint_approach=True, via_z=above + 20.0, release_width=width)
         self.placed.append(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + height, item.weight, item.fragile))
@@ -695,7 +749,7 @@ class PickPlace:
     def _via_z(self, below_tcp):
         """봉투로 옮길 때 관절 보간으로 가는 '자리 바로 위' 높이:
         봉투 입구(평소 채움 높이)와 지금 봉투 안 가장 높은 물건 중 높은 것 + 쥔 물건이 그리퍼 아래로 내려온 만큼 + 여유
-        (최대 채움 높이 200mm 로 잡으면 봉투 먼 쪽에서는 팔을 다 펴야 닿아 특이점 — 시뮬 확인)"""
+        (최대 채움 높이로 잡으면 봉투 먼 쪽에서는 팔을 다 펴야 닿아 특이점 — 시뮬 확인)"""
         bm = self.basket_map
         tallest = float(np.nanmax(bm.height_grid())) if bm is not None and bm.points_inside else config.CONTAINER_MAX
         wall = max(config.CONTAINER_DEPTH, tallest)
@@ -761,13 +815,19 @@ class PickPlace:
         self.arm.movej(config.BASKET_VIEW_POSE)
         time.sleep(config.SETTLE_SEC)
         posx = self.arm.current_posx()
-        _, depth, intrinsics = self.camera.capture(self.arm.rclpy)
+        n = int(getattr(config, "BASKET_FRAMES", 1) or 1)
+        if n > 1 and hasattr(self.camera, "capture_many"):            # 여러 장의 가운뎃값 — 비닐 반사 구멍 · 튀는 값을 줄임
+            _, depth, intrinsics = self.camera.capture_many(self.arm.rclpy, n, config.BASKET_MIN_VALID)
+        else:
+            _, depth, intrinsics = self.camera.capture(self.arm.rclpy)
         bm = BasketMap(geometry.depth_to_base_points(depth, intrinsics, posx),
                        camera=geometry.camera_position(posx), placed=self.placed)
         if bm.points_inside == 0:
             raise RuntimeError("카메라에 봉투가 보이지 않습니다 — 봉투 촬영 자세 / BASKET_CENTER·BASKET_SIZE 확인")
         if bm.shadow.any():
             print(f"    [basket] 물건에 가려 깊이가 없는 바닥 {int(bm.shadow.sum())}칸은 비어 있다고 봄 (가려진 곳 계산)")
+        if bm.filled:
+            print(f"    [basket] 깊이를 못 읽은 {bm.filled}칸은 빈 상자로 봄 (넣은 기록이 있는 곳은 그 높이)")
         for o in bm.objects:
             print(f"    [basket] 물건 #{o.index}: 중심 ({o.x:.0f}, {o.y:.0f}) 높이 {o.top:.0f}mm "
                   f"크기 {o.length:.0f}x{o.width:.0f}mm" + ("" if o.movable else f" — 옮기지 않음: {o.reason}"))
@@ -798,7 +858,7 @@ class PickPlace:
         bm = self.scan_basket()
         self.basket_map = bm
         tries = [(limit, k, item, mode) for limit in (config.CONTAINER_DEPTH, config.CONTAINER_MAX)
-                 for k, (item, mode) in enumerate(ways)]                  # 평소 높이(150mm)에서 모든 방법 → 그다음 최대(200mm)
+                 for k, (item, mode) in enumerate(ways)]                  # 평소 높이(200mm)에서 모든 방법 → 그다음 최대(220mm)
         for limit, k, item, mode in tries:
             bm.fill_limit = limit
             plan = self._box_plan(bm, pid, item, mode) if box_walls.active() else bm.plan(item)
@@ -839,7 +899,16 @@ class PickPlace:
         return s
 
     def _box_plan(self, bm, pid, item, mode, tries=8):
-        """단단한 상자: 손이 벽에 안 닿고 팔이 닿는 자리만 → Plan (집기 전에 놓는 자세까지 확인해 box_spot 에)"""
+        """단단한 상자: 손이 벽에 안 닿고 팔이 닿는 자리만 → Plan (집기 전에 놓는 자세까지 확인해 box_spot 에)
+        손을 상자 안까지 내려 놓는 자리를 먼저 다 찾아보고, 없을 때만 벽 위에서 떨어뜨리는 자리 (BOX_DROP_MAX_G)"""
+        self._box_drop = False
+        plan = self._box_plan_once(bm, pid, item, mode, tries)
+        if plan.spot is None and mode != "lying" and self._box_droppable(item):
+            self._box_drop = True
+            plan = self._box_plan_once(bm, pid, item, mode, tries)
+        return plan
+
+    def _box_plan_once(self, bm, pid, item, mode, tries):
         banned = []
         fit = {}
 

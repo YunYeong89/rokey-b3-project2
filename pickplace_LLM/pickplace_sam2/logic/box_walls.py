@@ -30,9 +30,11 @@ def rim_z():
     return config.BASKET_CENTER[2] + config.BOX_WALL_HEIGHT + config.BOX_RIM_EXTRA
 
 
-def above_z(below):
-    """손 · 쥔 상품이 벽 위로 완전히 올라온 TCP 높이. below: TCP 아래로 내려온 길이 (쥔 상품)"""
-    return rim_z() + config.BOX_RIM_CLEAR + max(TIP, float(below))
+def above_z(below, top=None):
+    """손 · 쥔 상품이 벽 위로 완전히 올라온 TCP 높이. below: TCP 아래로 내려온 길이 (쥔 상품)
+    top: 상자 안 가장 높은 물건 윗면 (안 바닥에서 mm) — 벽보다 높이 쌓였으면(CONTAINER_MAX 220) 그 위로"""
+    base = rim_z() if top is None else max(rim_z(), config.BASKET_CENTER[2] + float(top))
+    return base + config.BOX_RIM_CLEAR + max(TIP, float(below))
 
 
 def release_width(item_width):

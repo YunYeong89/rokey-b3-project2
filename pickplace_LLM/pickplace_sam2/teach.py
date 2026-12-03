@@ -6,7 +6,7 @@
   - 봉투바닥      : 그리퍼를 아래로 향하게 하고 끝을 봉투 바닥 '중심'에 댄 자세 → 좌표(get_current_posx)
                     (z = 바닥 높이, 그리퍼 방향 = 봉투 안에서 집고 놓을 방향)
   - 내려놓는곳    : (LLM "빼기") 봉투에서 꺼낸 상품을 놓을 첫째 자리 — 그리퍼를 아래로, 끝을 탁자 면에 댄 자세 → 좌표
-  봉투 안쪽 크기는 config.BASKET_SIZE, 깊이는 CONTAINER_DEPTH(150mm), 기울어짐은 BASKET_YAW 에 직접 적는다.
+  봉투 안쪽 크기는 config.BASKET_SIZE, 깊이는 CONTAINER_DEPTH(200mm), 기울어짐은 BASKET_YAW 에 직접 적는다.
 
   source ~/cobot2_ws/install/setup.bash
   python3 teach.py                  # 전체

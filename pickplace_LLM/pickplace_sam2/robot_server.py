@@ -18,7 +18,17 @@
         /bag_command {req_id, cmd, pid, count}  cmd: remove(봉투에서 빼기) / new_bag / clear_returned / status  (음성 "빼줘" 등)
   보내기 /order_status {order_id, state, message, done, total, picked, staff_items, current, plan, skipped, in_bag}
         state: checking → (need_choice) → picking → done / cancelled / error
+               (음성 '멈춰'로 보류한 주문은 picking 그대로 두고 message 로 알림 — 웹이 그 사이 새 주문을 넣지 않게)
         /bag_status {req_id, ok, cmd, removed, note, in_bag, returned, error}
+
+음성 끼어들기 (LLM_sam2/main.py --ros · --web 이 판단한 순서를 실행)
+  받기  /robot_actions {reasoning, interrupt_mode, priority, action_sequence: [{step, action, target, condition}]}
+        IMMEDIATE_INTERRUPT: 지금 동작을 멈춤 (가상 팔은 움직이던 도중, 실제 팔은 다음 동작을 시작하기 전) → 순서대로 실행
+        AFTER_CURRENT_TASK : 지금 상품을 다 넣은 뒤 멈추고 실행 → 그 뒤 남은 주문을 이어서 담음
+        멈춰서 보류한 주문은 RESUME_DEFAULT_TASK ("계속해") 가 오면 같은 봉투에 이어서 담음 (보류 중 들어온 주문은 그 뒤에)
+  보내기 /robot_state {robot_state, gripper_state, current_item, pending_tasks, stage, paused}   (0.2초마다)
+        robot_state: IDLE | PICKING | MOVING_TO_PLACE | PLACING | CHECKING_INVENTORY | MOVING_HOME,  gripper_state: EMPTY | HOLDING
+        /restock_request {items: {pid: 매대 개수}, done}   재고 부족 (실제 로봇은 창고에서 가져오지 못하므로 직원에게 알림)
 """
 import argparse
 import json
@@ -188,6 +198,12 @@ class SimBackend:
         self.pp.new_bag()
         self.lying.clear()
 
+    def restock(self, pids):
+        """(가상) 창고에서 가져와 매대를 채운 것으로 — 그 상품 자리를 처음 개수만큼 채움 → 바뀐 것 {pid: (전, 후)}"""
+        slots = getattr(self.shelf, "slots", {})
+        full = {p: len(slots[p]) if p in slots else int(self.info.get(p, {}).get("stock", 3)) for p in pids}
+        return self.shelf.sync(full)
+
     def markers(self):
         held = self.arm.held
         return self.W.world_markers(self.shelf, list(self.pp.placed), self.lying,
@@ -286,9 +302,20 @@ class RobotServer:
         n.create_subscription(String, "/scan_request", lambda m: self.jobs.put(("scan", {})), 10)
         n.create_subscription(String, "/pickup", lambda m: n.get_logger().info(f"픽업 완료: {m.data}"), 10)
         n.create_subscription(String, "/bag_command", lambda m: self.jobs.put(("bag", json.loads(m.data))), 10)
+        self.pub_state = n.create_publisher(String, "/robot_state", 10)
+        self.pub_restock = n.create_publisher(String, "/restock_request", 10)
+        n.create_subscription(String, "/robot_actions", self.on_actions, 10)
         self.jobs = queue.Queue()
         self.holding = None          # 놓기 실패로 상품을 쥐고 있음 (PlaceFailed) — 직원이 받고 서버를 다시 켤 때까지 일을 받지 않음
         self.choice_evt, self.choice = threading.Event(), None
+        self.stop_evt = threading.Event()   # 음성 즉시 중단 → 팔이 Interrupted
+        self.now_plan = None         # 멈춘 뒤 실행할 순서 (IMMEDIATE_INTERRUPT)
+        self.after_plan = None       # 지금 상품을 넣은 뒤 실행할 순서 (AFTER_CURRENT_TASK)
+        self.paused = None           # 멈춰서 보류한 주문 {order_id, items(남은 것), picked, staff, skipped, total, source}
+        self.deferred = []           # 보류 중에 들어온 주문 (보류가 끝나면 차례로)
+        self.phase = None            # 지금 하는 일: order · actions · inventory · bag (None = 쉬는 중)
+        self.order_id, self.current, self.remaining = None, None, {}    # 진행 중 주문 · 지금 상품 · 아직 안 넣은 것
+        self.last_counts = None      # 마지막 재고 확인 결과
         self.frame = args.frame
         if args.sim:
             from sensor_msgs.msg import JointState
@@ -311,6 +338,8 @@ class RobotServer:
         else:
             self.backend = RealBackend(args.gripper, args.detector)
         self.robot_ids = {p["id"] for p in self.backend.products}
+        self.backend.arm.stop = self.stop_evt
+        n.create_timer(0.2, self.publish_state)
         threading.Thread(target=self.worker, daemon=True).start()
         n.get_logger().info(f"로봇 서버 준비 ({self.backend.name}, 담는 순서 {config.PICK_PRIORITY}) — 주문 대기")
 
@@ -371,25 +400,34 @@ class RobotServer:
                     in_bag=bag_counts(self.backend.pp))
 
     def worker(self):
-        from robot.robot_arm import PlaceFailed
+        from robot.robot_arm import Interrupted, PlaceFailed
         while True:
             kind, data = self.jobs.get()
             if self.holding is not None:
                 self.refuse_while_holding(kind, data)
                 continue
+            if kind == "order" and self.paused is not None and not data.get("resume"):
+                self.deferred.append(data)                    # 멈춰서 보류한 주문이 끝나야 (같은 봉투) — 그 뒤에 차례로
+                self.node.get_logger().info(f"주문 {data.get('order_id')}: 보류한 주문 {self.paused['order_id']} 이 끝난 뒤에 담아요")
+                continue
+            self.phase = "inventory" if kind == "scan" else kind
             try:
                 if kind == "order":
-                    if data.get("source", "web") != "voice":      # 웹 주문은 손님마다 봉투가 따로
+                    if data.get("source", "web") != "voice" and not data.get("resume"):      # 웹 주문은 손님마다 봉투가 따로
                         self.backend.new_bag()
-                    if data.get("stock") and hasattr(self.backend, "shelf"):   # 가상 · 고정 매대: 웹 장부 진열 재고에 맞춤
+                    if data.get("stock") and hasattr(self.backend, "shelf") and not data.get("resume"):   # 가상 · 고정 매대: 웹 장부 진열 재고에 맞춤
                         changed = self.backend.shelf.sync(data["stock"])
                         if changed:
                             self.node.get_logger().info("매대 개수를 웹 재고에 맞춤: " + ", ".join(f"{p} {a}→{b}" for p, (a, b) in changed.items()))
-                    self.run_order(data["order_id"], data["items"])
+                    self.run_order(data["order_id"], data["items"], data.get("resume"), data.get("source", "web"))
                 elif kind == "scan":
                     self.send(self.pub_vision, self.backend.counts(sorted(self.robot_ids)))
                 elif kind == "bag":
                     self.run_bag(data)
+                elif kind == "actions":
+                    self.run_actions(data)
+            except Interrupted:                               # 주문 밖(재고 확인 · 봉투 명령 · 다른 음성 명령)에서 멈춤
+                self.after_interrupt(None)
             except PlaceFailed as e:                          # home() 을 부르지 않음 (그리퍼가 열림)
                 self.place_failed(data.get("order_id"), e)
             except Exception as e:
@@ -402,6 +440,17 @@ class RobotServer:
                     self.backend.arm.home()
                 except Exception:
                     pass
+            finally:
+                self.phase, self.current = None, None
+                plan, self.now_plan = self.now_plan or self.after_plan, None
+                self.after_plan = None
+                if plan is not None:                          # 멈출 동작 없이 일이 끝남 (계획 중 · 마지막 상품 뒤) → 지금 바로
+                    self.stop_evt.clear()
+                    self.jobs.put(("actions", plan))
+                if self.paused is None and self.deferred:     # 보류가 끝났으면 미뤄 둔 주문을 다시 줄에
+                    for d in self.deferred:
+                        self.jobs.put(("order", d))
+                    self.deferred = []
 
     def run_bag(self, data):
         cmd = data.get("cmd")
@@ -409,10 +458,17 @@ class RobotServer:
         reply.update(req_id=data.get("req_id"), cmd=cmd, pid=data.get("pid"), in_bag=bag_counts(self.backend.pp))
         self.send(self.pub_bag, reply)
 
-    def run_order(self, oid, items):
-        staff = {k: v for k, v in items.items() if v > 0 and k not in self.robot_ids}
+    def run_order(self, oid, items, resume=None, source="web"):
+        """resume: 멈춰서 보류했던 주문을 이어서 담을 때 그때까지의 기록 {picked, staff, skipped, total}"""
+        from robot.robot_arm import Interrupted
+        before = resume or {}
+        staff = dict(before.get("staff") or {k: v for k, v in items.items() if v > 0 and k not in self.robot_ids})
         items = {k: v for k, v in items.items() if v > 0 and k in self.robot_ids}
-        total = sum(items.values())
+        total = before.get("total", sum(items.values()))
+        self.order_id, self.remaining = oid, dict(items)
+        if resume is not None and not items:                 # 남은 것을 다 뺐음 → 넣은 것까지로 끝
+            self.finish_order(oid, {}, [], before, staff, total, None)
+            return
         self.status(order_id=oid, state="checking", message="매대에서 재고를 확인하고 있어요", done=0, total=total)
         seen = self.backend.counts(list(items)) if items else {}
         self.send(self.pub_vision, seen)
@@ -432,30 +488,202 @@ class RobotServer:
                 dst = items if sub in self.robot_ids else staff
                 dst[sub] = dst.get(sub, 0) + (want - have)
         items = {k: v for k, v in items.items() if v > 0}
-        total = sum(items.values())
-        picked = {}
+        if resume is None:
+            total = sum(items.values())
+        self.remaining = dict(items)
+        picked = dict(before.get("picked") or {})
         state = {"plan": None}
 
         def progress(pid, n, current=False):
             plan = getattr(self.backend.pp, "last_plan", None)
             if plan and state["plan"] is None:
                 state["plan"] = [{"product_id": s["product_id"], "reason": s["reason"]} for s in plan["steps"]]
-            if not current:
+            if current:
+                self.current = pid
+            else:
                 picked[pid] = picked.get(pid, 0) + 1
-            self.status(order_id=oid, state="picking", current=pid, done=n, total=total, picked=dict(picked),
+                self.remaining[pid] = self.remaining.get(pid, 0) - 1
+                self.remaining = {k: v for k, v in self.remaining.items() if v > 0}
+                self.current = None
+            self.status(order_id=oid, state="picking", current=pid, done=sum(picked.values()), total=total, picked=dict(picked),
                         plan=state["plan"], plan_source=(plan or {}).get("source"),
                         message="상품을 집어서 봉투에 담고 있어요")
+            if not current and self.after_plan is not None:   # 음성 '그거 끝나고 ~' → 방금 하나를 다 넣었으니 여기서 멈춤
+                raise Interrupted("지금 상품을 넣은 뒤 음성 명령")
 
         if items and config.BAG_DETECT and self.backend.pp.camera is not None and self.backend.pp.bag_rect is None:
             self.status(order_id=oid, state="checking", message="봉투 위치를 확인하고 있어요", done=0, total=total)
-        if items:
-            done, skipped = self.backend.pack(items, progress)
-        else:
-            done, skipped = {}, []
+        try:
+            if items:
+                done, skipped = self.backend.pack(items, progress)
+            else:
+                done, skipped = {}, []
+        except Interrupted:                                  # 음성 명령으로 멈춤 → 남은 것은 보류하고 순서대로 실행
+            self.paused = dict(order_id=oid, items=dict(self.remaining), picked=dict(picked), staff=staff,
+                               skipped=list(before.get("skipped") or []), total=total, source=source)
+            self.remaining = {}                              # (남은 것은 이제 보류한 주문에 — /robot_state 에 두 번 나오지 않게)
+            later = self.now_plan is None and self.after_plan is not None
+            self.status(order_id=oid, state="picking", current=None, done=sum(picked.values()), total=total, picked=dict(picked),
+                        paused=True, message="요청하신 일을 먼저 하고 이어서 담을게요" if later
+                        else "음성 명령으로 멈췄어요 — '계속해' 하면 이어서 담아요")
+            self.after_interrupt(oid)
+            return
+        self.finish_order(oid, done, skipped, before, staff, total, state["plan"])
+
+    def finish_order(self, oid, done, skipped, before, staff, total, plan):
+        """주문 끝 (/order_status done) — 멈췄다 이어서 담은 주문은 그 전에 넣은 것 · 못 넣은 것도 합침"""
+        picked = dict(before.get("picked") or {})
+        for p, n in done.items():
+            picked[p] = picked.get(p, 0) + n
+        skipped = list(before.get("skipped") or []) + [list(s) for s in skipped]
+        self.order_id, self.remaining = None, {}
         msg = "담기 완료! 픽업대에서 가져가세요" if not skipped else \
             "일부만 담았어요 — " + ", ".join(f"{p}({why})" for p, why in skipped)
-        self.status(order_id=oid, state="done", done=sum(done.values()), total=total, picked=done, staff_items=staff,
-                    skipped=[list(s) for s in skipped], plan=state["plan"], in_bag=bag_counts(self.backend.pp), message=msg)
+        self.status(order_id=oid, state="done", done=sum(picked.values()), total=total, picked=picked, staff_items=staff,
+                    skipped=[list(s) for s in skipped], plan=plan, in_bag=bag_counts(self.backend.pp), message=msg)
+
+    # ---------------------------------------------------------------- 음성 끼어들기 (/robot_actions)
+    def robot_state(self):
+        """/robot_state — LLM_sam2/main.py 가 끼어들기 판단에 씀"""
+        b = self.backend
+        held = b.holding() if hasattr(b, "holding") else (self.current if getattr(b.arm, "held", None) else None)
+        stage = getattr(b, "stage", "") or ""
+        if self.phase is None:
+            st = "IDLE"
+        elif self.phase == "inventory":
+            st = "CHECKING_INVENTORY"
+        elif stage == "대기 자세로" and not held:
+            st = "MOVING_HOME"
+        elif held:
+            st = "PLACING" if stage in ("상자에 넣기", "장바구니 왼쪽에 두기") else "MOVING_TO_PLACE"
+        elif self.phase == "order":
+            st = "PICKING"
+        else:
+            st = "MOVING_HOME"
+        busy = b.busy_item() if hasattr(b, "busy_item") else None
+        pending = []
+        if self.remaining:
+            pending.append({"task": "order", "order_id": self.order_id, "items": dict(self.remaining)})
+        if self.paused:
+            pending.append({"task": "paused_order", "order_id": self.paused["order_id"], "items": dict(self.paused["items"])})
+        for kind, data in list(self.jobs.queue) + [("order", d) for d in self.deferred]:
+            pending.append({"task": kind, "order_id": data.get("order_id"), "items": data.get("items")} if kind == "order" else {"task": kind})
+        return {"robot_state": st, "gripper_state": "HOLDING" if held else "EMPTY", "current_item": held or busy or self.current,
+                "pending_tasks": pending, "stage": stage, "paused": self.paused is not None}
+
+    def publish_state(self):
+        try:
+            self.send(self.pub_state, self.robot_state())
+        except Exception as e:                               # 상태 발행 오류로 서버를 멈추지 않음
+            self.node.get_logger().warn(f"/robot_state 발행 실패: {e}")
+
+    def on_actions(self, msg):
+        """음성 판단 결과 — 즉시 중단은 지금 동작을 멈추게 하고, 완료 후 실행은 지금 상품을 넣은 뒤로, 쉬는 중이면 바로"""
+        plan = json.loads(msg.data)
+        log = self.node.get_logger()
+        log.info(f"음성 명령 ({plan.get('interrupt_mode')}, 우선순위 {plan.get('priority')}): "
+                 + " → ".join(f"{s.get('action')}" + (f"({s['target']})" if s.get("target") else "") for s in plan.get("action_sequence", [])))
+        if self.phase is not None and plan.get("interrupt_mode") == "IMMEDIATE_INTERRUPT":
+            self.now_plan = plan
+            self.stop_evt.set()
+        elif self.phase == "order":
+            self.after_plan = plan
+        else:
+            self.jobs.put(("actions", plan))
+
+    def after_interrupt(self, oid):
+        """멈춘 뒤: 받아 둔 순서 (즉시 중단 · 완료 후) 실행. 순서가 없으면 (멈춤만) 쥔 것을 되돌리고 대기 자세로"""
+        plan = self.now_plan or self.after_plan or {"interrupt_mode": "IMMEDIATE_INTERRUPT", "action_sequence": [
+            {"action": "STOP_MOTION"}, {"action": "RETURN_HELD_ITEM"}, {"action": "MOVE_HOME"}]}
+        self.now_plan = self.after_plan = None
+        self.run_actions(plan)
+
+    def run_actions(self, plan):
+        from robot.robot_arm import PlaceFailed
+        log, b = self.node.get_logger(), self.backend
+        self.stop_evt.clear()
+        self.phase = "actions"
+        # 완료 후 실행 (재고 확인 등 우선순위 2 · 3) 은 끝나면 남은 주문을 이어서. 우선순위 1 ('끝나고 멈춰') 은 보류한 채 기다림
+        resume = plan.get("interrupt_mode") == "AFTER_CURRENT_TASK" and plan.get("priority") != 1
+        for st in plan.get("action_sequence", []):
+            act, target, cond = st.get("action"), st.get("target"), st.get("condition")
+            if act in ("STOP_MOTION", "FINISH_CURRENT_TASK"):             # (이미 멈췄음 · 이미 지금 상품을 다 넣었음)
+                continue
+            if act == "RETURN_HELD_ITEM":                                 # 쥐었으면 언제나 (조건과 상관없이 — 쥔 채 다니지 않게)
+                pid = b.busy_item() if hasattr(b, "busy_item") else (self.current if getattr(b.arm, "held", None) else None)
+                if pid is None:
+                    continue
+                if not hasattr(b, "return_held"):                          # 실제 팔: 되돌리는 동작이 아직 없음 → 쥔 채 직원에게
+                    name = (getattr(b, "info", {}).get(pid) or {}).get("name", pid)
+                    raise PlaceFailed(pid, name, "멈춘 뒤 되돌리기는 가상(시뮬레이션)에서만 됨", at_ready=False, stop_error="음성 멈춤")
+                try:
+                    got = b.return_held()
+                except Exception as e:                                    # 길을 못 찾음 → 쥔 채 그 자리 (직원)
+                    name = (getattr(b, "info", {}).get(pid) or {}).get("name", pid)
+                    raise PlaceFailed(pid, name, f"매대에 되돌리지 못함 ({e})", at_ready=False, stop_error="음성 멈춤") from e
+                log.info(f"  ↩ {got or pid}: 매대 원래 자리에 되돌림")
+            elif act == "EXCLUDE_ITEM":
+                pid = self.product_id(target) or self.current
+                n = 0
+                for d in [self.paused or {}, {"items": self.remaining}]:
+                    if pid in (d.get("items") or {}):
+                        n = max(n, d["items"].pop(pid))
+                if self.paused is not None and n:                         # 주문 결과에 이유로 남김 (웹 · 음성 안내)
+                    self.paused["skipped"] += [[pid, "음성 명령으로 뺌"]] * n
+                log.info(f"  ✂ {pid}: 이번 주문에서 뺌 ({n}개)")
+            elif act == "MOVE_HOME":
+                if hasattr(b, "home_safely"):
+                    b.home_safely()
+                else:
+                    b.arm.movej(config.JREADY)                            # (home() 은 그리퍼를 열어 쥔 것을 떨어뜨림)
+            elif act == "CHECK_INVENTORY":
+                self.phase = "inventory"
+                self.last_counts = b.counts(sorted(self.robot_ids))
+                self.send(self.pub_vision, self.last_counts)
+                self.phase = "actions"
+                log.info("  📦 재고: " + ", ".join(f"{p} {n}" for p, n in self.last_counts.items()))
+            elif act == "RESTOCK_FROM_WAREHOUSE":
+                if self.last_counts is None:
+                    self.last_counts = b.counts(sorted(self.robot_ids))
+                shown = getattr(getattr(b, "shelf", None), "count", None)       # (가상 · 고정 매대: 진열하는 상품만 — 없는 상품 0개는 부족이 아님)
+                low = {p: n for p, n in self.last_counts.items() if n < config.RESTOCK_BELOW and (shown is None or p in shown)}
+                if pid := self.product_id(target):
+                    low = {pid: self.last_counts.get(pid, 0)} if cond != "IF_INVENTORY_LOW" or pid in low else {}
+                elif cond != "IF_INVENTORY_LOW":                          # (조건 없이 '채워줘' → 진열 상품 중 덜 찬 것 전부)
+                    low = low or {p: n for p, n in self.last_counts.items() if shown is None or p in shown}
+                if not low:
+                    log.info(f"  📦 매대에 {config.RESTOCK_BELOW}개보다 적은 상품이 없어 보충하지 않음")
+                    continue
+                changed = b.restock(list(low)) if hasattr(b, "restock") else {}
+                self.send(self.pub_restock, {"items": low, "done": bool(changed)})
+                log.info("  🚚 보충: " + (", ".join(f"{p} {a}→{c}" for p, (a, c) in changed.items()) if changed
+                                         else ", ".join(low) + " — 직원에게 알림 (/restock_request)"))
+                self.last_counts = None
+            elif act == "RESUME_DEFAULT_TASK":
+                resume = True
+            else:
+                log.warn(f"  모르는 동작: {act}")
+        self.phase = "order" if self.order_id is not None and self.paused is None else None
+        if self.paused is not None and (resume or not self.paused["items"]):
+            p, self.paused = self.paused, None                            # 같은 봉투에 이어서 (줄 맨 앞에)
+            job = ("order", {"order_id": p["order_id"], "items": p["items"], "source": p["source"],
+                             "resume": {k: p[k] for k in ("picked", "staff", "skipped", "total")}})
+            with self.jobs.mutex:
+                self.jobs.queue.appendleft(job)
+                self.jobs.unfinished_tasks += 1
+                self.jobs.not_empty.notify()
+
+    def product_id(self, target):
+        """판단 결과의 target (상품 id · 이름 · item_A 같은 자리표시) → 상품 id (모르면 None)"""
+        if not target:
+            return None
+        t = str(target).strip()
+        if t in self.robot_ids:
+            return t
+        for p in self.backend.products:
+            if t == p.get("name") or t in (p.get("aliases") or []):
+                return p["id"]
+        return None
 
     def spin(self):
         # 서버 노드(토픽)는 자기 executor 로 돌린다. 전역 executor 는 작업 스레드의 DSR_ROBOT2 · 그리퍼 호출
@@ -488,10 +716,13 @@ def main(argv=None):
                     help="카메라 없이 직접 잰 매대 좌표로 집기 (기본 파일 data/fixed_shelf.json) — --sim 과 같이 쓰면 가상 팔로 미리 보기")
     ap.add_argument("--bag-camera", action="store_true",
                     help="(--fixed-shelf) 매대는 잰 좌표로, 봉투만 RealSense 로 인식 (봉투 촬영 자세 티칭 · bringup camera:=true 필요)")
-    ap.add_argument("--no-bag-detect", action="store_true", help="봉투 인식을 끄고 티칭한 봉투 자리를 그대로 씀")
+    ap.add_argument("--no-bag-detect", action="store_true", help="봉투 인식을 끔 (기본 — 기록한 자리 data/bag_rect.json, 없으면 티칭한 자리)")
+    ap.add_argument("--bag-detect", action="store_true", help="봉투마다 RealSense 로 봉투(비닐)를 인식해서 자리를 잡음 (예전 방식)")
     args = ap.parse_args(argv)
     if args.no_bag_detect:
         config.BAG_DETECT = False
+    if args.bag_detect:
+        config.BAG_DETECT = True
     config.PICK_PRIORITY = args.priority
     if args.sim and not args.fixed_shelf:             # 가상 매대 시연(로봇 앞 매대 + 비닐봉투)은 예전 그대로 — 상자 벽은 실제 배치(고정 매대 · 카메라)에서
         config.BOX_WALL_HEIGHT, config.BASKET_SIZE = 0.0, (200.0, 200.0)

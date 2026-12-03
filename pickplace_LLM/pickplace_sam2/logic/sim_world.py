@@ -23,7 +23,7 @@ COLUMN_GAP = 20.0                                      # 상품 줄 사이 (mm)
 FRONT_GRASP_BACK = 140.0                               # 정면에서 수평으로 집는 상품(캔 · 컵라면)은 이만큼 안쪽에 — 다가가는 자세가
                                                        #   로봇 몸통에 너무 붙지 않게 (가운데엔 위에서 집는 상품, 양 끝엔 정면 상품)
 ROW_GAP = 15.0                                         # 같은 상품 앞뒤 사이 (mm)
-ROUND = {"tuna_can", "cola", "cider", "cup_ramen", "beer_can", "water_500ml", "water_2l", "soju_bottle",
+ROUND = {"tuna_can", "cola", "pepsi", "cider", "pineapple", "cup_ramen", "beer_can", "water_500ml", "water_2l", "soju_bottle",
          "glass_bottle", "banana_milk", "cup_coffee"}
 # 그리퍼 손가락 관절 (m0609_rg2 URDF): rg2_finger_joint 를 따라 움직이는 관절과 배율
 FINGER_MIMIC = {"rg2_left_inner_knuckle_joint": -1.0, "rg2_left_inner_finger_joint": 1.0,

@@ -19,6 +19,10 @@ class MotionError(RuntimeError):
     """로봇이 목표 위치로 이동하지 못함"""
 
 
+class Interrupted(Exception):
+    """음성 '멈춰' 등으로 동작을 멈춤 (robot_server 의 /robot_actions). MotionError 가 아님 — 놓기 실패 처리로 빠지지 않게"""
+
+
 class PlaceFailed(MotionError):
     """봉투에 놓지 못함 — 그리퍼는 열지 않고 상품을 쥔 채로 있음 (PickPlace.place_in_basket 이 물러난 뒤 올림)
     at_ready: 대기 자세(JREADY)까지 물러났는지 (False = 위로 올리기 · 대기 자세 이동도 실패해서 그 자리에 멈춤)"""
@@ -134,6 +138,13 @@ class RosGripper:
 # ==================================================================== 로봇팔
 class DoosanArm:
     guard = None                   # 단단한 상자 벽 검사 (logic/box_walls.BoxGuard) — 있으면 움직이기 전에 경로를 봄
+    stop = None                    # 멈춤 신호 (threading.Event, robot_server) — 켜지면 다음 동작을 시작하지 않고 Interrupted
+    held = None                    # 쥐고 있는 상품 (실제 팔: pick 에서 쥐면 dict, 놓으면 None)
+
+    def check_stop(self):
+        """멈춤 신호가 켜졌으면 Interrupted (실제 팔: 동작과 동작 사이에서만 — 이미 보낸 movej · movel 은 끝까지 감)"""
+        if self.stop is not None and self.stop.is_set():
+            raise Interrupted("멈춤 명령")
 
     def __init__(self, gripper="modbus", check_grip=True):
         """gripper: 'modbus'(실습 방식, 실제 RG2) / 'ros'(/onrobot/sendCommand, RViz 가상·실제 그리퍼)"""
@@ -175,6 +186,7 @@ class DoosanArm:
     def movej(self, joints, slow=False):
         vel, acc = (config.FRAGILE_VELOCITY, config.FRAGILE_ACC) if slow else (config.VELOCITY, config.ACC)
         for q in self._route(joints):
+            self.check_stop()
             ret = self.dr.movej(list(q), vel=vel, acc=acc)
             self.dr.mwait()
             if ret != 0:
@@ -182,6 +194,7 @@ class DoosanArm:
 
     def movel(self, pose, slow=False):
         # DSR movel 은 실패해도(도달 불가여도) 예외 없이 0/-1 을 돌려주므로 실제 위치를 직접 확인한다
+        self.check_stop()
         if self.guard is not None:
             self.guard.check_line(self.current_posx(), pose, self._hand_width())
         vel, acc = (config.FRAGILE_VELOCITY, config.FRAGILE_ACC) if slow else (config.VELOCITY, config.ACC)
@@ -249,6 +262,7 @@ class DoosanArm:
         print(f"    [arm] movej 대기 자세 {config.JREADY}")
         self.movej(config.JREADY)
         self.gripper.release()
+        self.held = None
 
     def pick(self, pose, approach_dir, fragile=False, approach_dist=None, lift=0.0, joint_approach=False, open_width=None):
         """그리퍼 방향(approach_dir) 반대쪽 approach_dist 에서 다가가 pose 에서 잡고 다시 물러난다. 못 잡으면 False.
@@ -269,6 +283,7 @@ class DoosanArm:
             self.gripper.release()
             self.movel(back, slow=fragile)
             return False
+        self.held = self.held or {"pose": list(pose), "back": list(back)}      # (가상 팔은 grip 에서 상품을 붙임)
         if lift:
             self.movel(_offset(pose, (0, 0, 1), lift), slow=fragile)
             back = _offset(back, (0, 0, 1), lift)
@@ -307,6 +322,7 @@ class DoosanArm:
             self.gripper.release()
         else:
             self.gripper.open_to(release_width)
+        self.held = None
         if self.guard is not None:                              # 놓았음 → 이제 빈 손 (벌린 폭)으로 검사
             self.guard.held = self.guard.width = None
         self.movel(above)

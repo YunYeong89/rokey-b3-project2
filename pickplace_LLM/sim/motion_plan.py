@@ -25,6 +25,11 @@ TIGHT = 5.0             # 선반 안 · 봉투 안 직선 동작의 최소 여�
 WANT = 15.0             # 이만큼 여유가 있으면 충분 (더 큰 여유보다 덜 기울인 쪽을 고름)
 LIFT = 12.0
 HAND_LINKS = lambda n: n.startswith("rg2") or n in ("camera", "link_6")
+SHELF_ARM = 30.0        # 팔(link_2 ~ link_6) · 손목 카메라 ↔ 선반(선반판 · 기둥 · 벽) 최소 여유 mm — 어느 동작에서든.
+                        # 탁자와도 같은 여유: 탁자에 놓았다 다시 잡는 동작에서만 (Planner.table_arm — 아래 칸 앞 상품은 손목이 탁자 모서리 가까이 가야 집힘)
+                        # (그리퍼 손가락 · 쥔 상품은 칸 안 · 탁자 위 상품까지 가야 하므로 따로: 이동 15 · 칸 안 직선 5mm)
+ARM_PARTS = {"link_2", "link_3", "link_4", "link_5", "link_6", "camera"}
+SHELF_NAMES = ("선반", "기둥", "벽")
 
 
 def finger_of(width):
@@ -221,6 +226,7 @@ class Planner:
         return abs(q[4]) <= WRIST + 5 and self.gap(q, width, held, obs) >= margin
 
     CAP = 40.0              # 이보다 먼 거리는 정확히 재지 않음 (빠르게)
+    table_arm = False       # 탁자에 놓고 다시 잡는 중: 팔 · 카메라 ↔ 탁자도 SHELF_ARM (planned_backend 가 켬)
 
     def gap(self, q, width, held=None, obs=()):
         """팔 · 손 · 쥔 상품 ↔ 장애물(쥔 상품도 닿으면 안 됨) · 로봇 몸통의 최소 거리 (CAP 까지만)"""
@@ -237,6 +243,14 @@ class Planner:
             todo += [(lb[k], k, o) for k in np.where(lb < self.CAP)[0]]
         todo.sort(key=lambda v: v[0])
         g, world = self.CAP, {}
+        for lb, k, o in todo:                                        # 팔 · 카메라 ↔ 선반은 SHELF_ARM 보다 가까우면 그만큼 음수 (어떤 여유 기준으로도 안 됨)
+            if lb < SHELF_ARM and parts[k][3] in ARM_PARTS and (o.name.startswith(SHELF_NAMES) or (self.table_arm and o.name == "탁자")):
+                if k not in world:
+                    P, M = parts[k][0], parts[k][1]
+                    world[k] = P @ M[:3, :3].T + M[:3, 3]
+                d = float(o.dist(world[k]).min())
+                if d < SHELF_ARM:
+                    g = min(g, d - SHELF_ARM)
         for lb, k, o in todo:
             if lb >= g:
                 break
@@ -575,6 +589,10 @@ class Planner:
     # ---------------------------------------------------------------- 놓기 (봉투 옆면에 안 닿게)
     HAND_WALL = 6.0         # 손 ↔ 옆면 최소 mm
     ITEM_WALL = 4.0         # 쥔 상품 ↔ 옆면 최소 mm (상품도 벽에 닿으면 안 됨)
+    STACK_SAME = {"tuna_can", "spam_can"}  # 여러 개면 같은 상품 바로 위에 먼저 쌓음 (바닥을 덜 써서 다른 상품 자리를 남김)
+    STACK_DROP = 45.0       # 그때 떨어뜨리는 높이 한도 mm (높이서 떨어뜨리면 미끄러져 비켜남 — 놓는 높이 5mm + 이만큼)
+    ROLL_DROP = 50.0        # 굴러갈 수 있는 캔 위 · 그 골에 놓을 때 떨어뜨려도 되는 높이 mm (더 높으면 캔이 굴러 비켜남 — 참치 3~5cm 와 같게)
+    SOFT_ON_CREST = {"snack_bag"}   # 가볍고 무른 봉지: 누운 캔 · 컵라면 꼭대기 선 하나에 걸쳐 얹어도 됨 (늘어져 감쌈 — ROLL_DROP 이하로만). 나머지는 두 군데로 받쳐야
     COM_IN = 15.0           # 좁은 받침 위: 무게 중심이 받침 끝에서 최소 이만큼 안쪽 mm
     MAX_TILT = 35.0         # 손이 수직에서 기울어도 되는 각
     LEAN = (0.0, 10.0, 18.0, 26.0, 34.0)   # 벽 위에서 시작할 때 손을 바깥으로 기울이는 각 — 내려가면서 세움 (먼 상자에서 팔이 닿게)
@@ -604,6 +622,16 @@ class Planner:
         k = 1 if abs((Rotation.from_euler("z", math.radians(config.BASKET_YAW)).as_matrix().T @ np.array(b["R"])[:, 2])[0]) > 0.9 else 0    # 구르는 쪽
         row = [x for x in bag if x["top"] - 2 * x["h"][2] < 5.0 and abs(x["uv"][1 - k] - b["uv"][1 - k]) < x["h"][1 - k] + b["h"][1 - k] - 5.0]
         return config.BASKET_SIZE[k] - sum(2 * x["h"][k] for x in row) <= 20.0
+
+    def rolling(self, b, bag):
+        """바닥에 누워 굴러갈 수 있는 캔인가 (양옆 · 벽 사이 남는 폭이 20mm 넘음)"""
+        return self._lying(b) and not b["stack"] and b["top"] - 2 * b["h"][2] < 1.0 and not self.confined(b, bag)
+
+    def _on_rolling(self, x, y, half, bag):
+        """(x, y) 에 반 크기 half 로 놓으면 굴러갈 수 있는 캔에 얹히나 (그 위 · 그 옆 골) — 그러면 낮게만 놓음 (ROLL_DROP).
+        선 하나(캔 꼭대기)로만 받치는 자리는 support 가 이미 막음 (두 군데로 받쳐야)"""
+        return any(abs(b["uv"][0] - x) < b["h"][0] + half[0] - 1.0 and abs(b["uv"][1] - y) < b["h"][1] + half[1] - 1.0
+                   and self.rolling(b, bag) for b in bag)
 
     @staticmethod
     def _groove(x, hx, row):
@@ -643,9 +671,10 @@ class Planner:
             return math.hypot(max(abs(x - bx) - hx, 0.0), max(abs(y - by) - hy, 0.0)) > b["h"][0] + 1.0
         return False
 
-    def support(self, x, y, hx, hy, bag, rule, rnd=False, full=False):
+    def support(self, x, y, hx, hy, bag, rule, rnd=False, full=False, soft=False):
         """(x, y) 에 반 크기 (hx, hy) 로 놓을 때 받침 높이 (봉투 바닥 기준 mm), 못 놓으면 None.
-        rnd: 세운 둥근 상품 · full: (높이, 받치는 범위 (u0, u1), 받치는 것들) 로 돌려줌"""
+        rnd: 세운 둥근 상품 · full: (높이, 받치는 범위 (u0, u1), 받치는 것들) 로 돌려줌 (꼭대기 선 하나면 u0 == u1)
+        soft: 가벼운 봉지 — 누운 둥근 것의 꼭대기 선 하나 위에 무게 중심이 있으면 받침으로 침 (SOFT_ON_CREST)"""
         over = []
         for b in bag:
             u0, u1 = max(x - hx, b["uv"][0] - b["h"][0]), min(x + hx, b["uv"][0] + b["h"][0])
@@ -677,7 +706,8 @@ class Planner:
             pt = []
             for t0, _, b, (a0, a1, _, _) in on:
                 pt += ([b["uv"][0]] if x - hx <= b["uv"][0] <= x + hx else []) if self._lying(b) else [a0, a1]
-            if len(pt) < 2 or x - min(pt) < 8.0 or max(pt) - x < 8.0 or max(o[0] for o in on) - min(o[0] for o in on) > 4.0:
+            one = soft and len(pt) == 1 and abs(x - pt[0]) <= 8.0 and len(on) == 1      # 봉지는 꼭대기 선 하나에 걸쳐도 됨
+            if not one and (len(pt) < 2 or x - min(pt) < 8.0 or max(pt) - x < 8.0 or max(o[0] for o in on) - min(o[0] for o in on) > 4.0):
                 return None
             u0, u1 = min(pt), max(pt)
         if any(b.get("narrow") for _, b in under):                               # 좁은 받침 위에 놓인 것 위에는 더 쌓지 않음 (위태로움)
@@ -715,6 +745,17 @@ class Planner:
             if gap > 25.0:
                 return False
         return True
+
+    def _same(self, pid, x, y, half, base, bag):
+        """같은 상품 바로 위에 쌓는 자리면 가산점 (중심 · 크기가 맞으면 더)"""
+        if pid not in self.STACK_SAME or base < 1.0:
+            return 0.0
+        on = [b for b in bag if abs(b["top"] - base) < 2.0 and abs(b["uv"][0] - x) < b["h"][0] + half[0] and abs(b["uv"][1] - y) < b["h"][1] + half[1]]
+        if not on or any(b["pid"] != pid for b in on):
+            return 0.0
+        b = on[0]
+        lined = len(on) == 1 and abs(b["uv"][0] - x) < 3.0 and abs(b["uv"][1] - y) < 3.0 and np.allclose(np.sort(b["h"][:2]), np.sort(half[:2]), atol=2.0)
+        return 1500.0 if lined else 600.0                                       # (평소 높이를 넘는 벌점 1000 보다 크게)
 
     def _cand(self, s, c, off, Rt, HB, half, base, wall, lo, hi, x, y):
         """이 자리(c)에 놓을 때 손목이 닿는 높이인지 · 옆면 높이 아래의 손이 봉투 안에만 있는지"""
@@ -779,8 +820,9 @@ class Planner:
                     for y in self._spots(lo[1] + self.ITEM_WALL, hi[1] - self.ITEM_WALL, half[1], 1, bag, 8.0):
                         k = (x, y, round(half[0], 1), round(half[1], 1), rnd)
                         if k not in found:
-                            found[k] = self.support(x, y, half[0] - 2, half[1] - 2, bag, rule, rnd)
-                        base = found[k]
+                            got = self.support(x, y, half[0] - 2, half[1] - 2, bag, rule, rnd, full=True, soft=s["pid"] in self.SOFT_ON_CREST)
+                            found[k] = (None, False) if got is None else (got[0], got[0] > 0 and got[1][1] - got[1][0] < 1.0)
+                        base, crest = found[k]                                   # crest: 꼭대기 선 하나에 걸침 (봉지만)
                         if self._far(x, y):
                             continue
                         if base and mode == "lying" and s["pid"] in W.ROUND:     # 둥근 것을 눕혀 쌓으면 굴러떨어짐
@@ -792,14 +834,17 @@ class Planner:
                         for dz in ((max(wall + 9.0 - low - (fz + base + half[2] + 5.0), 0.0),) if rim else self.DROP.get(s["pid"], (0.0,))):
                             if not self._stands(x, y, half, base, bag, hi, dz):
                                 continue
+                            if base > 0 and 5.0 + dz > self.ROLL_DROP and (crest or self._on_rolling(x, y, half, bag)):
+                                continue                                         # 굴러갈 수 있는 캔 위 · 꼭대기 선 하나 위로는 높이서 떨어뜨리지 않음
                             c = np.array([cx + gx, cy + gy, fz + base + half[2] + 5.0 + dz])
                             got = self._cand(s, c, off, Rt, HB, half, base, wall, lo, hi, x, y)
-                            if got and rim and (self._min(I + c - [0, 0, 4.5 + dz], bag_obs) < 0.2
+                            if got and (rim or dz > 0) and (self._min(I + c - [0, 0, 4.5 + dz], bag_obs) < 0.2
                                                 or min(self._min(I + c - [0, 0, dz * k], bag_obs) for k in (0.8, 0.5, 0.2)) < 2.0):
-                                got = False                                      # 떨어진 자리 · 떨어지는 길에 다른 상품
+                                got = False                                      # 떨어뜨리면: 떨어진 자리 · 떨어지는 길에 다른 상품
                             if got:
                                 high = base + 2 * half[2] > config.CONTAINER_DEPTH                 # 평소 높이를 넘으면 나중에
                                 cand.append((1000 * high + base * 3 + 0.3 * tilt + 0.25 * self._near(gx, gy) + (0.1 if rim else 0.4) * dz + (0 if mode == modes[0] else 25)
+                                             - (self._same(s["pid"], x, y, half, base, bag) if dz <= self.STACK_DROP else 0.0)
                                              - (60 if self.corner == (9, 0) and base > 0 and all(abs(base - b["top"]) > 0.05 for b in bag) else 0),
                                              mode, Ri, Rt, half, c, base, H, I, tilt, None))
         if not row and ("lying" in modes or "edge" in modes):
@@ -940,6 +985,8 @@ class Planner:
             key = (round(uL / 16), round(vL / 18), th, dz, tuple(np.round(Ri[:, 1], 1)))
             if key in seen:
                 continue
+            if base > 0 and 5.0 + dz > self.ROLL_DROP and self._on_rolling(uL, vL, (d[2] / 2, d[0] / 2), bag):
+                continue                                                         # 굴러갈 수 있는 캔에 기댈 때는 낮게만
             T = mat(Ri, c) @ np.linalg.inv(Tti)
             if min(self._min(P @ T[:3, :3].T + T[:3, 3], self.static + bag_obs) for P in hands) < self.ROW_WALL:
                 continue
@@ -1067,7 +1114,7 @@ class Planner:
                     n = np.array([-(q - p)[1], (q - p)[0]]) / D
                     m = p + (q - p) / D * k + n * hgt
                     us = [(m[0], max(m[1], r))]
-                spots = [(u, zc + 4.0, ("settle",)) for u, zc in us]             # 손가락이 아래 캔에 안 닿게 조금 위에서
+                spots = [(u, zc + dz, ("settle",)) for u, zc in us for dz in (4.0, 8.0, 12.0, 25.0, 40.0, 60.0)]     # 손가락이 아래 캔에 안 닿게 조금 위에서 (홈으로 내려앉음, 최대 6cm)
             elif len(cans) == 1:                                                # 둘째: 반대쪽
                 spots = [(u, r, ("row",)) for u in (38, 35, 32, 29, 26)]
             else:                                                               # 첫째: 놓고 벽까지 굴림
@@ -1086,7 +1133,7 @@ class Planner:
                             ok = False
                             break
                     if ok:
-                        out.append((tilt * 0.3 + abs(v) * 0.5 - abs(u) * 0.2, "lying", Ri, Rt, half, c, 0.0, H, I, tilt, extra))
+                        out.append((tilt * 0.3 + abs(v) * 0.5 - abs(u) * 0.2 + 0.5 * max(zc - r - 40.0, 0.0), "lying", Ri, Rt, half, c, 0.0, H, I, tilt, extra))
         return out
 
     SETTLE_WALL = 1.0       # 굴러 멈춘 상품 ↔ 옆면 최소 mm (손이 쥐고 있지 않음)
@@ -1169,6 +1216,8 @@ class Planner:
                             gx, gy = B[:2, :2] @ p
                             low = min(float(X[:, 2].min()) for X in H) if rim else 0.0
                             for dz in ((max(wall + 9.0 - low - (fz + F[i] + 6.0), 0.0),) if rim else self.DROP.get(s["pid"], (0.0,))):
+                                if 6.0 + dz > self.ROLL_DROP and self._on_rolling(p[0], p[1], [r, d[2] / 2] if ax else [d[2] / 2, r], bag):
+                                    continue                                     # 굴러갈 수 있는 캔의 골에는 낮게만
                                 c = np.array([ctr[0] + gx, ctr[1] + gy, fz + F[i] + 6.0 + dz])
                                 if any(len(X2) and ((X2[:, :2].min(0) + p < lo + self.ROW_WALL).any() or (X2[:, :2].max(0) + p > hi - self.ROW_WALL).any())
                                        for X2 in (X[X[:, 2] + c[2] < wall + 6.0] for X in HB)):
@@ -1373,7 +1422,11 @@ class Planner:
                 yield put, dict(g, w=w, width=width, held=held, q_pre=qu, M_grasp=Mg, M_exit=Mu, q_exit=qu, R=Rg, item=it, R_item=Ri)
 
     # ---------------------------------------------------------------- 관절 이동 (RRT-Connect)
+    cancel = None           # 멈춤 확인 (planned_backend 가 팔의 check_stop 을 넣음 — 음성 '멈춰'면 계산 도중에도 Interrupted)
+
     def edge(self, a, b, width, held, obs, margin, step=4.0):
+        if self.cancel is not None:
+            self.cancel()
         n = max(int(np.abs(b - a).max() / step), 1)
         ks = list(range(1, n + 1))
         ks.sort(key=lambda k: -((k * 7919) % (n + 1)))                  # 골고루 먼저 봄
