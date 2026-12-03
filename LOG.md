@@ -3,6 +3,7 @@
 ## 2026-12-03 — Grasp to the mask width minus 10 mm instead of a full close
 
 - The pick closed the RG2 all the way (target 0 mm, 40 N). It now closes to the frontal mask width across the jaws (`face_width_m`, measured at the frontal grasp view along TCP +y) minus `--grip-squeeze` (10 mm), capped by the pre-grasp opening; plans without a mask width still close fully. Force unchanged (40 N).
+- User change: squeeze 20 mm (`--grip-squeeze` default 10 -> 20; a 66 mm mask closes to 46 mm).
 - `GraspDetector.grip(width, hold)`: `hold=True` marks the item as held although a width is given.
 - validate_ros: new test (66 mm mask -> 56 mm close). The user stopped the test run; validate_grasp 16, validate_place 24, continuous 13 had passed; validate_ros not run (no dsr_msgs2 on the host). Not run on the robot.
 

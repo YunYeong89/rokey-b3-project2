@@ -288,9 +288,9 @@ class StateTests(unittest.TestCase):
         self.assertEqual(len([e for e in events if e[0] == 'move']), 2)
 
     def test_pick_closes_to_mask_width_minus_squeeze(self):
-        # 풀 닫힘 대신 정면 마스크 폭(손가락 닫히는 방향) - 10 mm까지만 닫음
+        # 풀 닫힘 대신 정면 마스크 폭(손가락 닫히는 방향) - 20 mm까지만 닫음
         node, events, _ = fake_node(pick=True)
-        node.args.grip_squeeze = 10.
+        node.args.grip_squeeze = 20.
         plan = node.engine.plan
         def measured(*args, **kwargs):
             plans = plan(*args, **kwargs)
@@ -301,7 +301,7 @@ class StateTests(unittest.TestCase):
         drive(node)
         closes = [value for name, value in events if name == 'close']
         self.assertEqual(len(closes), 1)
-        self.assertAlmostEqual(closes[0], 56.)
+        self.assertAlmostEqual(closes[0], 46.)
         self.assertEqual(node.state, 'picked')
 
     def test_motion_during_capture_does_not_close(self):

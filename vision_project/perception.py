@@ -518,7 +518,7 @@ def create_parser():
     parser.add_argument('--motion-timeout', type=float, default=120)
     parser.add_argument('--observe-speed', type=float, default=2.,
                         help='time scale of the move to the frontal observation pose (vel x s, acc x s^2)')
-    parser.add_argument('--grip-squeeze', type=float, default=10.,
+    parser.add_argument('--grip-squeeze', type=float, default=20.,
                         help='mm the RG2 closes past the frontal mask width across the jaws (grasp width = mask - squeeze)')
     parser.add_argument('--settle', type=float, default=.5)
     parser.add_argument('--grasp', action='store_true', help='Scan -> scan 2 -> centered pre-grasp RGB-D -> final grasp plans.')
