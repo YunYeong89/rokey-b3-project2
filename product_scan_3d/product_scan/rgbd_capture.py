@@ -63,7 +63,7 @@ class RgbdCamera(RosCamera):
             return np.eye(4)
         return super().link_pose(self.robot_tf_prefix + link, stamp_ns)
 
-    def sample_after(self, stamp_ns):
+    def _sample_once(self, stamp_ns):
         from rclpy.time import Time
 
         def ready():

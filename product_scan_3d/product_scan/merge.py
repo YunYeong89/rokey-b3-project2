@@ -78,10 +78,18 @@ class Merged:
     quality: dict
 
 
-def load_scan(folder, settings, correction=None, remove_robot=False, robot_padding_m=None):
+def load_scan(
+    folder, settings, correction=None, remove_robot=False, robot_padding_m=None
+):
     """Product points of one session and the mean viewing direction of each point."""
-    frames, poses = read_views(folder, settings, correction, remove_table=True,
-                               remove_robot=remove_robot, robot_padding_m=robot_padding_m)
+    frames, poses = read_views(
+        folder,
+        settings,
+        correction,
+        remove_table=True,
+        remove_robot=remove_robot,
+        robot_padding_m=robot_padding_m,
+    )
     frames = seen_twice(frames, 2 * settings.voxel_m)
     fused = remove_outliers(
         voxel_average(np.concatenate(frames), settings.voxel_m), settings.voxel_m
@@ -365,7 +373,12 @@ def end_ring(face, edge, place):
 
 
 def merge_profiles(
-    up, down, max_radius_m=0.0015, max_height_m=0.002, allow_mismatch=False
+    up,
+    down,
+    max_radius_m=0.0015,
+    max_height_m=0.002,
+    allow_mismatch=False,
+    assume_flipped=False,
 ):
     height = (up.height_m + down.height_m) / 2
     count = max(int(round(height / up.bin_m)), 1)
@@ -378,9 +391,16 @@ def merge_profiles(
     p90 = float(np.quantile(np.abs(a - b)[both], 0.9))
     problems = []
     same = compare(a, sample(down, z))
-    if same is not None and same[0] < 0.5 * median and median > max_radius_m:
-        # Never overridable: mirrored averaging of equal poses is meaningless.
-        raise ValueError("The second scan does not look flipped; check the sessions")
+    looks_unflipped = (
+        same is not None and same[0] < 0.5 * median and median > max_radius_m
+    )
+    if looks_unflipped and not assume_flipped:
+        # Mirrored averaging of equal poses is meaningless. Only a person who saw the
+        # product turned over may skip this (e.g. both scans share a near-table error).
+        raise ValueError(
+            "The second scan does not look flipped; check the sessions. "
+            "If it really was turned over, add --assume-flipped"
+        )
     if abs(up.height_m - down.height_m) > max_height_m:
         problems.append(
             f"height differs by {abs(up.height_m - down.height_m) * 1e3:.1f} mm"
@@ -388,6 +408,12 @@ def merge_profiles(
     if median > max_radius_m or p90 > 2 * max_radius_m:
         problems.append(
             f"radius differs by {median * 1e3:.1f} mm (median), {p90 * 1e3:.1f} mm (p90)"
+        )
+    if looks_unflipped:
+        problems.append(
+            "second scan looked unflipped (not mirrored "
+            f"{same[0] * 1e3:.1f} mm vs mirrored {median * 1e3:.1f} mm); "
+            "flip confirmed by the user"
         )
     if problems and not allow_mismatch:
         raise ValueError("Upright and flipped scans disagree: " + "; ".join(problems))
@@ -449,6 +475,7 @@ def merge_sessions(
     down_settings=None,
     remove_robot=False,
     robot_padding_m=None,
+    assume_flipped=False,
 ):
     names = [
         {p.name for p in folder.glob("view-*.npz")}
@@ -463,11 +490,18 @@ def merge_sessions(
         ("flipped", down_folder, down_settings, down_correction),
     ):
         try:
-            scan = load_scan(folder, config, correction, remove_robot=remove_robot,
-                             robot_padding_m=robot_padding_m)
+            scan = load_scan(
+                folder,
+                config,
+                correction,
+                remove_robot=remove_robot,
+                robot_padding_m=robot_padding_m,
+            )
             profiles.append(make_profile(*scan, config.voxel_m))
         except ValueError as exc:
             hint = "" if correction else " (no camera correction was given)"
             raise ValueError(f"{name} session {folder}: {exc}{hint}") from exc
     up, down = profiles
-    return merge_profiles(up, down, allow_mismatch=allow_mismatch)
+    return merge_profiles(
+        up, down, allow_mismatch=allow_mismatch, assume_flipped=assume_flipped
+    )

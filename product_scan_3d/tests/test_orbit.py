@@ -1,3 +1,4 @@
+import sys
 import json
 
 import numpy as np
@@ -938,3 +939,107 @@ def test_plan_size_is_unambiguous(plan_args, capsys, extra, message):
     code, settings = plan_args(*extra)
     assert code == 1 and settings is None
     assert message in capsys.readouterr().err
+
+
+# --- first capture older than the first TF -------------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+
+from product_scan import orbit_capture  # noqa: E402
+from product_scan.orbit_capture import CloudBeforeTf, RosCamera  # noqa: E402
+
+
+def camera_with(outcomes):
+    """A RosCamera whose captures give these results in turn; records 'after'."""
+    camera, asked = RosCamera.__new__(RosCamera), []
+
+    def once(after):
+        asked.append(after)
+        result = outcomes.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    camera._sample_once = once
+    return camera, asked
+
+
+def test_capture_older_than_the_first_tf_is_skipped_for_a_newer_one():
+    camera, asked = camera_with([CloudBeforeTf("too early", 150), "sample"])
+    assert camera.sample_after(100) == "sample"
+    assert asked == [100, 150]  # the next capture must be newer than the skipped one
+
+
+def test_skipping_stops_after_a_few_captures():
+    early = [CloudBeforeTf("too early", 100 + i) for i in range(5)]
+    camera, asked = camera_with(early)
+    with pytest.raises(ValueError, match="older than the TF"):
+        camera.sample_after(100)
+    assert len(asked) == orbit_capture.TF_START_RETRIES
+
+
+def test_other_capture_errors_are_not_retried():
+    camera, asked = camera_with([ValueError("No fresh cloud"), "sample"])
+    with pytest.raises(ValueError, match="No fresh cloud"):
+        camera.sample_after(100)
+    assert asked == [100]
+
+
+@pytest.fixture
+def fake_tf(monkeypatch):
+    class TransformException(Exception):
+        pass
+
+    class ExtrapolationException(TransformException):
+        pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "tf2_ros",
+        SimpleNamespace(
+            TransformException=TransformException,
+            ExtrapolationException=ExtrapolationException,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules, "rclpy.duration", SimpleNamespace(Duration=lambda **kw: None)
+    )
+
+    def camera(error):
+        def lookup(*args, **kwargs):
+            raise error
+
+        cam = RosCamera.__new__(RosCamera)
+        cam.settings = SimpleNamespace(base_frame="base_link")
+        cam.buffer = SimpleNamespace(lookup_transform=lookup)
+        return cam
+
+    return SimpleNamespace(
+        camera=camera,
+        Extrapolation=ExtrapolationException,
+        Transform=TransformException,
+    )
+
+
+STAMP = SimpleNamespace(nanoseconds=1234)
+
+
+def test_tf_into_the_past_means_the_capture_came_too_early(fake_tf):
+    error = fake_tf.Extrapolation("Lookup would require extrapolation into the past.")
+    with pytest.raises(CloudBeforeTf) as caught:
+        fake_tf.camera(error)._lookup("camera_depth_optical_frame", STAMP)
+    assert caught.value.stamp_ns == 1234
+
+
+@pytest.mark.parametrize(
+    "message, kind",
+    [
+        ("Lookup would require extrapolation into the future.", "Extrapolation"),
+        ('"camera_link" passed to lookupTransform does not exist', "Transform"),
+    ],
+)
+def test_other_tf_errors_stay_errors(fake_tf, message, kind):
+    error = getattr(fake_tf, kind)(message)
+    with pytest.raises(ValueError, match="No TF for") as caught:
+        fake_tf.camera(error)._lookup("camera_depth_optical_frame", STAMP)
+    assert not isinstance(caught.value, CloudBeforeTf)

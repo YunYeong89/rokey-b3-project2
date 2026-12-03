@@ -68,6 +68,19 @@ class ViewSaver:
         self.log(f"  saved {name.name}: {count} product ROI points")
 
 
+# A new TF listener starts empty: the first capture can be a few ms older than the
+# first transform it received. Such a capture is skipped for a newer one.
+TF_START_RETRIES = 3
+
+
+class CloudBeforeTf(ValueError):
+    """The capture is older than every transform received so far."""
+
+    def __init__(self, message, stamp_ns):
+        super().__init__(message)
+        self.stamp_ns = stamp_ns
+
+
 class RosCamera:
     def __init__(self, settings):
         import rclpy
@@ -112,12 +125,18 @@ class RosCamera:
 
     def _lookup(self, frame, stamp):
         from rclpy.duration import Duration
-        from tf2_ros import TransformException
+        from tf2_ros import ExtrapolationException, TransformException
 
         try:
             tf = self.buffer.lookup_transform(
                 self.settings.base_frame, frame, stamp, timeout=Duration(seconds=2.0)
             ).transform
+        except ExtrapolationException as exc:
+            if "into the past" in str(exc):
+                raise CloudBeforeTf(
+                    f"No TF for {frame} yet: {exc}", stamp.nanoseconds
+                ) from exc
+            raise ValueError(f"No TF for {frame}: {exc}") from exc
         except TransformException as exc:
             raise ValueError(f"No TF for {frame}: {exc}") from exc
         t, q = tf.translation, tf.rotation
@@ -135,6 +154,18 @@ class RosCamera:
         return self._lookup(link, Time(nanoseconds=stamp_ns, clock_type=clock))
 
     def sample_after(self, stamp_ns):
+        """Points, base_from_camera, stamp and frame of the first capture after stamp_ns."""
+        for _ in range(TF_START_RETRIES):
+            try:
+                return self._sample_once(stamp_ns)
+            except CloudBeforeTf as exc:
+                stamp_ns, last = max(stamp_ns, exc.stamp_ns), exc
+        raise ValueError(
+            f"{last}. Every capture was older than the TF; "
+            "check robot_state_publisher and the clocks"
+        )
+
+    def _sample_once(self, stamp_ns):
         from rclpy.time import Time
         from sensor_msgs_py import point_cloud2
 

@@ -93,6 +93,44 @@ def test_second_scan_that_was_not_flipped_is_rejected_even_when_forced():
             merge_profiles(profile(CONE), profile(CONE), allow_mismatch=force)
 
 
+def near_table_error(outline, depth=0.002, below=0.5):
+    """Profile whose wall reads `depth` too far inward on the half near the table."""
+    result = profile(outline)
+    radius = result.radius.copy()
+    radius[result.z < below * result.height_m] -= depth
+    return Profile(result.points, radius, result.height_m, 0.0, 0.002)
+
+
+def test_assume_flipped_skips_only_the_flip_check():
+    # The same pose twice: with the flip taken on trust, the radius check still holds.
+    with pytest.raises(ValueError, match="radius differs"):
+        merge_profiles(profile(CONE), profile(CONE), assume_flipped=True)
+    model = merge_profiles(
+        profile(CONE), profile(CONE), allow_mismatch=True, assume_flipped=True
+    )
+    assert any("flip confirmed by the user" in p for p in model.quality["problems"])
+
+
+def test_shared_near_table_error_is_mostly_averaged_out_when_flip_is_confirmed():
+    # Both scans read their own lower half 2 mm inward: it looks unflipped.
+    up, down = near_table_error(CAN), near_table_error(CAN)
+    with pytest.raises(ValueError, match="assume-flipped"):
+        merge_profiles(up, down, allow_mismatch=True)
+    model = merge_profiles(up, down, allow_mismatch=True, assume_flipped=True)
+    body = (model.z > 0.015) & (model.z < 0.105)
+    # Each scan counts most far from its own table: less than half the error remains.
+    assert np.abs(model.radius[body] - 0.033).max() < 0.001
+
+
+def test_assume_flipped_changes_nothing_for_a_normal_pair():
+    up, down = profile(CONE), profile(turned(CONE))
+    plain, trusted = merge_profiles(up, down), merge_profiles(
+        up, down, assume_flipped=True
+    )
+    assert np.array_equal(plain.radius, trusted.radius)
+    assert trusted.quality["problems"] == []
+
+
 def test_different_height_is_rejected():
     taller = turned([(0, 0), (0.030, 0), (0.045, 0.097), (0, 0.097)])
     with pytest.raises(ValueError, match="height differs"):
@@ -194,7 +232,17 @@ def test_command_line(tmp_path):
     config.write_text("\n".join(["[scan]", *lines]))
     up = make_session(tmp_path / "up", CUP, seed=31)
     down = make_session(tmp_path / "down", CUP, True, seed=32)
-    arguments = ["merge", "--method", "round", "--config", str(config), "--up", str(up), "--down", str(down)]
+    arguments = [
+        "merge",
+        "--method",
+        "round",
+        "--config",
+        str(config),
+        "--up",
+        str(up),
+        "--down",
+        str(down),
+    ]
     output = tmp_path / "merged"
     assert main([*arguments, "--output", str(output)]) == 0
     summary = json.loads((output / "summary.json").read_text())
@@ -204,6 +252,13 @@ def test_command_line(tmp_path):
     assert (output / "cloud.ply").exists() and (output / "profile.csv").exists()
     with pytest.raises(SystemExit):
         main([*arguments, "--output", str(output)])
+    surface = [*arguments, "--output", str(tmp_path / "s"), "--assume-flipped"]
+    surface[2] = "surface"
+    with pytest.raises(SystemExit):
+        main(surface)
+    trusted = tmp_path / "trusted"
+    assert main([*arguments, "--output", str(trusted), "--assume-flipped"]) == 0
+    assert json.loads((trusted / "summary.json").read_text())["problems"] == []
 
 
 # A base recessed inside a thin foot ring; not used while choosing the method.
