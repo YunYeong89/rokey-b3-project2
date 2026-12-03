@@ -17,7 +17,7 @@ sys.modules['rclpy.utilities'].remove_ros_args = lambda argv: argv
 from vision_project import calibration
 from vision_project.basket import BasketMap, Item, Spot
 from vision_project.place import Place, PlacePlanner, load_config
-from vision_project.robot import CameraGeometry, HOME_J, pose_matrix
+from vision_project.robot import CameraGeometry, HOME_J, home_lift, pose_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,6 +61,23 @@ class PlaceTests(unittest.TestCase):
                 after.open(.086)
                 self.assertTrue(planner.checked(after, plan.descent[::-1], placed=True))
                 self.assertTrue(planner.checked(after, plan.transfer[::-1], placed=True))
+
+    def test_carry_starts_150mm_above_home_after_the_grasp(self):
+        config, bag, item, held, spot = setup()
+        planner = PlacePlanner(config, CameraGeometry(calibration.load()))
+        lift = home_lift(planner.tf)
+        home, raised = (planner.tf.base_tcp(q) @ planner.tf.pinch_controller for q in (lift[0], lift[-1]))
+        np.testing.assert_allclose(raised[:3, 3]-home[:3, 3], [0., 0., .150], atol=.0002)
+        np.testing.assert_allclose(raised[:3, :3], home[:3, :3], atol=.001)
+        self.assertLess(abs(np.diff(lift, axis=0)).max(), .3)
+        plan = planner.plan(bag, spot, item, held, lift[-1])
+        self.assertIsNotNone(plan, planner.last_contact)
+        np.testing.assert_allclose(plan.transfer[0], lift[-1])
+        node = object.__new__(Place)
+        node.planner = planner
+        node.planner.plan = Mock(return_value='plan')
+        Place.reachable(node, bag, spot, item)  # prepare checks the path from where the worker carries the item
+        np.testing.assert_allclose(node.planner.plan.call_args.args[4], lift[-1])
 
     def test_mid_transfer_collision_is_detected_with_clear_endpoints(self):
         from vision_project.planning import PlanningScene

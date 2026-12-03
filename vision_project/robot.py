@@ -10,6 +10,7 @@ import numpy as np
 ROBOT_ID, ROBOT_MODEL = 'dsr01', 'm0609'
 SCAN_J = [-90.0, -54.91, 85.55, 0.0, 90.0, 90.0]
 HOME_J = [0, 0, 90, 0, 90, 90]
+HOME_LIFT = 150.  # mm: carry start after a grasp = HOME_J with the TCP raised along base Z
 # Joint velocity (deg/s) and acceleration (deg/s^2) for initial real-robot validation.
 VELOCITY, ACC = 15, 5
 NORMAL_VELOCITY, NORMAL_ACC = 30, 20
@@ -512,6 +513,19 @@ def solve_ik(model, data, site, q, pos, R, iters=50):
         q = np.clip(q + J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), err), lo, hi)
     return q, False
 
+
+def home_lift(tf, height=HOME_LIFT):
+    """Joint waypoints (rad) from HOME_J raising the TCP straight up along base Z by height mm (XY and orientation
+    kept); the last one is the raised HOME pose (carry start after a grasp, basket search start)."""
+    home = np.radians(HOME_J)
+    tcp = tf.base_tcp(home)
+    path, q = [home], home
+    for fraction in np.linspace(0, 1, max(2, int(np.ceil(height/5.)))+1)[1:]:
+        q, ok = solve_ik(tf.model, tf.data, tf.site, q, tcp[:3, 3]+[0., 0., fraction*height/1000], tcp[:3, :3], iters=100)
+        if not ok or abs(q-path[-1]).max() > .3:
+            raise ValueError(f'No IK for HOME +{height:g} mm')
+        path.append(q)
+    return np.array(path)
 
 
 class ModelKinematics:

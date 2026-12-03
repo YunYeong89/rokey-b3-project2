@@ -6,7 +6,8 @@ auto_locate=false이면 티칭한 고정 중심을 사용합니다 (resource/pla
   ros2 run vision_project place --teach view     # 지금 관절 = 봉투 촬영 자세 (카메라가 봉투 바로 위에서 내려다봄)
   ros2 run vision_project place --teach center   # 지금 TCP = 봉투 바닥 중심 (TCP 끝을 바닥 가운데에)
 prepare (HOME_J, 빈 그리퍼): 봉투 촬영 자세에서 깊이 -> 높이 지도 -> 평소 채움 높이, 없으면 최대 높이까지 자리 -> HOME_J.
-item (HOME_J, 쥔 채): 자리 위 운반 높이 -> 수직으로 내려 받침면 위 release_clearance에서 RG2 열기 -> 위로 -> HOME_J.
+item (HOME_J + 150 mm, 쥔 채): 자리 위 운반 높이 -> 수직으로 내려 받침면 위 release_clearance에서 RG2 열기 -> 위로 ->
+  출발 자세 (HOME_J를 base Z로 150 mm 올린 자세, robot.home_lift).
   정면으로 쥔 그대로(수평) 놓고, 그리퍼 몸통 아래에 봉투 안 물건이 있으면 그만큼 위에서 놓습니다(떨어뜨림).
   운반 · 하강 · 복귀를 충돌 검사한 관절 경로로 실행합니다. 동작이 실패하면 그리퍼를 열지 않고 holding.
 """
@@ -29,7 +30,7 @@ from scipy.spatial.transform import Rotation
 from vision_project import calibration
 from vision_project.basket import BasketMap, Item, Placed
 from vision_project.model_loader import package_resource, products
-from vision_project.robot import HOME_J, CameraGeometry, ObservationRobot, pose_matrix, spin
+from vision_project.robot import HOME_J, CameraGeometry, ObservationRobot, home_lift, pose_matrix, spin
 
 USER_CONFIG = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_project'/'place.json'
 
@@ -107,15 +108,13 @@ class PlacePlanner:
     def basket_start(self, start):
         """Checked transit to HOME, then a base-Z lift with HOME TCP orientation and XY retained."""
         home = np.radians(HOME_J)
-        pose = self.tf.controller_pose(self.tf.base_tcp(home))
         offset = float(getattr(self.c, 'basket_search_home_z_offset_mm', 150.))
         if not math.isfinite(offset) or offset <= 0.:
             raise ValueError('basket_search_home_z_offset_mm must be positive and finite')
-        pose[2] += offset
         scene = self.scene()
         scene.open(.11)
-        lift = self.line(home, pose)
-        if lift is None or not self.checked(scene, lift):
+        lift = home_lift(self.tf, offset)
+        if not self.checked(scene, lift):
             raise ValueError(f'No collision-free HOME +{offset:g} mm Z basket view: {self.last_contact[:1]}')
         transit = self.transit(scene, start, home)
         if transit is None or not self.checked(scene, transit):
@@ -611,10 +610,11 @@ class Place:
         return response
 
     def reachable(self, bag, spot, item, held=None, start=None):
-        """Complete checked place/return plan; prepare evaluates it from HOME, where item execution starts."""
+        """Complete checked place/return plan; prepare evaluates it from HOME_J + 150 mm, where the worker carries
+        the grasped item and item execution starts."""
         held = held or SimpleNamespace(approach=[spot.x, spot.y, 0.], center_offset=80.-item.width/2,
                                        grasp_height=item.height/2, face_width=item.width)
-        return self.planner.plan(bag, spot, item, held, np.radians(HOME_J) if start is None else start)
+        return self.planner.plan(bag, spot, item, held, home_lift(self.planner.tf)[-1] if start is None else start)
 
     def move_empty(self, joints, bag=None):
         scene = self.planner.scene(bag)

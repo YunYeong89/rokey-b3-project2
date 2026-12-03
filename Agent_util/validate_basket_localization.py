@@ -350,6 +350,17 @@ class BasketTests(unittest.TestCase):
         request = robot.clients['motion/move_spline_joint'].call_async.call_args.args[0]
         self.assertEqual((request.vel[0], request.acc[0]), (37.5, 31.25))
 
+    def test_worker_carries_the_grasped_item_to_home_plus_150mm_not_home(self):
+        from vision_project.robot import home_lift
+        tf = PlacePlanner(load_config(), CameraGeometry()).tf
+        worker = object.__new__(Worker)
+        worker.engine, worker.robot = SimpleNamespace(tf=tf), Mock()
+        worker.feedback, worker.held = Mock(), Mock(side_effect=RuntimeError('stop'))
+        with self.assertRaisesRegex(RuntimeError, 'stop'):
+            Worker.place(worker, None, 'cola')
+        self.assertEqual(worker.robot.move.call_count, 1)
+        np.testing.assert_allclose(worker.robot.move.call_args.args[0], np.degrees(home_lift(tf)[-1]))
+
     def test_search_aborts_before_detection_if_elevated_start_cannot_be_reached(self):
         node = self.node()
         node.move_search_start.side_effect = ValueError('No collision-free elevated view')

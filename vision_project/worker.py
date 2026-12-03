@@ -5,7 +5,8 @@
 
 pick_and_place, 상품마다:
   place 노드 /place/prepare (봉투 촬영 -> 넣을 자리) -> SCAN_J에서 SAM3.1로 화면 전체 1차 검출 -> 고른 마스크의 정면 시점 ->
-  2차 검출 없이 그 마스크를 다시 투영해 마스크 중심을 가로로 쥐는 정면 집기 -> HOME_J -> place 노드 /place/item (넣기).
+  2차 검출 없이 그 마스크를 다시 투영해 마스크 중심을 가로로 쥐는 정면 집기 -> HOME_J에서 TCP를 150 mm 올린 자세 ->
+  place 노드 /place/item (넣기).
   잘못 검출했거나 너비가 맞지 않아도 그대로 집습니다. 못 찾음 · 봉투 자리 없음 · 집기 동작 실패는 그 상품만 건너뛰고,
   그리퍼를 닫은 뒤 실패하면 holding으로 멈춥니다 (supervisor reset 전까지). 취소는 상품 사이에서만 받습니다.
 inventory_check: SCAN_J 상위 범주 -> 범주 시점 접근 -> SAM3.1 단독 정밀 검출로 개수.
@@ -30,7 +31,7 @@ from vision_project.detection import GraspDetector, parse_args
 from vision_project.inventory_check import InventoryCheck
 from vision_project.model_loader import package_resource, products
 from vision_project.perception import create_parser
-from vision_project.robot import HOME_J, SCAN_J
+from vision_project.robot import HOME_J, SCAN_J, home_lift
 
 
 @dataclass
@@ -267,7 +268,7 @@ class Worker(InventoryCheck, GraspDetector):
 
     def place(self, job, pid):
         self.feedback(job, 'placing')
-        self.robot.move(HOME_J)
+        self.robot.move(np.degrees(home_lift(self.engine.tf)[-1]))  # carry start: HOME_J + 150 mm, not HOME_J
         request = self.held(job, pid)
         if self.rg is not None:  # RG2 Modbus는 place 노드가 엶
             self.rg.close_connection()

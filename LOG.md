@@ -1,5 +1,12 @@
 # Implementation log
 
+## 2026-12-03 — Carry the grasped item from HOME + 150 mm instead of HOME
+
+- `robot.home_lift(tf, height=HOME_LIFT)` (HOME_LIFT = 150 mm): joint waypoints raising the TCP straight up along base Z from HOME_J in 5 mm IK steps (XY and orientation kept); the last one is the raised HOME pose.
+- `worker.place`: after a grasp the arm moves to the raised HOME pose (one joint move) instead of HOME_J, then calls `/place/item`; the place plan starts there and its return leg ends there.
+- `place.reachable` (prepare's pre-check) now plans from the same raised pose; `PlacePlanner.basket_start` uses `home_lift` for the basket search lift (`basket_search_home_z_offset_mm`, default 150), so both are the same joints.
+- Checks: Agent_util/validate_place.py (raised pose = HOME + 150 mm with unchanged orientation, full carry/return plan from it, prepare pre-check start) and validate_basket_localization.py (worker moves once, to the raised pose) — 10 + 21 OK. Not run on the robot.
+
 ## 2026-12-03 — Basket localization with the pickplace_sam2 (main) bag-rectangle method
 
 - `vision_project/basket.py`: replaced the floor-plane `basket_location` with a port of main's `pickplace_sam2/vision/bag.py`. SAM3.1 (`white bag`) gives the mask directly, replacing Grounding DINO box + SAM2.1 tiny, so no extra model is needed.
