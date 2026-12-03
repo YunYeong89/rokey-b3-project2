@@ -53,7 +53,7 @@ def frame():
     result = SimpleNamespace(masks=mask[None], scores=np.array([.9]), prompts=np.array([0]))
     config = SimpleNamespace(cell=5., support_tol=10., min_support_ratio=.7, yaw=0.,
                              basket_prompts=['green shopping basket'], center=None,
-                             view_joints=[0.]*6, size=[200., 200.], auto_locate=True)
+                             view_joints=[0.]*6, size=[200., 200.], auto_locate=True, settle=0.)
     return config, result, depth, (200., 200., 49.5, 39.5), [0., 0., 1000., 0., 180., 0.]
 
 
@@ -114,6 +114,22 @@ class BasketTests(unittest.TestCase):
         self.assertFalse(response.accepted)
         self.assertIn('stationary', response.message)
         self.assertEqual(worker.pipeline.segmenter.detect.call_count, 1)
+        worker.robot.call.return_value.status = 0
+        empty = SimpleNamespace(masks=raw.masks[:0], scores=raw.scores[:0], prompts=raw.prompts[:0])
+        worker.pipeline.segmenter.detect.reset_mock()
+        worker.pipeline.segmenter.detect.side_effect = [empty, empty, raw]
+        response = worker.locate_basket(Message(command='locate_basket', payload=json.dumps(vars(config))), Message())
+        self.assertTrue(response.accepted, response.message)
+        self.assertEqual(worker.pipeline.segmenter.detect.call_count, 3)
+        retry = worker.pipeline.segmenter.detect.call_args
+        self.assertEqual(retry.kwargs, dict(confidence=.3))
+        self.assertEqual(retry.args[1], ['green shopping basket', 'green plastic basket', 'green basket'])
+        worker.pipeline.segmenter.detect.side_effect = [empty, empty, empty]
+        with tempfile.TemporaryDirectory() as folder, patch.dict('os.environ', ROS_HOME=folder):
+            response = worker.locate_basket(Message(command='locate_basket', payload=json.dumps(vars(config))), Message())
+            self.assertFalse(response.accepted)
+            self.assertIn('no SAM3 basket mask', response.message)
+            self.assertTrue((Path(folder)/'vision_project'/'basket_debug.jpg').is_file())
 
     def test_untaught_view_is_detected_without_motion_and_motion_invalidates_result(self):
         config, raw, depth, k, pose = frame()
@@ -179,7 +195,7 @@ class BasketTests(unittest.TestCase):
         self.assertIsNone(node.config.center)
         self.assertFalse(node.located)
 
-    def test_startup_learns_view_only_on_success_and_prepare_waits_without_motion(self):
+    def test_search_learns_view_only_on_success(self):
         path = Path(tempfile.mkdtemp())/'place.json'
         node = self.node(accepted=False)
         node.config.view_joints = None
@@ -187,19 +203,80 @@ class BasketTests(unittest.TestCase):
             node.locate_basket()
         self.assertIsNone(node.config.view_joints)
         self.assertFalse(path.exists())
-        node.lock, node.robot = Lock(), Mock()
-        response = node.prepare(Message(), Message())
-        self.assertFalse(response.success)
-        self.assertEqual(node.robot.mock_calls, [])
         node = self.node()
-        node.config.view_joints, node.lock = None, Lock()
-        with patch('vision_project.place.USER_CONFIG', path), patch('vision_project.place.rclpy.ok',
-                                                                  return_value=True, create=True):
-            node.initialize_view()
+        node.config.view_joints = None
+        node.robot, node.planner, node.move_empty = Mock(), Mock(), Mock()
+        node.planner.basket_views.return_value = [np.zeros(6)]
+        with patch('vision_project.place.USER_CONFIG', path):
+            node.search_basket()
+        node.move_empty.assert_not_called()
         saved = json.loads(path.read_text())
         self.assertEqual(saved['view_joints'], [1., 2., 3., 4., 5., 6.])
         self.assertEqual(node.config.view_joints, saved['view_joints'])
         self.assertEqual(node.config.center, saved['center'])
+
+    def test_search_checks_moves_and_stops_after_first_success(self):
+        node = self.node()
+        node.robot, node.planner, node.move_empty, node.locate_basket = Mock(), Mock(), Mock(), Mock()
+        views = [np.zeros(6), np.ones(6), np.ones(6)*2]
+        node.planner.basket_views.return_value = views
+        node.locate_basket.side_effect = [ValueError('Basket not localized: no SAM3 basket mask'), None]
+        node.search_basket()
+        self.assertEqual(node.locate_basket.call_count, 2)
+        np.testing.assert_array_equal(node.move_empty.call_args.args[0], views[1])
+        node.locate_basket.assert_called_with(current_view=True)
+        node.locate_basket.reset_mock(side_effect=True)
+        node.move_empty.reset_mock()
+        node.locate_basket.side_effect = ValueError('worker unavailable')
+        with self.assertRaisesRegex(ValueError, 'worker unavailable'):
+            node.search_basket()
+        node.move_empty.assert_not_called()
+
+    def test_order_preparation_searches_only_until_basket_is_localized(self):
+        node = self.node()
+        node.lock, node.placed = Lock(), []
+        node.search_basket, node.move_empty = Mock(), Mock()
+        node.item = Mock(side_effect=ValueError('stop before item planning'))
+        request = Message(new_bag=False, product_id='cola')
+        node.prepare(request, Message())
+        node.search_basket.assert_called_once()
+        node.search_basket.reset_mock()
+        node.located = True
+        node.prepare(request, Message())
+        node.search_basket.assert_not_called()
+        request.new_bag = True
+        node.prepare(request, Message())
+        node.search_basket.assert_called_once()
+
+    def test_search_views_raise_gaze_with_small_joint_changes(self):
+        config = load_config(ROOT/'resource/place_sim.json')
+        config.view_joints = None
+        planner = PlacePlanner(config, CameraGeometry())
+        start = [0., 0., 90., 0., 90., 90.]
+        views = planner.basket_views(start)
+        self.assertGreaterEqual(len(views), 3)
+        before = planner.tf.base_camera(np.radians(start))[2, 2]
+        raised = planner.tf.base_camera(np.radians(views[1]))[2, 2]
+        self.assertGreaterEqual(raised, before-1e-9)
+        for joints in views:
+            self.assertLessEqual(np.max(abs(joints-np.asarray(start))), 15.+1e-6)
+
+    def test_launch_does_not_start_basket_detection_or_movement(self):
+        interfaces = ModuleType('rokey_interfaces.srv')
+        interfaces.PlaceItem = interfaces.PreparePlace = interfaces.RobotCommand = Message
+        with patch.dict(sys.modules, {'rokey_interfaces.srv': interfaces}), \
+                patch('vision_project.place.load_config', return_value=frame()[0]), \
+                patch('vision_project.place.products', return_value={}), \
+                patch('vision_project.place.rclpy.create_node', create=True), \
+                patch('vision_project.place.spin'), patch('vision_project.place.ObservationRobot') as robot, \
+                patch('vision_project.place.calibration.load'), patch('vision_project.place.CameraGeometry'), \
+                patch('vision_project.place.PlacePlanner'):
+            args = SimpleNamespace(config=None, products=None, robot_namespace='/robot/', motion_timeout=120.)
+            node = Place(args)
+            self.assertFalse(node.located)
+            node.locate_client.call_async.assert_not_called()
+            robot.return_value.joints.assert_not_called()
+            robot.return_value.move.assert_not_called()
 
     def test_simulation_never_overwrites_real_place_json(self):
         node = self.node(sim=True)
@@ -237,6 +314,25 @@ class BasketTests(unittest.TestCase):
             thread.join()
         self.assertEqual(peak[0], 1)
         self.assertEqual(set(outputs), {'basket', 'pepsi'})
+
+    def test_basket_confidence_override_restores_product_threshold_and_discards_cached_masks(self):
+        detector = load_sam3().Sam3Detector.__new__(load_sam3().Sam3Detector)
+        detector._lock = RLock()
+        detector.processor = SimpleNamespace(confidence_threshold=.5)
+        detector.processor.set_confidence_threshold = lambda value: setattr(detector.processor, 'confidence_threshold', value)
+        detector._predictions = {'basket': 'old threshold result'}
+        def detect(rgb, prompts):
+            self.assertEqual(detector.processor.confidence_threshold, .3)
+            self.assertFalse(detector._predictions)
+            detector._predictions['basket'] = 'low threshold result'
+            raise RuntimeError('inference failed')
+        detector._detect = detect
+        with self.assertRaisesRegex(RuntimeError, 'inference failed'):
+            detector.detect(None, ['green basket'], confidence=.3)
+        self.assertEqual(detector.processor.confidence_threshold, .5)
+        self.assertFalse(detector._predictions)
+        detector._detect = lambda rgb, prompts: detector.processor.confidence_threshold
+        self.assertEqual(detector.detect(None, ['pepsi']), .5)
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
 """place 노드: 봉투 넣을 자리 확인(/place/prepare)과 쥔 상품 넣기(/place/item) (pickplace_sam2 봉투 로직 포팅).
 
 auto_locate이면 새 빈 바구니의 바닥 중심을 worker의 SAM3.1로 인식해 place.json에 저장합니다.
-촬영 자세가 없으면 시작 시 현재 화면에서 빈 바구니를 찾고, 성공한 현재 관절을 촬영 자세로 함께 저장합니다.
+주문의 첫 prepare에서 현재 화면, 고개를 든 좌우 화면에서 빈 바구니를 찾고 성공한 관절을 촬영 자세로 저장합니다.
 auto_locate=false이면 티칭한 고정 중심을 사용합니다 (resource/place.json, $ROS_HOME/vision_project/place.json이 덮어씀):
   ros2 run vision_project place --teach view     # 지금 관절 = 봉투 촬영 자세 (카메라가 봉투 바로 위에서 내려다봄)
   ros2 run vision_project place --teach center   # 지금 TCP = 봉투 바닥 중심 (TCP 끝을 바닥 가운데에)
@@ -16,7 +16,7 @@ import math
 import os
 from pathlib import Path
 import sys
-from threading import Lock, Thread
+from threading import Lock
 import time
 from types import SimpleNamespace
 
@@ -103,6 +103,28 @@ class PlacePlanner:
         self.c, self.geometry = config, geometry
         self.tf = ModelKinematics(geometry)
         self.last_contact = []
+
+    def basket_views(self, joints):
+        """Small camera-up wrist tilt and base pans; every resulting transfer still needs planning."""
+        start = np.radians(joints)
+        tilt = math.radians(min(15., abs(getattr(self.c, 'basket_search_lift_deg', 8.))))
+        options = [start.copy() for _ in range(3)]
+        options[1][4] += tilt
+        options[2][4] -= tilt
+        options = [q for q in options if ((q >= self.tf.lo) & (q <= self.tf.hi)).all()]
+        raised = max(options, key=lambda q: self.tf.base_camera(q)[2, 2])
+        views = [start, raised]
+        for pan in getattr(self.c, 'basket_search_pan_deg', [-15., 15.]):
+            q = raised.copy()
+            q[0] += math.radians(float(np.clip(pan, -30., 30.)))
+            views.append(q)
+        if self.c.view_joints is not None:
+            views.append(np.radians(self.c.view_joints))
+        unique = []
+        for q in views:
+            if ((q >= self.tf.lo) & (q <= self.tf.hi)).all() and not any(np.max(abs(q-old)) < 1e-6 for old in unique):
+                unique.append(q)
+        return [np.degrees(q) for q in unique]
 
     def scene(self, bag=None, item=None, held=None, placed_pose=None):
         from vision_project.environment import table_bounds
@@ -372,23 +394,31 @@ class Place:
         self.node.create_service(PreparePlace, 'place/prepare', self.prepare, callback_group=group)
         self.node.create_service(PlaceItem, 'place/item', self.place, callback_group=group)
         print(f'Place: /place/prepare, /place/item; bag center {self.config.center} size {self.config.size}', flush=True)
-        if self.config.view_joints is None:
-            print('Place: waiting to detect an empty basket in the current camera view; no search motion', flush=True)
-            Thread(target=self.initialize_view, name='basket-startup', daemon=True).start()
+        print('Place: basket detection/search waits for an order', flush=True)
 
-    def initialize_view(self):
-        """Learn an untaught view only after a stationary current-view detection succeeds."""
-        last_error = None
-        while rclpy.ok() and self.config.view_joints is None:
+    def search_basket(self):
+        """Only called by order preparation; stop at the first validated empty-floor detection."""
+        errors = []
+        for index, joints in enumerate(self.planner.basket_views(self.robot.joints())):
+            if index:
+                # Skip only a pose with no planned path; execution errors must abort the search.
+                try:
+                    self.move_empty(joints)
+                except RuntimeError as error:
+                    if str(error).startswith('No collision-free bag observation/home path:'):
+                        errors.append(str(error))
+                        continue
+                    raise
+            time.sleep(self.config.settle)
             try:
-                with self.lock:
-                    if self.config.view_joints is None:
-                        self.locate_basket()
-            except Exception as error:
-                if str(error) != last_error:
-                    last_error = str(error)
-                    print(f'Place waiting for basket: {error}', flush=True)
-                time.sleep(5.)
+                self.locate_basket(current_view=True)
+                return
+            except ValueError as error:
+                errors.append(str(error))
+                print(f'Basket search view {index+1}: {error}', flush=True)
+                if 'no SAM3 basket mask' not in str(error) and 'Basket not localized:' not in str(error):
+                    raise  # Missing worker/controller is not a reason to move through more views.
+        raise ValueError('Basket search failed: '+('; '.join(dict.fromkeys(errors))))
 
     def item(self, pid):
         if pid not in self.products:
@@ -400,15 +430,13 @@ class Place:
 
     def prepare(self, request, response):
         with self.lock:
-            if self.config.view_joints is None:
-                response.success = False
-                response.message = 'Waiting for an empty basket visible in the current camera view'
-                return response
             bag = None
             try:
                 if request.new_bag:
                     self.placed, self.reserved = [], None
                     self.located = False
+                if self.config.auto_locate and not self.located and not self.placed:
+                    self.search_basket()
                 item, bag, spot = self.item(request.product_id), self.scan(), None
                 for limit in self.config.fill:  # 평소 채움 높이, 없으면 최대 높이까지
                     bag.fill_limit = limit
@@ -467,11 +495,14 @@ class Place:
             raise RuntimeError('Bag not visible from the view pose; reteach view/center')
         return bag
 
-    def locate_basket(self):
+    def locate_basket(self, current_view=False):
         """Update only the floor center; the taught view, interior dimensions and yaw are preserved."""
         if not self.locate_client.wait_for_service(timeout_sec=5.):
             raise ValueError('Basket localization unavailable: worker /place/locate is not running')
-        request = self.RobotCommand.Request(command='locate_basket', payload=json.dumps(vars(self.config)))
+        config = dict(vars(self.config))
+        if current_view:
+            config['view_joints'] = None
+        request = self.RobotCommand.Request(command='locate_basket', payload=json.dumps(config))
         future = self.locate_client.call_async(request)
         deadline = time.monotonic()+self.args.motion_timeout
         while not future.done():
@@ -489,7 +520,7 @@ class Place:
                 and Path(self.args.config).name == 'place_sim.json' else USER_CONFIG)
         saved = json.loads(path.read_text()) if path.exists() else {}
         view = None
-        if self.config.view_joints is None:
+        if current_view or self.config.view_joints is None:
             view = np.asarray(found['view_joints'], float)
             if view.shape != (6,) or not np.isfinite(view).all():
                 raise ValueError('Basket localization returned invalid view joints')

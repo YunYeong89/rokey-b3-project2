@@ -14,6 +14,7 @@ inventory_check: SCAN_J 상위 범주 -> 범주 시점 접근 -> SAM3.1 단독 �
 """
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -105,7 +106,24 @@ class Worker(InventoryCheck, GraspDetector):
                     raise TimeoutError('No fresh RGB-D frame for basket localization')
                 time.sleep(.01)
             pose, intrinsics = self.robot.pose(), self.camera_intrinsics()
-            result = self.pipeline.segmenter.detect(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), prompts)
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            result = self.pipeline.segmenter.detect(rgb, prompts)
+            if not len(result.masks):
+                prompts = list(dict.fromkeys(prompts + list(getattr(config, 'basket_fallback_prompts',
+                                              ['green plastic basket', 'green basket']))))
+                result = self.pipeline.segmenter.detect(rgb, prompts)
+            if not len(result.masks):
+                threshold = float(getattr(config, 'basket_confidence', .3))
+                result = self.pipeline.segmenter.detect(rgb, prompts, confidence=threshold)
+                if not len(result.masks):
+                    debug = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_project'/'basket_debug.jpg'
+                    try:
+                        debug.parent.mkdir(parents=True, exist_ok=True)
+                        saved = cv2.imwrite(str(debug), bgr)
+                    except Exception:
+                        saved = False
+                    raise ValueError(f'Basket not localized: no SAM3 basket mask; prompts={prompts}, '
+                                     f'confidence={threshold:g}; RGB={debug if saved else "save failed"}')
             found = basket_location(result, depth, intrinsics, pose, self.pipeline.geometry, config)
             if (self.robot.call('motion/check_motion', self.robot.srv.CheckMotion.Request()).status != 0
                     or np.max(abs(np.asarray(self.robot.joints())-joints)) > 1.):
@@ -192,7 +210,8 @@ class Worker(InventoryCheck, GraspDetector):
                 return bgr, self.skip(job, 'not a robot product')
             self.feedback(job, 'preparing_place')
             reply = self.call(self.prepare_client, self.PreparePlace.Request(
-                order_id=job.goal.order_id, product_id=pid, new_bag=job.goal.new_bag and not job.prepared))
+                order_id=job.goal.order_id, product_id=pid, new_bag=job.goal.new_bag and not job.prepared),
+                self.args.place_timeout)
             job.prepared = True
             if not reply.success and reply.message.startswith('robot error'):
                 raise RuntimeError(f'place node: {reply.message}')  # 로봇이 어디 있는지 모르면 계속하지 않음

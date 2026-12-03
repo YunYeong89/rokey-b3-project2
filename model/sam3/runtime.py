@@ -64,10 +64,22 @@ class Sam3Detector:
         print(f'SAM3.1 multiplex: {self.checkpoint.name} | {self.device} | score > {confidence}', flush=True)
 
     @torch.inference_mode()
-    def detect(self, rgb, prompts):
+    def detect(self, rgb, prompts, confidence=None):
         # The worker's read-only basket service shares this model with its inference thread.
         with self._lock:
-            return self._detect(rgb, prompts)
+            if confidence is None:
+                return self._detect(rgb, prompts)
+            threshold = float(confidence)
+            if not 0. <= threshold <= 1.:
+                raise ValueError('SAM3 confidence must be between 0 and 1')
+            previous = self.processor.confidence_threshold
+            self.processor.set_confidence_threshold(threshold)
+            self._predictions.clear()
+            try:
+                return self._detect(rgb, prompts)
+            finally:
+                self.processor.set_confidence_threshold(previous)
+                self._predictions.clear()
 
     def _detect(self, rgb, prompts):
         """RGB HWC -> original-pixel masks / inclusive XYXY boxes / native scores / prompt indices."""
