@@ -54,7 +54,7 @@ from vision_project import calibration
 from vision_project.basket import BasketMap, Item, Placed
 from vision_project.model_loader import package_resource, products
 from vision_project.robot import (HOME_J, NORMAL_ACC, NORMAL_VELOCITY, CameraGeometry, ObservationRobot, home_lift,
-                                  pose_matrix, spin, task_pose)
+                                  nearest_turn, pose_matrix, spin, task_pose)
 
 USER_CONFIG = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_project'/'place.json'
 # 봉투 사진 (/place/photo) 기본값 — place.json (resource · $ROS_HOME · --config)에 같은 이름이 있으면 그 값을 씀
@@ -1328,7 +1328,8 @@ class Place:
         table = table_mm(c)
         # 미는 동안 벽과 같은 높이에 있는 손 부분 (TCP ~ 테두리)
         finger = gripper_reach(tf, max(float(c.wall_height)-self.photo_setting('handoff_push_height_mm'), 0.)+10.)
-        lift = np.degrees(home_lift(tf, float(getattr(c, 'basket_search_home_z_offset_mm', 150.)))[-1])
+        lift = nearest_turn(np.degrees(home_lift(tf, float(getattr(c, 'basket_search_home_z_offset_mm', 150.)))[-1]),
+                            self.robot.joints())
         for joints in (lift, self.look_joints(lift)):
             if self.photo_abort.is_set():
                 raise RuntimeError('canceled before moving')

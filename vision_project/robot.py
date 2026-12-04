@@ -34,6 +34,14 @@ def joint_limits():
     return limits
 
 
+def nearest_turn(joints, reference):
+    """관절각(deg)을 각각 360도 단위로 옮겨 reference에 가장 가까운 값으로 (컨트롤러 제한 안에서만). 컨트롤러 IK가
+    -7 대신 353처럼 한 바퀴 돌린 값을 줘도 관절이 한 바퀴 돌지 않게 함"""
+    joints, limits = np.asarray(joints, float), joint_limits()
+    turns = joints+360.*np.round((np.asarray(reference, float)-joints)/360.)
+    return np.where((turns >= limits[:, 0]) & (turns <= limits[:, 1]), turns, joints)
+
+
 def check_joint_limits(joints, label='Joint target'):
     """전송 직전에도 범위 초과를 차단합니다. 값을 잘라 목표 자세를 바꾸지 않습니다."""
     path = np.asarray(joints, float).reshape(-1, 6)
@@ -348,7 +356,8 @@ class ObservationRobot:
         return error
 
     def ik_nearest(self, pose, min_elbow=20., min_wrist=10.):
-        """Controller IK over 8 solution spaces -> joints (deg) nearest the current ones, or None.
+        """Controller IK over 8 solution spaces -> joints (deg) nearest the current ones, or None. Each joint is first
+        moved by whole turns to the value nearest the current one (no full J1/J4/J6 turn).
         Near-straight elbow/wrist and arm-behind/elbow-down solutions go last (pickplace_sam2 movejx rule)."""
         now, best = self.joints(), None
         azimuth = np.degrees(np.arctan2(pose[1], pose[0]))
@@ -358,6 +367,8 @@ class ObservationRobot:
                     pos=list(map(float, pose)), sol_space=space, ref=0)).conv_posj, float)
             except RuntimeError:
                 continue
+            if len(q) == 6 and np.isfinite(q).all():
+                q = nearest_turn(q, now)
             if len(q) != 6 or not np.isfinite(q).all() or (q < joint_limits()[:, 0]).any() or \
                     (q > joint_limits()[:, 1]).any():
                 continue

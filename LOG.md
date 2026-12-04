@@ -1,5 +1,12 @@
 # Implementation log
 
+## 2026-12-04 — No full J1 turn into the photo / handoff view
+
+- Report: on the way to the handoff view J1 turned a full revolution. (The 'No fresh RGB-D frame' handoff error in the same run was a dead camera cable; no code change.)
+- Cause of the turn: the photo view (`move_above`) takes controller IK (`ik_nearest`) and moves straight there. The controller can return a joint one turn off (e.g. 353 instead of -7 deg) and the cost compared the raw values, so the photo move turned J1 (or J4/J6) almost 360 deg, and the handoff move back to HOME +150 mm turned it back.
+- `robot.nearest_turn(joints, reference)`: every joint is moved by whole turns to the value nearest the reference within the pendant limits. `ik_nearest` applies it to every solution before ranking (photo view, move_pose); the handoff HOME +150 mm target is wrapped to the current joints too.
+- Not tested (user request); not run on the robot.
+
 ## 2026-12-04 — Handoff slot number in the web order status
 
 - User: the JSON sent to the web carries the slot the basket was pushed to as `"slot": <number>`.
