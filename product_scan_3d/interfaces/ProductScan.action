@@ -1,0 +1,17 @@
+# supervisor → product_scan: 상품 주위를 돌며 촬영 (HOME_J에서 시작하고 끝남)
+# 상품은 계획의 위치(기본 BASE X 400, Y 0 mm)에 놓는다. up을 먼저, 상품을 뒤집은 뒤 down.
+string product_id     # 스캔 노드 설정(products)에 계획이 있는 상품
+string side           # up: 세워 놓음 | down: 뒤집어 놓음
+---
+bool success
+bool at_home          # false: HOME_J가 아닌 곳에서 멈춤. 사람이 확인하기 전까지 로봇을 움직이지 않는다
+string session        # 저장한 세션 폴더 ('': 촬영하지 않음)
+int32 captured
+int32 planned
+string[] missed       # 못 찍은 시점 "고도/방위"
+bool processing       # true: down 이후 병합·무게중심·그립 포인트를 뒤에서 계산 중 (/product_scan/status)
+string message
+---
+string state          # to_start | scanning | to_home
+int32 done
+int32 total
