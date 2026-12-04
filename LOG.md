@@ -1,5 +1,9 @@
 # Implementation log
 
+## 2026-12-04 — Spam SAM3 prompt "spam can"
+
+- User: spam's product SAM3 prompt "spam canned meat" -> "spam can" (products.json; also replaced in the canned_food category prompts). Used by the pick at the category view, the inventory check and the --coarse-backend sam3 category scan. Not tested; not run on the robot.
+
 ## 2026-12-04 — Upper categories include their products' prompts
 
 - User: include the individual product prompts in the upper categories. upper_categories.json: every category's `sam3_prompts` now also holds the products.json `sam3_prompts` of its products (drinks: Coca-Cola can, Pepsi can, cider can; canned_food: dongone tuna can, spam canned meat; cup_noodles: shin ramen cup; boxed_snacks: green box; bagged_snacks: bag of chips), and `language_prompts` the products' CLIP `prompts`. spam_can's SAM3 prompt typo fixed ("spam caned meat" -> "spam canned meat") in both files. Used by the SCAN_J category scan with --coarse-backend sam3 (SAM3 text) and dino-clip (CLIP text); the default dino-reference assigns categories by the stored DINO centers and does not read these prompts. Not tested; not run on the robot.
