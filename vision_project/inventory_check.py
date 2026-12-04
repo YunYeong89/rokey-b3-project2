@@ -96,7 +96,9 @@ class InventoryCheck:
     """Worker mixin; only the inference thread owns scan/approach/count motion."""
 
     def start_inventory(self, product_ids):
-        self.items = {pid: row for pid, row in self.products.items() if not product_ids or pid in product_ids}
+        # products.json "inventory": false 상품은 재고 확인에서 뺌 (데모에 없는 상품)
+        self.items = {pid: row for pid, row in self.products.items()
+                      if row.get('inventory', True) and (not product_ids or pid in product_ids)}
         self.counts = {pid: None for pid in self.items}
         self.visits, self.views, self.instances, self.visit = [], [], [], None
         self.visited = False

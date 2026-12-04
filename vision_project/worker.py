@@ -259,7 +259,7 @@ class Worker(InventoryCheck, GraspDetector):
             if job.kind == 'inventory':
                 overlay, status = self.inventory_step(frame)
                 if self.state == 'inventory_done':
-                    ids = list(job.goal.product_ids) or list(self.items)
+                    ids = [pid for pid in job.goal.product_ids if pid in self.items] or list(self.items)
                     counts = [-1 if self.counts.get(pid) is None else int(self.counts[pid]) for pid in ids]
                     self.complete(job, success=True, product_ids=ids, counts=counts, message=status)
                 elif self.state != self.last_feedback:

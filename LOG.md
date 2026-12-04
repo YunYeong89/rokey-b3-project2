@@ -1,5 +1,10 @@
 # Implementation log
 
+## 2026-12-04 — cider and tuna_can out of the inventory check
+
+- User: cider and tuna_can are not used in the demo; leave them out of the inventory results.
+- products.json: `"inventory": false` on cider and tuna_can (picking data unchanged). `InventoryCheck.start_inventory` keeps only products without `inventory: false`, also when the web lists them; the worker reports counts only for the kept products. Their category siblings (cola / pepsi, spam_can) are counted as before. Not tested; not run on the robot.
+
 ## 2026-12-04 — Fewer handoff waypoints: no high lifts, straight home after the last push
 
 - User: after the last push, only separate slightly and return straight to the home pose; between the sideways and the forward push the waypoints went unnecessarily high.
