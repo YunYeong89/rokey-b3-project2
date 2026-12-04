@@ -569,6 +569,8 @@ def create_parser():
     parser.add_argument('--joint-state-topic', help='Stamped actual JointState topic; default <robot namespace>/joint_states.')
     parser.add_argument('--observation-min-distance', type=float, default=.35,
                         help='Minimum depth in meters of the selected object during centered pre-grasp observation.')
+    parser.add_argument('--observation-arm-clearance', type=float, default=.003,
+                        help='Arm clearance from measured surfaces during category approach, in meters (formerly 0.01).')
     parser.add_argument('--observation-fill', type=float, default=.7,
                         help='Fraction of the image available to the selected object during centered observation.')
     parser.add_argument('--shelf-normal', type=float, nargs=3, default=(0., 1., 0.), metavar=('X', 'Y', 'Z'))

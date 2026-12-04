@@ -605,11 +605,14 @@ class GraspEngine:
         return measured(depths, self.gripper, intrinsics, self.geometry.base_camera(pose), stride=stride)
 
     def observation_validator(self, depths, intrinsics, pose, joints):
+        margin = float(getattr(self.args, 'observation_arm_clearance', .003))
+        if not np.isfinite(margin) or margin < 0:
+            raise ValueError('Observation arm clearance must be finite and non-negative')
         surfaces = self.surfaces(depths, intrinsics, pose, stride=8)
         scene = PlanningScene([(surfaces, self.geometry.base_camera(pose)[:3, 3], COARSE, -1)], self.tf.tcp_camera)
-        start = scene.arm(joints, ARM_GAP)[1]
+        start = scene.arm(joints, margin)[1]
         from vision_project.robot import eased
-        return lambda q: all(GraspPlanner.clear(scene, eased(joints, q, s), ARM_GAP, start)
+        return lambda q: all(GraspPlanner.clear(scene, eased(joints, q, s), margin, start)
                              for s in np.linspace(1, 0, PATH_SAMPLES))
 
     def normal_plan(self, depth, result, intrinsics, pose, joints, observe_only=False, registration=None):
@@ -675,24 +678,33 @@ class GraspEngine:
         if observe_only:
             from vision_project.robot import observation_view
             _, _, near, fill = self.planner.observation
-            plans = []
-            for back in (0., .05, .10, .15, .20):
-                desired = observation_view(points, intrinsics, depth.shape, direction, near+back, fill)
-                solutions = self.tf.solve(desired, joints, starts=16)
-                if not solutions:
-                    continue
-                q = solutions[0]
-                observation_tcp = desired @ np.linalg.inv(self.tf.tcp_camera)
-                terms = dict(backend='normal', mode='individual_frontal_observation', rank=1, label=label,
-                             owner=0, mask_index=index, pick_allowed=False, observation_only=True, heat=1., width_m=0.,
-                             joint=float(abs(q-joints).max()), collision_checks=False,
-                             observation_camera=desired.tolist(), observation_tilt_deg=0.,
-                             mask_center_pixel=pixel.tolist(), observed_center_base_m=center.tolist(),
-                             shape_source='single_mask_depth', requires_fresh_frontal_depth=True)
-                plans = [GraspPose(center, center, observation_tcp, gap, 0., q,
-                                   np.empty((0, 6)), np.empty((0, 6)), 1., terms)]
-                break
+            plans, attempts = [], []
+            # 수평 시점을 먼저 유지하고, 불가능하면 관측만 내려다봅니다. 최종 정면 집기 방향은 그대로입니다.
+            for tilt in np.radians((0., 15., 30., 45.)):
+                view_direction = np.cos(tilt)*direction-np.sin(tilt)*UP
+                for back in (0., .05, .10, .15, .20):
+                    desired = observation_view(points, intrinsics, depth.shape, view_direction, near+back, fill)
+                    solutions = self.tf.solve(desired, joints, starts=16)
+                    attempts.append(dict(tilt_deg=float(np.degrees(tilt)), back_m=back, ik_solutions=len(solutions)))
+                    if not solutions:
+                        continue
+                    q = solutions[0]
+                    observation_tcp = desired @ np.linalg.inv(self.tf.tcp_camera)
+                    terms = dict(backend='normal', mode='individual_frontal_observation', rank=1, label=label,
+                                 owner=0, mask_index=index, pick_allowed=False, observation_only=True, heat=1., width_m=0.,
+                                 joint=float(abs(q-joints).max()), collision_checks=False,
+                                 observation_camera=desired.tolist(), observation_tilt_deg=float(np.degrees(tilt)),
+                                 mask_center_pixel=pixel.tolist(), observed_center_base_m=center.tolist(),
+                                 shape_source='single_mask_depth', requires_fresh_frontal_depth=True)
+                    plans = [GraspPose(center, center, observation_tcp, gap, 0., q,
+                                       np.empty((0, 6)), np.empty((0, 6)), 1., terms)]
+                    print(f'Individual observation: tilt {np.degrees(tilt):g} deg, back {back*1000:g} mm; '
+                          f'{len(attempts)} view candidates tested', flush=True)
+                    break
+                if plans:
+                    break
             self.diagnostics[label] = dict(mode='normal_frontal_observation', measured_points=len(points),
+                                          observation_attempts=attempts,
                                           failure=None if plans else 'normal_observation_ik')
             self.stats[label] = self.diagnostics[label]
             return plans

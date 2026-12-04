@@ -289,6 +289,7 @@ class Worker(InventoryCheck, GraspDetector):
             if pid not in self.products:
                 return bgr, self.skip(job, 'not a robot product')
             self.feedback(job, 'preparing_place')
+            print(f'Pick {pid}: preparing basket space before category detection', flush=True)
             reply = self.call(self.prepare_client, self.PreparePlace.Request(
                 order_id=job.goal.order_id, product_id=pid, new_bag=job.goal.new_bag and not job.prepared),
                 self.args.place_timeout)

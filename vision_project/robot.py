@@ -452,6 +452,7 @@ class ObservationRobot:
         direction = desired[:3, 2]
         near = np.linalg.norm(center-desired[:3, 3])
         far = max(near, np.linalg.norm(center-current[:3, 3]))
+        failures = dict(controller_ik=0, joint_limits=0, collision=0)
         for distance in np.unique(np.r_[np.arange(near, far, .05), far]):
             desired[:3, 3] = center-distance*direction
             tcp = geometry.tcp_for_camera(desired)
@@ -460,14 +461,25 @@ class ObservationRobot:
                 try:
                     response = self.call('motion/ikin', self.srv.Ikin.Request(pos=tcp, sol_space=space, ref=0))
                 except RuntimeError:
+                    failures['controller_ik'] += 1
                     continue
-                q = np.array(response.conv_posj)
-                if np.isfinite(q).all() and (validator is None or validator(np.radians(q))):
-                    solutions.append(q)
+                q = np.array(response.conv_posj, float)
+                if q.shape != (6,) or not np.isfinite(q).all():
+                    failures['controller_ik'] += 1
+                    continue
+                if ((q < joint_limits()[:, 0]) | (q > joint_limits()[:, 1])).any():
+                    failures['joint_limits'] += 1
+                    continue
+                if validator is not None and not validator(np.radians(q)):
+                    failures['collision'] += 1
+                    continue
+                solutions.append(q)
             if solutions:
+                print(f'Category approach: distance {distance:.3f} m; {len(solutions)} valid IK solutions; '
+                      f'rejections={failures}', flush=True)
                 self.move(min(solutions, key=lambda q: abs(q-joints).max()))
                 return float(distance)
-        raise RuntimeError('No controller IK solution frames all category instances')
+        raise RuntimeError(f'No controller IK solution frames all category instances: {failures}')
 
 
 # Planning TCP has +x toward the camera, +y along the jaws, +z toward the object.

@@ -157,6 +157,7 @@ class GraspDetector(ObjectDetector):
                 payload.update(ready=False, state=self.state)
             elif self.state == 'select':
                 category = getattr(self, 'pick_category', None)
+                print(f'Pick category selection: {category or "instruction match"}', flush=True)
                 points, corners, scores = (self.pipeline.select_category(category) if category is not None
                                            else self.pipeline.select_category())
                 base_camera = self.pipeline.geometry.base_camera(pose)
@@ -172,9 +173,10 @@ class GraspDetector(ObjectDetector):
                     self.far = self.engine.surfaces([depth], intrinsics, pose, stride=8), base_camera[:3, 3]
                     if not getattr(self.args, 'normal', False):
                         validator = self.engine.observation_validator([depth], intrinsics, pose, joints)
-                options = {'horizontal': True} if (getattr(self.args, 'normal', False) or
-                                                   self.args.grasp_backend == 'foundationpose') else {}
-                distance = self.robot.approach(corners, intrinsics, self.pipeline.geometry, validator, **options)
+                # 범주 접근은 inventory와 같은 시점입니다. 정면 수평 자세는 최종 집기에만 고정합니다.
+                print(f'Pick category approach: {len(points)} measured points; '
+                      f'center {np.round(np.mean(corners, axis=0)*1000, 1).tolist()} mm', flush=True)
+                distance = self.robot.approach(corners, intrinsics, self.pipeline.geometry, validator)
                 print(f'Category {self.pipeline.parent}: observation distance {distance:.3f} m; scores {scores}', flush=True)
                 self.settle_after_motion('fine')
                 return bgr, 'Category approach finished; waiting for a fresh frame'
@@ -228,6 +230,9 @@ class GraspDetector(ObjectDetector):
                     record_context.update(depths=depths, views=views,
                                           orbit_diagnostics=getattr(self.engine, 'orbit_diagnostics', []))
                     self.publish(bgr, empty_payload('planning_grasp' if refining else 'planning_pre_grasp'))
+                    print(f'Pick {"grasp" if refining else "individual observation"} planning: '
+                          f'{getattr(self, "record_product_id", None) or self.pipeline.instruction}; '
+                          f'backend={"normal" if normal else self.args.grasp_backend}', flush=True)
                     record_context['planning_attempted'] = True
                     options = dict(region=self.pipeline.region, far=self.far, observe_only=not refining)
                     if views:
