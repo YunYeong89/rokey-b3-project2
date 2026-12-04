@@ -409,7 +409,11 @@ class PlacePlanner:
                 self.last_contact = scene.contact_details()
                 return False
             moving = np.flatnonzero(scene.carried[0][1])
-            grip = scene.gripper_bodies-{scene.model.body('arm_rg2_base_link').id}
+            # 쥔 상품과 RG2는 상대 자세가 고정됩니다. 카탈로그 근사 형상의 몸통 겹침은 운반 경로 거부 사유로 쓰지 않습니다.
+            # 카메라·브래킷·손목·팔은 gripper_bodies 밖이므로 계속 검사합니다.
+            grip = scene.gripper_bodies
+            if not getattr(self.c, 'allow_held_gripper_contact', True):
+                grip = grip-{scene.model.body('arm_rg2_base_link').id}
             arm = np.flatnonzero(scene.arm_geoms & ~np.isin(scene.model.geom_bodyid, list(grip)))
             contacts, distances = scene.exact_pairs(moving, arm, .001)
             if len(distances) and distances.min() < .001:

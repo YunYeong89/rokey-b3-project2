@@ -143,11 +143,13 @@ class GraspDetector(ObjectDetector):
                 if self.state == 'home_ready':
                     self.publish(bgr, empty_payload('home_ready'))
                 return bgr, f'{self.state}: type an English instruction or request /scan_objects'
-            pose = self.robot.pose()
             intrinsics = self.camera_intrinsics()
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             if self.engine is not None:
                 self.engine.configure(intrinsics, depth.shape, self.pipeline)
+            # 모델 초기화가 오래 걸려도 TCP와 관절값은 바로 이어 읽어 같은 상태끼리 비교합니다.
+            pose = self.robot.pose()
+            if self.engine is not None:
                 joints = np.radians(self.robot.joints())
                 self.robot.validate_model(self.engine.tf, joints, pose)
             if self.state == 'scan':
@@ -297,7 +299,8 @@ class GraspDetector(ObjectDetector):
                 payload['grasp_recording'] = self.grasp_recording
                 payload['orbit_diagnostics'] = getattr(self.engine, 'orbit_diagnostics', [])
             self.publish(bgr, payload)
-            print(f'Detection stopped: {error}', flush=True)
+            print(f'Detection stopped: stage={failed_stage}, '
+                  f'product={getattr(self, "record_product_id", None)}; {error}', flush=True)
             return bgr, str(error)
 
     def get_detections(self, request, response):

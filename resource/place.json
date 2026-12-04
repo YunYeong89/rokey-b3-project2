@@ -72,6 +72,8 @@
   "rim_margin": 10,
   "approach": 100,
   "carry_clearance": 40,
+  "allow_held_gripper_contact": true,
+  "_held_gripper_contact_note": "Transport only: the held product may contact the RG2 fingers and base. The wrist, camera, arm, table, basket walls and other contents remain collision checked. Set allow_held_gripper_contact=false to restore palm rejection.",
   "gripper_length": 237.5,
   "gripper_half_width": 50,
   "gripper_below": 45,

@@ -433,8 +433,20 @@ class ObservationRobot:
             actual[:3, 3] /= 1000
         distance = np.linalg.norm(expected[:3, 3]-actual[:3, 3])
         cosine = (np.trace(expected[:3, :3].T @ actual[:3, :3])-1)/2
-        if distance > .003 or np.arccos(np.clip(cosine, -1, 1)) > np.radians(1):
-            raise RuntimeError('M0609 model and controller TCP disagree; verify GripperDA_v1 (237.5 mm) and joint frames')
+        angle = float(np.degrees(np.arccos(np.clip(cosine, -1, 1))))
+        if not np.isfinite([distance, angle]).all() or distance > .003 or angle > 1.:
+            tcp_name = 'unavailable'
+            try:
+                tcp_name = self.call('tcp/get_current_tcp', self.srv.GetCurrentTcp.Request()).info
+            except (AttributeError, RuntimeError, TimeoutError):
+                pass
+            source = 'controller_fkin' if pose is None else 'current_pose_and_joints'
+            raise RuntimeError(f'M0609 model and controller TCP disagree: source={source}, '
+                               f'position_error={distance*1000:.3f} mm, rotation_error={angle:.3f} deg, '
+                               f'active_tcp={tcp_name}; joints_deg={np.round(np.degrees(joints), 3).tolist()}; '
+                               f'model_tcp_mm_deg={np.round(task_pose(expected), 3).tolist()}; '
+                               f'controller_tcp_mm_deg={np.round(task_pose(actual), 3).tolist()}; '
+                               'verify GripperDA_v1 (237.5 mm) and joint frames')
 
     def validate_plan(self, kinematics, plan):
         path = np.vstack([plan.pre, plan.reach, plan.leave])
