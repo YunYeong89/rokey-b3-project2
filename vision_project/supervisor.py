@@ -36,15 +36,68 @@ class Supervisor:
                             inventory=ActionClient(self.node, InventoryCheck, 'inventory_check', callback_group=group))
         self.node.create_service(RobotCommand, 'supervisor/command', self.command, callback_group=group)
         self.node.create_timer(1., lambda: self.publish(), callback_group=group)
-        self.executor = spin(self.node)
         self.args, self.callback_group, self.robot = args, group, None
+        self.emergency, self.emergency_at, self.gates = {}, 0., {}
+        if args.emergency:
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+            qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.emergency_sub = self.node.create_subscription(String, 'emergency/status', self.emergency_status,
+                                                               qos, callback_group=group)
+            self.gates_sub = self.node.create_subscription(String, 'emergency/gates', self.gate_status, 10,
+                                                           callback_group=group)
+            self.emergency_ack = self.node.create_publisher(String, 'emergency/supervisor_ack', 10)
+            self.emergency_timer = self.node.create_timer(.1, self.acknowledge_emergency, callback_group=group)
+        self.executor = spin(self.node)
         Thread(target=self.start, daemon=True).start()
+
+    def emergency_status(self, message):
+        try:
+            status = json.loads(message.data)
+            if not isinstance(status, dict) or status.get('protocol') != 1:
+                return
+        except (ValueError, TypeError):
+            return
+        with self.lock:
+            self.emergency, self.emergency_at = status, time.monotonic()
+            if (self.job or {}).get('kind') == 'order' and self.state in ('busy', 'paused_safety'):
+                state = 'paused_safety' if status.get('block_motion') else 'busy'
+                changed = state != self.state
+                self.state = state
+                self.message = status.get('reason', '') if self.state == 'paused_safety' else ''
+                if changed:
+                    self.publish()
+
+    def gate_status(self, message):
+        try:
+            status = json.loads(message.data)
+            if not isinstance(status, dict) or status.get('protocol') != 1:
+                return
+            role = status.get('role')
+            if role not in ('supervisor', 'worker', 'place'):
+                return
+        except (ValueError, TypeError):
+            return
+        with self.lock:
+            self.gates[role] = status, time.monotonic()
+
+    def acknowledge_emergency(self):
+        with self.lock:
+            now, pause_id = time.monotonic(), self.emergency.get('pause_id')
+            participants = [self.gates.get(role, ({}, 0.)) for role in ('supervisor', 'worker', 'place')]
+            ready = all(now-received <= .6 and gate.get('ready') is True for gate, received in participants)
+            closed = bool(ready and pause_id and all(gate.get('pause_id') == pause_id and
+                          gate.get('gates_closed') and gate.get('timers_frozen') for gate, _ in participants))
+            data = dict(protocol=1, ready=ready, pause_id=pause_id,
+                        gates_closed=closed, timers_frozen=closed)
+        self.emergency_ack.publish(String(data=json.dumps(data)))
 
     def start(self, release=False):
         try:
             if self.robot is None:
                 self.robot = ObservationRobot(self.node, self.callback_group, self.args.robot_namespace,
-                                              self.args.motion_timeout)  # tool/TCP 설정
+                                              self.args.motion_timeout, emergency=self.args.emergency,
+                                              role='supervisor')  # tool/TCP 설정
             if release:
                 self.open_gripper()
             self.robot.move(HOME_J)
@@ -82,6 +135,11 @@ class Supervisor:
             elif command in self.actions:
                 if self.state != 'idle':
                     response.accepted, response.message = False, f'busy: robot {self.state}'
+                elif command == 'order' and self.args.emergency and not (
+                        time.monotonic()-self.emergency_at <= .5 and self.emergency.get('ready') and
+                        self.emergency.get('proximity_state') == 'CLEAR' and
+                        not self.emergency.get('block_motion')):
+                    response.accepted, response.message = False, 'hand monitor is not ready or hand clearance is pending'
                 else:
                     ids = [str(pid) for pid in payload.get('product_ids', [])]
                     if command == 'order':
@@ -114,6 +172,12 @@ class Supervisor:
                 for name, value in ((name, getattr(message, name)) for name in message.get_fields_and_field_types())}
 
     def finish(self, result, holding=None):
+        try:
+            self.robot.gate.wait()
+        except RuntimeError as error:
+            self.publish('result', result=dict(result, success=False, message=str(error)))
+            self.job = None
+            return self.set_state('error', str(error))
         holding = bool(result.get('holding')) if holding is None else holding
         self.publish('result', result=result)
         job, self.job = self.job, None
@@ -131,7 +195,8 @@ class Supervisor:
         from vision_project.onrobot import RG
         rg = RG('rg2', self.args.gripper_ip, self.args.gripper_port)
         try:
-            rg.move_gripper(rg.max_width)
+            with self.robot.gate.command():
+                rg.move_gripper(rg.max_width)
             time.sleep(2.)
         finally:
             rg.close_connection()
@@ -141,6 +206,7 @@ def main():
     parser = argparse.ArgumentParser(description='Robot state supervisor: HOME_J idle pose and worker action dispatch.')
     parser.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')
     parser.add_argument('--motion-timeout', type=float, default=120.)
+    parser.add_argument('--emergency', action='store_true', help='Integrate the hand monitor with worker/place motion gates.')
     parser.add_argument('--gripper-ip', default='192.168.1.1')
     parser.add_argument('--gripper-port', type=int, default=502)
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])

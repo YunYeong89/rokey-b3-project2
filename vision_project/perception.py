@@ -544,6 +544,7 @@ def create_parser():
                         help='Robot detection node: home -> local scan pose -> category approach -> stage 2.')
     parser.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')
     parser.add_argument('--motion-timeout', type=float, default=120)
+    parser.add_argument('--emergency', action='store_true', help='Use the hand-monitor motion gate and pause-aware waits.')
     parser.add_argument('--observe-speed', type=float, default=3.,
                         help='time scale of the move to the frontal observation pose (vel x s, acc x s^2)')
     parser.add_argument('--grip-squeeze', type=float, default=20.,

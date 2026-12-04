@@ -824,7 +824,8 @@ class Place:
         self.executor = spin(self.node)
         # 상품 운반 속도는 place에서 선택하고, 빈 손 탐색은 기본 속도를 사용합니다.
         self.robot = ObservationRobot(self.node, group, args.robot_namespace, args.motion_timeout,
-                                      velocity=NORMAL_VELOCITY, acceleration=NORMAL_ACC, configure=False)
+                                      velocity=NORMAL_VELOCITY, acceleration=NORMAL_ACC, configure=False,
+                                      emergency=args.emergency, role='place')
         self.RobotCommand = RobotCommand
         self.locate_client = self.node.create_client(RobotCommand, 'place/locate', callback_group=group)
         self.geometry = CameraGeometry(calibration.load())
@@ -1118,8 +1119,9 @@ class Place:
             from vision_project.realsense import RosCamera
             self.camera = RosCamera()
         after = self.node.get_clock().now().nanoseconds+int(self.config.settle*1e9)
-        deadline, frames = time.monotonic()+10., []
+        deadline, frames = self.robot.gate.clock()+10., []
         while len(frames) < max(int(self.config.basket_frames), 1):  # 연속 basket_frames 장의 픽셀별 가운뎃값
+            self.robot.gate.wait()
             try:
                 _, stamp, (bgr, depth) = self.camera.read(timeout=1.)
                 if stamp >= after:
@@ -1127,7 +1129,7 @@ class Place:
                     after = stamp+1
             except TimeoutError:
                 pass
-            if time.monotonic() > deadline:
+            if self.robot.gate.clock() > deadline:
                 raise TimeoutError('No fresh RGB-D frames at the bag view pose')
         depth = merge_depth(frames, self.config.basket_min_valid) if len(frames) > 1 else frames[0]
         pose, k = self.robot.pose(), self.camera.intrinsics
@@ -1171,11 +1173,14 @@ class Place:
             config['view_joints'] = None
         request = self.RobotCommand.Request(command='locate_basket', payload=json.dumps(config))
         future = self.locate_client.call_async(request)
-        deadline = time.monotonic()+self.args.motion_timeout
+        self.robot.gate.wait()
+        deadline = self.robot.gate.clock()+self.args.motion_timeout
         while not future.done():
-            if time.monotonic() > deadline:
+            self.robot.gate.wait()
+            if self.robot.gate.clock() > deadline:
                 raise TimeoutError('Basket localization timed out')
             time.sleep(.02)
+        self.robot.gate.wait()
         response = future.result()
         if response is None or not response.accepted:
             raise ValueError(f'Basket localization failed: {response.message if response else "empty reply"}')
@@ -1325,8 +1330,9 @@ class Place:
             from vision_project.realsense import RosCamera
             self.camera = RosCamera()
         after = self.node.get_clock().now().nanoseconds+int(self.config.settle*1e9)
-        deadline = time.monotonic()+10.
+        deadline = self.robot.gate.clock()+10.
         while True:
+            self.robot.gate.wait()
             if self.photo_abort.is_set():
                 raise RuntimeError('canceled')
             try:
@@ -1335,7 +1341,7 @@ class Place:
                     return frame
             except TimeoutError:
                 pass
-            if time.monotonic() > deadline:
+            if self.robot.gate.clock() > deadline:
                 raise TimeoutError('No fresh RGB-D frame at the view pose')
 
     def view_points(self, depth, pose):
@@ -1691,12 +1697,14 @@ class Place:
             raise RuntimeError('canceled before moving')
         self.planner.execute(self.robot, path)
 
-    @staticmethod
-    def wait_rg(rg, timeout=5.):
+    def wait_rg(self, rg, timeout=5.):
         time.sleep(.5)
-        deadline = time.monotonic()+timeout
-        while rg.status_word() & 1:  # bit 0: motion ongoing
-            if time.monotonic() > deadline:
+        deadline = self.robot.gate.clock()+timeout
+        while True:
+            self.robot.gate.wait()
+            if not rg.status_word() & 1:
+                return
+            if self.robot.gate.clock() > deadline:
                 raise TimeoutError('RG2 did not finish its command')
             time.sleep(.1)
 
@@ -1705,10 +1713,11 @@ class Place:
         from vision_project.onrobot import RG
         rg = RG('rg2', self.args.gripper_ip, self.args.gripper_port)
         try:
-            if width is None:
-                rg.close_gripper()
-            else:
-                rg.move_gripper(int(min(rg.max_width, width*10)))
+            with self.robot.gate.command():
+                if width is None:
+                    rg.close_gripper()
+                else:
+                    rg.move_gripper(int(min(rg.max_width, width*10)))
             self.wait_rg(rg)
         finally:
             rg.close_connection()
@@ -1735,14 +1744,16 @@ class Place:
             if planned_width is not None and target > planned_width+.1 and box_mode(self.config):
                 if not self.planner.hand_fits(pose, target, held):
                     raise RuntimeError('RG2 release width changed; no wall-clear opening at the release pose')
-            rg.move_gripper(int(target*10))
+            with self.robot.gate.command():
+                rg.move_gripper(int(target*10))
             self.wait_rg(rg)
             opened = rg.get_width_with_offset()
             if opened < min(held+2., target-3.):
                 if pose is not None and box_mode(self.config) and not self.planner.hand_fits(pose, rg.max_width/10, opened):
                     raise RuntimeError('RG2 did not open; a full opening would contact the box walls')
                 print(f'RG2 did not open to {target:.0f} mm ({held:.0f} -> {opened:.0f} mm); opening fully', flush=True)
-                rg.open_gripper()
+                with self.robot.gate.command():
+                    rg.open_gripper()
                 self.wait_rg(rg)
                 opened = rg.get_width_with_offset()
             if opened < min(held+2., target-3.):
@@ -1773,6 +1784,7 @@ def main():
     parser.add_argument('--config', type=Path, help='Placement JSON merged last (robot.launch.py sim:=true: place_sim.json).')
     parser.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')
     parser.add_argument('--motion-timeout', type=float, default=120.)
+    parser.add_argument('--emergency', action='store_true', help='Use the hand-monitor motion gate and pause-aware waits.')
     parser.add_argument('--gripper-ip', default='192.168.1.1')
     parser.add_argument('--gripper-port', type=int, default=502)
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])

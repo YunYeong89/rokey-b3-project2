@@ -259,9 +259,9 @@ class JointHistory:
 
 
 class ObservationRobot:
-    """Synchronous M0609 services: observation poses, FK checks and planned joint paths."""
+    """Blocking motion interface, with asynchronous controller calls when emergency integration is enabled."""
     def __init__(self, node, group, namespace='/dsr01/dsr_controller2/', motion_timeout=120.,
-                 velocity=VELOCITY, acceleration=ACC, configure=True):
+                 velocity=VELOCITY, acceleration=ACC, configure=True, emergency=False, role=None):
         """configure: 시작 시 tool/TCP 설정 (여러 노드가 함께 뜨면 supervisor 하나만 — 움직이는 중에는 설정 불가)."""
         from dsr_msgs2 import srv
         from vision_project import calibration
@@ -269,6 +269,8 @@ class ObservationRobot:
         self.namespace = namespace.rstrip('/')+'/'
         self.motion_timeout = motion_timeout
         self.velocity, self.acceleration = float(velocity), float(acceleration)
+        from vision_project.motion_gate import MotionGate
+        self.gate = MotionGate(node, group, emergency, role)
         self.clients = {}
         for name, kind in (('aux_control/get_current_posx', srv.GetCurrentPosx),
                            ('aux_control/get_current_posj', srv.GetCurrentPosj),
@@ -314,6 +316,12 @@ class ObservationRobot:
             self.set_mode(1)
 
     def call(self, name, request, timeout=3.):
+        if name.startswith('motion/move_') and name != 'motion/move_stop':
+            with self.gate.command():
+                return self.controller_call(name, request, timeout)
+        return self.controller_call(name, request, timeout)
+
+    def controller_call(self, name, request, timeout):
         client = self.clients[name]
         if not client.wait_for_service(timeout_sec=timeout):
             raise TimeoutError(f'Controller service unavailable: {self.namespace+name}')
@@ -340,14 +348,48 @@ class ObservationRobot:
         check_joint_limits(joints, 'move_joint')
         request = self.srv.MoveJoint.Request(pos=list(map(float, joints)), vel=self.velocity*speed,
                                              acc=self.acceleration*speed**2, mode=0, sync_type=0, radius=0.)
-        self.call('motion/move_joint', request, timeout=self.motion_timeout)
+        if self.gate.enabled:
+            self.interruptible_motion('motion/move_joint', request, joints)
+        else:
+            self.call('motion/move_joint', request, timeout=self.motion_timeout)
 
     def move_line(self, pose):
         """Straight TCP move to a controller pose (mm, ZYZ deg); the controller can stop short near singularities."""
         request = self.srv.MoveLine.Request(pos=list(map(float, pose)), vel=list(LINE_VELOCITY), acc=list(LINE_ACC),
                                             time=0., radius=0., ref=0, mode=0, blend_type=0, sync_type=0)
-        self.call('motion/move_line', request, timeout=self.motion_timeout)
+        if self.gate.enabled:
+            self.interruptible_motion('motion/move_line', request)
+        else:
+            self.call('motion/move_line', request, timeout=self.motion_timeout)
         self.reached(pose, REACHED)
+
+    def interruptible_motion(self, name, request, target=None):
+        """컨트롤러 콜백을 점유하지 않고, pause/resume을 허용하면서 같은 이동의 완료를 기다립니다."""
+        self.gate.wait()
+        request.sync_type = 1
+        started = self.gate.clock()
+        moving, idle_since = False, None
+        try:
+            response = self.call(name, request)
+            while True:
+                self.gate.wait()
+                status = self.call('motion/check_motion', self.srv.CheckMotion.Request()).status
+                self.gate.wait()  # 조회 중 pause가 발생했으면 완료로 오인하지 않습니다.
+                elapsed = self.gate.clock()-started
+                moving = moving or status != 0
+                idle_since = (elapsed if idle_since is None else idle_since) if status == 0 else None
+                # pause 응답과 emergency 상태 메시지의 수신 순서가 달라도 정지를 완료로 오인하지 않습니다.
+                if idle_since is not None and elapsed-idle_since >= .15 and (moving or elapsed >= .5):
+                    if target is not None and np.max(np.abs(self.joints()-target)) > 1.:
+                        raise RuntimeError(f'{name} stopped before its joint target; not advancing')
+                    self.gate.wait()
+                    return response
+                if elapsed >= self.motion_timeout:
+                    raise TimeoutError(f'Controller motion timed out: {name}')
+                time.sleep(.02)
+        except BaseException:
+            self.stop_motion()
+            raise
 
     def reached(self, pose, tolerance):
         error = np.abs(np.subtract(self.pose()[:3], pose[:3])).max()
@@ -396,10 +438,10 @@ class ObservationRobot:
         if len(path) == 1:
             return self.move(np.degrees(path[0]), speed)
         future = self.start_spline(path, speed)
-        deadline = time.monotonic()+self.motion_timeout
+        deadline = self.gate.clock()+self.motion_timeout
         try:
             while not future.done():
-                if time.monotonic() >= deadline:
+                if self.gate.clock() >= deadline:
                     raise TimeoutError('Controller joint spline timed out')
                 time.sleep(.005)
             self.finish_spline(future)
@@ -409,7 +451,7 @@ class ObservationRobot:
             raise
 
     def start_spline(self, radians, speed=1.):
-        """One controller spline; the service completes at the end while RGB-D processing continues."""
+        """One controller spline; the returned future completes at the end while RGB-D processing continues."""
         from std_msgs.msg import Float64MultiArray
         path = np.asarray(radians, float).reshape(-1, 6)
         if not 2 <= len(path) <= 100 or not np.isfinite(path).all():
@@ -422,6 +464,19 @@ class ObservationRobot:
         request = self.srv.MoveSplineJoint.Request(
             pos=[Float64MultiArray(data=row.tolist()) for row in np.degrees(path)], pos_cnt=len(path),
             vel=[self.velocity*speed]*6, acc=[self.acceleration*speed**2]*6, time=0., mode=0, sync_type=0)
+        self.gate.wait()
+        if self.gate.enabled:
+            # 외부 호출자는 기존과 같이 실제 경로가 끝났을 때 완료되는 Future를 받습니다.
+            from rclpy.task import Future
+            completed = Future()
+            def execute():
+                try:
+                    completed.set_result(self.interruptible_motion('motion/move_spline_joint', request,
+                                                                   np.degrees(path[-1])))
+                except BaseException as error:
+                    completed.set_exception(error)
+            Thread(target=execute, name='interruptible-spline', daemon=True).start()
+            return completed
         return client.call_async(request)
 
     def finish_spline(self, future):

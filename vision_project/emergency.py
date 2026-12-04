@@ -4,7 +4,7 @@
     ros2 run vision_project emergency
 접근 로그 검증 (제어 서비스 클라이언트도 생성하지 않음):
     ros2 run vision_project emergency --log-only
-    주문·supervisor ACK 없이도 접근/이탈/입력 불량을 로그로 확인합니다.
+    주문·supervisor ACK 없이도 정지 거리 진입 시 한 번만 로그를 출력합니다.
 제어 연동 후:
     ros2 run vision_project emergency --control
 
@@ -14,7 +14,7 @@ mediapipe가 별도로 필요합니다. 모델은 model/hand_skeleton/download_w
 기존 카메라 토픽을 구독하며 MuJoCo FK만 사용합니다. IK나 이동 경로를 다시 계산하지 않습니다.
 로봇 충돌 형상의 보수적인 OBB와 손가락 선분·손바닥 사이의 최소거리를 사용합니다.
 
-단일 파일 추가 단계의 연동 계약 (std_msgs/String JSON):
+연동 계약 (std_msgs/String JSON):
   /robot_state: 기존 supervisor 상태. job.kind == 'order'일 때 제어합니다.
   /emergency/status: ready, would_pause, block_motion, pause_id, pause_elapsed_s,
       paused_total_s, distance_mm, reason. supervisor는 작업을 취소하지 않고 paused_safety로 유지해야 합니다.
@@ -32,7 +32,7 @@ mediapipe가 별도로 필요합니다. 모델은 model/hand_skeleton/download_w
 150 mm 이내에서 pause, 200 mm 밖으로 물러난 것이 확인된 뒤 1초 동안 안전하면 resume합니다.
 가까웠던 손이 가려져 사라지거나 깊이를 잃으면 자동 재개하지 않습니다.
 일시정지 거리는 요청 기준이며 제동거리 보장이 아닙니다. 안전 인증 비상정지 회로의 대체가 아닙니다.
-기존 supervisor/robot/worker/place, launch 및 설치 설정은 이 파일에서 수정하지 않습니다.
+robot.launch.py는 기본적으로 supervisor/worker/place의 게이트와 함께 --control로 실행합니다.
 """
 
 import argparse
@@ -190,7 +190,7 @@ class Emergency(Node):
         self.state, self.reason, self.pending = 'monitoring', 'Starting', None
         self.pause_id, self.pause_job, self.pause_started = None, None, None
         self.pause_confirmed, self.armed_once, self.paused_total = False, False, 0.
-        self.last_proximity_state, self.last_proximity_log = None, 0.
+        self.last_near = False
         self.group = ReentrantCallbackGroup()
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                          durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -214,10 +214,6 @@ class Emergency(Node):
         self.timer = self.create_timer(.05, self.tick, callback_group=self.group)
         self.thread = Thread(target=self.inference, name='hand-proximity-inference', daemon=True)
         self.thread.start()
-        if args.log_only:
-            self.get_logger().info('Emergency LOG ONLY mode: all controller requests disabled; proximity logging enabled')
-        else:
-            self.get_logger().info('Emergency monitor started; control requires --control and supervisor integration ACK')
 
     def receive(self, name, message):
         try:
@@ -319,7 +315,7 @@ class Emergency(Node):
         if self.args.control and self.pause_id and self.motion_clients['stop'].service_is_ready():
             self.request('stop')
 
-    def poll(self, safe_to_resume):
+    def poll(self, safe_to_resume, resume_clear):
         if self.pending is None:
             return
         kind, future, started = self.pending
@@ -341,7 +337,8 @@ class Emergency(Node):
                     self.state = 'resuming'
                     self.request('resume')
             elif kind == 'resume':
-                if not safe_to_resume:
+                # 재개 RPC 직후 관절이 움직이는 것은 정상이며 정지 확인을 다시 요구하지 않습니다.
+                if not resume_clear:
                     raise RuntimeError('Safety condition changed while resume was pending')
                 self.paused_total += time.monotonic()-self.pause_started
                 self.pause_id, self.pause_job, self.pause_started = None, None, None
@@ -388,44 +385,48 @@ class Emergency(Node):
                 proximity_state = 'HAND_LOST_NEAR_ROBOT' if not reading.hands else 'RETREAT_REQUIRED'
             else:
                 proximity_state = 'CLEAR' if clear_stable else 'CLEAR_PENDING'
-            # 주문 중이 아니어도 거리 계산을 확인하며, 20 Hz 전체를 콘솔에 출력하지 않습니다.
-            if self.args.log_only and (proximity_state != self.last_proximity_state or
-                                      now-self.last_proximity_log >= self.args.log_interval):
-                distance_text = f'{reading.distance*1000:.1f} mm' if healthy and reading.distance is not None else 'unavailable'
+            if self.args.log_only and healthy and near and not self.last_near:
                 self.get_logger().info(
-                    f'[LOG ONLY] {proximity_state}: distance={distance_text}, '
-                    f'stop={self.args.stop_mm:g} mm, resume={self.args.resume_mm:g} mm, '
-                    f'closest={reading.closest_body or "none"}, hands={len(reading.hands)}, '
-                    f'order_active={active}; sample={reading.reason}; robot commands disabled')
-                self.last_proximity_state, self.last_proximity_log = proximity_state, now
-            stopped = self.stopped_since is not None and now-self.stopped_since >= self.args.stop_confirm_seconds
+                    f'[LOG ONLY] Would pause: hand distance={reading.distance*1000:.1f} mm, '
+                    f'closest={reading.closest_body or "none"}; robot commands disabled')
+            if healthy:
+                self.last_near = bool(near or self.need_retreat)
+            stopped = (now-self.joints_at <= self.args.watchdog and self.stopped_since is not None and
+                       now-self.stopped_since >= self.args.stop_confirm_seconds)
             gates = (integration and self.ack.get('pause_id') == self.pause_id and
                      self.ack.get('gates_closed') is True and self.ack.get('timers_frozen') is True)
             same_job = supervisor_fresh and active and job_key == self.pause_job
             allowed_state = self.supervisor.get('state') in ('busy', 'pausing', 'paused_safety', 'resuming')
-            safe_to_resume = bool(same_job and allowed_state and clear_stable and gates and stopped and services)
+            resume_clear = bool(same_job and allowed_state and clear_stable and gates and services)
+            safe_to_resume = bool(resume_clear and stopped)
             if self.state != 'fault':
                 if self.pause_id and supervisor_fresh and (not same_job or not allowed_state):
                     self.fault('Supervisor job/state changed while paused; automatic resume is forbidden')
                 elif self.state == 'resuming' and (not healthy or near):
                     self.fault('Hand returned or perception failed while resume was pending')
-            self.poll(safe_to_resume)
+            self.poll(safe_to_resume, resume_clear)
             hazard = near or not healthy or not supervisor_fresh or not integration
             if self.state != 'fault' and self.args.control and self.armed_once:
                 if active and hazard and self.pause_id is None:
                     self.pause_id, self.pause_job, self.pause_started = uuid4().hex, job_key, now
                     self.pause_confirmed, self.state = False, 'pausing'
                     self.reason = 'Hand within stop distance' if near else 'Perception or integration heartbeat unavailable'
+                    distance_text = 'unavailable' if reading.distance is None else f'{reading.distance*1000:.1f} mm'
+                    self.get_logger().warning(f'Pausing pickplace: {self.reason}; distance={distance_text}, '
+                                              f'closest={reading.closest_body or "none"}')
                     if self.motion_clients['pause'].service_is_ready():
                         self.request('pause')
                     else:
                         self.fault('Pause service unavailable')
-                elif self.pause_id and self.pause_confirmed and stopped and healthy:
+                elif self.pause_id and self.pause_confirmed and stopped:
                     if self.state == 'pausing':
                         self.state = 'paused_safety'
                     if self.state == 'paused_safety' and safe_to_resume and self.pending is None:
                         self.reason = 'Safety clearance confirmed; checking controller state'
                         self.request('check')
+                elif (self.state == 'pausing' and self.pause_confirmed and
+                      now-self.pause_started > self.args.rpc_timeout):
+                    self.fault('Robot did not stop after pause acknowledgement')
             if not self.pause_id and self.state != 'fault':
                 self.state = 'monitoring' if not self.args.control else ('running' if ready else 'not_armed')
                 self.reason = reading.reason if healthy else 'RGB-D, depth, inference or joint states unavailable'
@@ -462,7 +463,6 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--control', action='store_true', help='Enable controller calls only after supervisor integration ACK.')
     mode.add_argument('--log-only', action='store_true', help='Log proximity without any controller clients or motion requests.')
-    parser.add_argument('--log-interval', type=float, default=1., help='Seconds between repeated proximity logs; transitions log immediately.')
     parser.add_argument('--hz', type=float, default=20.)
     parser.add_argument('--stop-mm', type=float, default=150.)
     parser.add_argument('--resume-mm', type=float, default=200.)
@@ -481,7 +481,7 @@ def main():
         parser.error(f'Hand model not found: {args.hand_model}. '
                      f'Download it with: bash "{model_folder / "download_weights.sh"}", '
                      'or specify an existing model with --hand-model.')
-    positive = (args.hz, args.stop_mm, args.resume_mm, args.clear_seconds, args.watchdog, args.log_interval,
+    positive = (args.hz, args.stop_mm, args.resume_mm, args.clear_seconds, args.watchdog,
                 args.supervisor_timeout, args.integration_timeout, args.rpc_timeout,
                 args.stop_velocity_deg_s, args.stop_confirm_seconds)
     if not np.isfinite(positive).all() or min(positive) <= 0 or args.resume_mm <= args.stop_mm:

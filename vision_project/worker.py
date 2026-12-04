@@ -136,15 +136,16 @@ class Worker(InventoryCheck, GraspDetector):
 
     def fresh_frame(self, after, timeout=10.):
         """(stamp, BGR, depth) of the first RGB-D frame stamped at or after `after` (ns)"""
-        deadline = time.monotonic()+timeout
+        deadline = self.robot.gate.clock()+timeout
         while True:
+            self.robot.gate.wait()
             try:
                 _, stamp, (bgr, depth) = self.source.read(timeout=1.)
                 if stamp >= after:
                     return stamp, bgr, depth
             except TimeoutError:
                 pass
-            if time.monotonic() > deadline:
+            if self.robot.gate.clock() > deadline:
                 raise TimeoutError('No fresh RGB-D frame for basket localization')
             time.sleep(.01)
 
@@ -256,6 +257,7 @@ class Worker(InventoryCheck, GraspDetector):
         if job is None:
             return frame[0], 'Idle at HOME_J: waiting for an action goal'
         try:
+            self.robot.gate.wait()
             if job.kind == 'inventory':
                 overlay, status = self.inventory_step(frame)
                 if self.state == 'inventory_done':
@@ -325,6 +327,7 @@ class Worker(InventoryCheck, GraspDetector):
         if not self.photo_client.service_is_ready():
             print('Worker photo skipped: /place/photo unavailable', flush=True)
             return True
+        self.robot.gate.wait()
         oid = int(job.goal.order_id)
         future = self.photo_client.call_async(self.RobotCommand.Request(command='photo', order_id=oid))
         if self.wait_future(future, self.args.photo_timeout):
@@ -336,7 +339,7 @@ class Worker(InventoryCheck, GraspDetector):
                 print(f'Worker photo response failed: {error}', flush=True)
                 return False
         print(f'Worker photo timed out after {self.args.photo_timeout:g} s: canceling the place motion', flush=True)
-        deadline = time.monotonic()+self.args.photo_stop_timeout
+        deadline = self.robot.gate.clock()+self.args.photo_stop_timeout
         try:
             if self.photo_cancel_client.service_is_ready():
                 reply = self.call(self.photo_cancel_client,
@@ -350,7 +353,7 @@ class Worker(InventoryCheck, GraspDetector):
             self.robot.stop_motion()  # place 노드가 응답하지 않아도 컨트롤러는 멈추게
         except Exception as error:
             print(f'Worker move_stop: {error}', flush=True)
-        if not self.wait_future(future, max(deadline-time.monotonic(), 0.)):
+        if not self.wait_future(future, max(deadline-self.robot.gate.clock(), 0.)):
             print('Worker photo: place node did not return after cancel; not moving', flush=True)
             return False
         stopped = self.wait_stopped(deadline)
@@ -358,19 +361,21 @@ class Worker(InventoryCheck, GraspDetector):
               flush=True)
         return stopped
 
-    @staticmethod
-    def wait_future(future, timeout):
-        deadline = time.monotonic()+timeout
+    def wait_future(self, future, timeout):
+        deadline = self.robot.gate.clock()+timeout
         while not future.done():
-            if time.monotonic() > deadline:
+            self.robot.gate.wait()
+            if self.robot.gate.clock() > deadline:
                 return False
             time.sleep(.02)
+        self.robot.gate.wait()
         return True
 
     def wait_stopped(self, deadline, interval=.5, tolerance=.1):
         """컨트롤러 정지 확인: check_motion 0(정지)이 두 번 연속이고 그사이 관절 변화가 tolerance 도 이내"""
         last = None
-        while time.monotonic() < deadline:
+        while self.robot.gate.clock() < deadline:
+            self.robot.gate.wait()
             try:
                 idle = self.robot.call('motion/check_motion', self.robot.srv.CheckMotion.Request()).status == 0
                 joints = np.asarray(self.robot.joints(), float) if idle else None
@@ -472,14 +477,17 @@ class Worker(InventoryCheck, GraspDetector):
         return result.get('message', '')
 
     def call(self, client, request, timeout=120.):
+        self.robot.gate.wait()
         if not client.wait_for_service(timeout_sec=5.):
             raise RuntimeError(f'{client.srv_name} unavailable (is the place node running?)')
         future = client.call_async(request)
-        deadline = time.monotonic()+timeout
+        deadline = self.robot.gate.clock()+timeout
         while not future.done():
-            if time.monotonic() > deadline:
+            self.robot.gate.wait()
+            if self.robot.gate.clock() > deadline:
                 raise TimeoutError(f'{client.srv_name} timed out')
             time.sleep(.02)
+        self.robot.gate.wait()
         return future.result()
 
 

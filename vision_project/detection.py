@@ -59,7 +59,8 @@ class GraspDetector(ObjectDetector):
         frontal = getattr(args, 'normal', False) or args.grasp_backend == 'foundationpose'
         profile = dict(velocity=NORMAL_VELOCITY, acceleration=NORMAL_ACC) if frontal else {}
         self.robot = ObservationRobot(self.node, self.callback_group, args.robot_namespace, args.motion_timeout,
-                                      configure=getattr(args, 'configure_tool', True), **profile)
+                                      configure=getattr(args, 'configure_tool', True),
+                                      emergency=getattr(args, 'emergency', False), role='worker', **profile)
         self.services = [
             self.node.create_service(Trigger, 'get_detections', self.get_detections, callback_group=self.callback_group),
             self.node.create_service(Trigger, 'get_grasp_positions', self.get_positions, callback_group=self.callback_group),
@@ -387,11 +388,12 @@ class GraspDetector(ObjectDetector):
         fusion.add(anchor, self.engine.gripper)
         # Both clocks are ROS header times; no service-receipt timestamps or desired joints are used.
         motion = self.robot.start_spline(path[1:])
-        deadline = time.monotonic()+self.args.motion_timeout
+        deadline = self.robot.gate.clock()+self.args.motion_timeout
         last_camera = anchor.base_camera
         try:
             while not motion.done():
-                if time.monotonic() >= deadline:
+                self.robot.gate.wait()
+                if self.robot.gate.clock() >= deadline:
                     raise TimeoutError('Continuous observation spline timed out')
                 try:
                     _, stamp, (bgr, depth) = self.source.read(timeout=.1)
@@ -467,12 +469,13 @@ class GraspDetector(ObjectDetector):
             self.robot.move_path(path[1:])
             self.settle_after_motion('fine')
             try:
-                deadline = time.monotonic()+self.args.motion_timeout
+                deadline = self.robot.gate.clock()+self.args.motion_timeout
                 while True:
+                    self.robot.gate.wait()
                     _, stamp, (bgr, depth) = self.source.read(timeout=3.)
                     if stamp >= self.fresh_after_ns:
                         break
-                    if time.monotonic() > deadline:
+                    if self.robot.gate.clock() > deadline:
                         raise TimeoutError('No fresh RGB-D after orbit motion')
                 q, live_pose = np.radians(self.robot.joints()), self.robot.pose()
                 self.robot.validate_model(self.engine.tf, q, live_pose)
@@ -527,20 +530,22 @@ class GraspDetector(ObjectDetector):
         from vision_project.onrobot import RG
         if self.rg is None:
             self.rg = RG('rg2', self.args.gripper_ip, self.args.gripper_port)
-        if width is None:
-            self.rg.close_gripper()
-        else:
-            self.rg.move_gripper(int(round(width*10)))
+        with self.robot.gate.command():
+            if width is None:
+                self.rg.close_gripper()
+            else:
+                self.rg.move_gripper(int(round(width*10)))
         self.gripper_closed = width is None if hold is None else hold  # 닫은 뒤에는 쥐고 있다고 봄 (센서 판정 없이)
         time.sleep(.5)
-        deadline = time.monotonic()+5.
+        deadline = self.robot.gate.clock()+5.
         while True:
+            self.robot.gate.wait()
             status = self.rg.status_word()
             if status & 0b1111100:
                 raise RuntimeError(f'RG2 safety status: {status}')
             if not status & 1:  # 너비/물체 감지로 실패 처리하지 않음 (잘못 잡아도 그대로 진행)
                 return
-            if time.monotonic() > deadline:
+            if self.robot.gate.clock() > deadline:
                 raise TimeoutError('RG2 did not finish its command')
             time.sleep(.1)
 
@@ -591,10 +596,12 @@ class GraspDetector(ObjectDetector):
 
     def get_positions(self, request, response):
         requested = time.monotonic()
+        started = self.robot.gate.clock()
         if self.args.grasp and self.state == 'grasp_ready':
             self.commands.put('plan')
         active = ('detecting', 'fine', 'scan', 'select', 'grasp_refine', 'grasp_ready')
-        while not self.stop.is_set() and time.monotonic()-requested < self.args.motion_timeout:
+        while not self.stop.is_set() and self.robot.gate.clock()-started < self.args.motion_timeout:
+            self.robot.gate.wait()
             if self.args.grasp:
                 if self.state in ('error', 'picked', 'home_ready', 'waiting'):
                     break

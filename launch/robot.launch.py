@@ -1,4 +1,4 @@
-"""supervisor, worker(/pick_and_place · /inventory_check), place, bridge를 함께 실행합니다.
+"""supervisor, worker(/pick_and_place · /inventory_check), place, emergency, bridge를 함께 실행합니다.
 
     ros2 launch vision_project robot.launch.py              # 실기 (SAM3.1 기본)
     ros2 launch vision_project robot.launch.py sim:=true    # simulation 브랜치 sim_robot: RG2 127.0.0.1,
@@ -19,6 +19,11 @@ def nodes(context):
     sim = value('sim').lower() in ('true', '1')
     robot = ['--robot-namespace', value('robot_namespace'),
              '--gripper-ip', '127.0.0.1' if sim else value('gripper_ip')]
+    emergency = value('emergency').lower()
+    emergency = ((emergency in ('true', '1') or (emergency == 'auto' and not sim)) and
+                 value('dry_run').lower() not in ('true', '1'))
+    if emergency:
+        robot += ['--emergency']
     place = robot
     if sim:
         from ament_index_python.packages import get_package_share_directory
@@ -43,6 +48,13 @@ def nodes(context):
                Node(executable='worker', arguments=['--headless', '--coarse-backend', value('coarse_backend')]+robot+grasp,
                     **common),
                Node(executable='place', arguments=place, **common)]
+    if emergency:
+        monitor = ['--control', '--robot-namespace', value('robot_namespace'),
+                   '--stop-mm', value('hand_stop_mm'), '--resume-mm', value('hand_resume_mm'),
+                   '--clear-seconds', value('hand_clear_seconds')]
+        if value('hand_model'):
+            monitor += ['--hand-model', value('hand_model')]
+        actions.append(Node(executable='emergency', arguments=monitor, **common))
     if value('bridge').lower() in ('true', '1'):
         actions.append(Node(executable='bridge', **common))
     return actions
@@ -55,6 +67,12 @@ def generate_launch_description():
         DeclareLaunchArgument('observe_speed', default_value='3.0',
                               description='SCAN to frontal observation speed scale (velocity x s, acceleration x s^2).'),
         DeclareLaunchArgument('sim', default_value='false', description='MuJoCo sim_robot: local RG2, simulated box.'),
+        DeclareLaunchArgument('emergency', default_value='auto', choices=['auto', 'true', 'false'],
+                              description='Hand pause/resume integration; auto enables it on the real robot.'),
+        DeclareLaunchArgument('hand_model', default_value='', description='Optional Hand Landmarker model override.'),
+        DeclareLaunchArgument('hand_stop_mm', default_value='150', description='Pause below this hand-to-robot distance.'),
+        DeclareLaunchArgument('hand_resume_mm', default_value='200', description='Hand retreat distance required for resume.'),
+        DeclareLaunchArgument('hand_clear_seconds', default_value='1', description='Stable clearance duration before resume.'),
         DeclareLaunchArgument('bridge', default_value='true', description='Start the web command bridge.'),
         DeclareLaunchArgument('grasp_backend', default_value='foundationpose', choices=['normal', 'mesh', 'foundationpose'],
                               description='FoundationPose + cloud ICP (default), pointcloud mesh ICP, or bounding-box frontal grasp.'),
