@@ -1,5 +1,20 @@
 # Implementation log
 
+## 2026-12-04 — Handoff slot number in the web order status
+
+- User: the JSON sent to the web carries the slot the basket was pushed to as `"slot": <number>`.
+- place: after a successful handoff it publishes `/place/handoff` (std_msgs/String JSON `{"order_id", "slot"}`; slot = handoff_slots label 1 or 2). The PickPlace action result is unchanged (no interface rebuild).
+- bridge: keeps the slot per order and adds `slot` to the final `/order_status` (`done` and `error`); `null` when the basket was not pushed. The place node publishes before it answers /place/photo, so the slot arrives before the worker finishes the order. Not tested (user request).
+
+## 2026-12-04 — Safer basket handoff push motions, level look view, smaller slot ROI
+
+- Report: the move for the sideways push swung the joints so far that the controller went into safety mode. The push went to the start with controller IK (`ik_nearest`: 8 solution spaces, cost = plain sum of joint differences, so a J6 or J4 turn returned on the other side of +-180 could make a wrist flip look cheaper) and a direct move_joint, then pushed with controller move_line (its own IK, no check against limits or singularities).
+- `PlacePlanner.push_path(poses, start)`: the TCP-down pose above the push start is solved on the robot model from the start joints (`solutions`: joint turns chosen nearest the start, no wrist flip), then straight segments (descend, push, retreat, lift) in 5 mm IK steps on that branch. A branch is rejected when a joint comes within `handoff_limit_margin_deg` (10) of the pendant limit, |J3| or |J5| < `handoff_min_bend_deg` (15, elbow / wrist singularity), or a joint turns more than `handoff_max_step_deg` (3) per 5 mm. The least joint travel wins. Slot feasibility (sideways leg from the look pose) and the forward-leg shortening (from HOME +150 mm) use it instead of controller IK.
+- `Place.push(leg, back)`: collision-checked transit to the planned joints above the start (`handoff_speed` 0.7: 21 deg/s, 9.8 deg/s^2), RG2 opening, the planned segments as joint splines (`handoff_push_speed` 0.35: about the former 50 mm/s), collision-checked transit back to HOME +150 mm. A failure mid-push lifts straight up on the model line. Pushes are not collision checked (the fingers touch the basket).
+- `Place.look_joints`: the camera-up J5 tilt is kept, then the camera is rotated about its optical axis so the image width is horizontal (model IK at the same camera position and axis; falls back to the plain tilt). User: the oblique look at the table end looked slightly twisted.
+- Slot ROI = pushed basket footprint + `handoff_roi_margin_mm` (0; was handoff_edge_margin_mm 20). User: the two slot ROIs looked slightly overlapping.
+- `solutions` skips the view_joints seed when it is unset. Not tested (user request); not run on the robot.
+
 ## 2026-12-03 — Save mesh registration visualizations under images
 
 - Changed mesh dry-run/replay's default output from `~/.ros/vision_project/mesh_check/` to the package's `images/mesh_check/<timestamp>/`, following the existing grasp/basket image source-directory convention. Installed-space fallback uses the package share directory. Explicit `--output` / launch `mesh_output` overrides are preserved; generated run contents are ignored by Git.

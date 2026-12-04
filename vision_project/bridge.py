@@ -4,6 +4,7 @@
   order     payload {"items": {상품 id: 개수}, "source": "web" | "voice", "plan": {"pack_ids": [...]}}
             -> 웹이 정한 담는 순서(plan)대로 /pick_and_place. 로봇 상품 표(resource/products.json)에 없는 상품은
                staff_items(직원 준비). 진행 /order_status: checking(대기) -> picking -> done | error
+               done · error에는 "slot": 바구니를 밀어 둔 테이블 끝 칸 번호 (1 · 2, place /place/handoff), 못 밀었으면 null
   inventory -> /inventory_check, 결과 /vision_count {상품 id: 개수} (도달 못 한 상품은 뺌)
   new_bag   다음 주문은 봉투 기록을 비우고 시작 (웹 주문은 늘 새 봉투, voice는 이어 담기) -> /bag_status
   reset · status 는 버퍼를 거치지 않고 바로 supervisor로. 봉투에서 빼기(remove)는 아직 거절 (/bag_status ok false)
@@ -36,9 +37,11 @@ class Bridge:
         self.node = rclpy.create_node('bridge')
         group = ReentrantCallbackGroup()
         self.queue, self.lock, self.sending, self.robot, self.active = deque(), Lock(), False, {}, {}
+        self.slots = {}  # 주문 번호 -> 바구니를 밀어 둔 칸 번호 (place가 사진 뒤 handoff에서 냄)
         self.publishers = {name: self.node.create_publisher(String, name, 10)
                            for name in ('order_status', 'vision_count', 'bag_status')}
         self.node.create_subscription(String, 'robot_state', self.on_state, 10, callback_group=group)
+        self.node.create_subscription(String, 'place/handoff', self.on_handoff, 10, callback_group=group)
         self.node.create_service(RobotCommand, 'robot_command', self.command, callback_group=group)
         self.client = self.node.create_client(RobotCommand, 'supervisor/command', callback_group=group)
         self.node.create_timer(.2, self.dispatch, callback_group=group)
@@ -131,6 +134,10 @@ class Bridge:
             self.report(job, dict(success=False, message=reply.message))
 
     # ------------------------------------------------------------------ supervisor -> 웹 토픽
+    def on_handoff(self, message):
+        data = json.loads(message.data)
+        self.slots[int(data['order_id'])] = int(data['slot'])
+
     def on_state(self, message):
         state = json.loads(message.data)
         self.robot = state
@@ -155,6 +162,7 @@ class Bridge:
         if job['command'] != 'order':
             return
         info = self.active.pop(job['order_id'], job)
+        slot = self.slots.pop(int(job['order_id']), None)
         picked = dict(Counter(result.get('picked', [])))
         skipped = [list(row) for row in zip(result.get('skipped', []), result.get('reasons', []))]
         if result.get('success'):
@@ -162,13 +170,14 @@ class Bridge:
                 f'{pid}({why})' for pid, why in skipped)
             self.send('order_status', dict(order_id=job['order_id'], state='done', done=sum(picked.values()),
                                            total=len(info.get('product_ids', [])), picked=picked,
-                                           staff_items=info.get('staff', {}), skipped=skipped, message=message))
+                                           staff_items=info.get('staff', {}), skipped=skipped, slot=slot,
+                                           message=message))
         else:
             message = result.get('message', '로봇 오류')
             if result.get('holding'):
                 message = f'로봇이 상품을 쥔 채 멈췄어요 — 직원이 받친 뒤 reset 해 주세요 ({message})'
             self.send('order_status', dict(order_id=job['order_id'], state='error', picked=picked, skipped=skipped,
-                                           message=message))
+                                           slot=slot, message=message))
 
 
 def main():
