@@ -1,5 +1,14 @@
 # Implementation log
 
+## 2026-12-04 — Pick retry for products not segmented at the category view; cleaner fallback grasp box
+
+- Report: the inventory check finds pepero, the ordered pick fails with 'Requested object was not segmented at this observation pose' (category view).
+- Same in both: SAM3.1, the product's sam3_prompts ("green pepero"), --sam3-confidence 0.5, the category ROI and the fine crop; per prompt SAM3 results are independent. The difference is the view: the pick approach checks the arm path against the measured shelf (`engine.observation_validator`) and may move farther; the inventory approach does not. User: keep that collision check on the pick approach (briefly removed, restored).
+- `GraspDetector.retry_fine`: if the target is not segmented at the category view, the same frame is detected once more at `--pick-retry-confidence` (0.3), and like the inventory check every other product prompt competes: a target mask is dropped when another prompt claims the same object (IoU >= 0.5) with a higher score. The log prints candidates, kept count and scores. `DetectionPipeline.fine(confidence=)` passes a one-off threshold to SAM3.
+- Report: spam (no mesh, box fallback) gets a too large box, so the frontal mid position is off. The fallback used every masked depth point: OBB center for depth and raw min/max for width/height, so edge pixels with mixed depth, mask bleed onto neighbors/the shelf and reflective spikes grew the box.
+- `grasp.main_surface`: mask eroded 3 px, cut where neighboring depth jumps > 15 mm, largest 4-connected surface kept (the original mask if under 20% remains). `normal_plan` builds its points from it (also face, width, bottom, observation framing). Without an accepted registration the center is `grasp.axis_box`: the box on the grasp axes (across, up, inward) from 2-98 percentiles; height bounds from the same box (`center_source` cleaned_mask_points_frontal_axis_box). Registered meshes keep their full-mesh bounds. The log prints kept / masked pixels.
+- Not tested (user request); not run on the robot.
+
 ## 2026-12-04 — cider and tuna_can out of the inventory check
 
 - User: cider and tuna_can are not used in the demo; leave them out of the inventory results.

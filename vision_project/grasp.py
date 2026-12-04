@@ -15,8 +15,7 @@ from scipy.optimize import least_squares
 from scipy.special import betaln
 from scipy.spatial.transform import Rotation
 
-from vision_project.mesh_grasp import (FoundationPosePipeline, MeshGraspPlanner, MeshPipeline, bounding_box_center,
-                                       mesh_scene)
+from vision_project.mesh_grasp import FoundationPosePipeline, MeshGraspPlanner, MeshPipeline, mesh_scene
 from vision_project.model_loader import load_affordance, load_completion
 from vision_project.robot import CameraGeometry, ModelKinematics, GRIPPER_BASE
 from vision_project.planning import (GraspPlanner, PlanningScene, scene_clouds, geom_points,
@@ -37,6 +36,35 @@ def frontal_center(points, depth_center, inward):
     center += ((lateral.min()+lateral.max())/2-center@across)*across
     center[2] = (points[:, 2].min()+points[:, 2].max())/2
     return center
+
+
+def main_surface(depth, valid, erode=3, jump=.015):
+    """마스크 깊이 중 물체 본체 면만 (정합 없을 때의 상자용): 테두리를 erode px 깎고 (앞 · 뒤 깊이가 섞인 픽셀), 이웃
+    깊이가 jump m 넘게 튀는 곳을 끊어 가장 큰 연결 덩어리만 (번진 마스크 · 뒤 매대 · 반사로 튄 깊이 제외). 남는 것이 원래의
+    20%보다 적으면 원래 마스크"""
+    core = cv2.erode(valid.astype(np.uint8), np.ones((2*erode+1, 2*erode+1), np.uint8)).astype(bool)
+    cut = np.zeros(depth.shape, bool)
+    step = core[:, 1:] & core[:, :-1] & (abs(depth[:, 1:]-depth[:, :-1]) > jump)
+    cut[:, 1:] |= step
+    cut[:, :-1] |= step
+    step = core[1:] & core[:-1] & (abs(depth[1:]-depth[:-1]) > jump)
+    cut[1:] |= step
+    cut[:-1] |= step
+    keep = core & ~cut
+    count, labels = cv2.connectedComponents(keep.astype(np.uint8), connectivity=4)
+    if count > 2:
+        keep = labels == np.bincount(labels[keep], minlength=count)[1:].argmax()+1
+    return keep if keep.sum() >= max(10, .2*valid.sum()) else valid
+
+
+def axis_box(points, inward, percentiles=(2, 98)):
+    """정면 파지 축(가로 · 위 · 안쪽)으로 잰 보이는 점의 상자, 축마다 2 · 98 백분위 (튀는 점 몇 개에 끌리지 않음)
+    -> (중심, (높이 아래, 위))"""
+    inward = np.asarray(inward, float)
+    inward = inward/np.linalg.norm(inward)
+    axes = np.stack([np.cross(inward, UP), UP, inward])
+    low, high = np.percentile(np.asarray(points, float) @ axes.T, percentiles, axis=0)
+    return (low+high)/2 @ axes, (float(low[1]), float(high[1]))
 
 
 @dataclass
@@ -638,12 +666,11 @@ class GraspEngine:
             raise ValueError('Normal grasp needs at least 10 valid masked depth pixels')
         mv, mu = np.nonzero(mask)
         pixel = np.array([(mu.min()+mu.max())/2, (mv.min()+mv.max())/2])
-        points = self.geometry.mask_to_base(depth, valid, intrinsics, pose)
-        center, center_source = bounding_box_center(points)
+        surface = main_surface(depth, valid)
+        points = self.geometry.mask_to_base(depth, surface, intrinsics, pose)
+        print(f'Grasp points: {int(surface.sum())} of {int(valid.sum())} masked depth pixels kept '
+              '(edge 3 px, depth jumps > 15 mm, largest connected surface)', flush=True)
         registered = registration is not None and registration.fit.get('registration_accepted', False)
-        if registered:
-            center = registration.object_pose[:3, 3].copy()
-            center_source = 'registered_full_mesh_center'
         # Axis-aligned frontal grasp: approach along the inward shelf normal (base -y by default), not the camera ray,
         # so the observation view and the pre-grasp sit straight in front of the item on that axis and the entry is
         # a straight move along it.
@@ -653,12 +680,17 @@ class GraspEngine:
             raise ValueError('Normal grasp needs a horizontal shelf normal')
         direction /= np.linalg.norm(direction)
         # Frontal grasp means the midpoint of the silhouette's width/height,
-        # never a mass center or point-density average. Keep the registered/OBB
-        # depth estimate, but derive height from complete base-Z bounds.
-        bounds_points = (np.concatenate([v for v, _ in registration.mesh_parts]) if registered else points)
-        depth_source = center_source
-        center = frontal_center(bounds_points, center, direction)
-        center_source = 'registered_frontal_bounds_midpoint' if registered else 'masked_pointcloud_frontal_bbox_midpoint'
+        # never a mass center or point-density average. Registered: the full mesh center depth and its complete
+        # bounds. Otherwise: the cleaned visible points' box on the grasp axes (2-98 percentiles).
+        if registered:
+            bounds_points = np.concatenate([v for v, _ in registration.mesh_parts])
+            depth_source = 'registered_full_mesh_center'
+            center = frontal_center(bounds_points, registration.object_pose[:3, 3].copy(), direction)
+            center_source = 'registered_frontal_bounds_midpoint'
+            height_bounds = [float(bounds_points[:, 2].min()), float(bounds_points[:, 2].max())]
+        else:
+            center, height_bounds = axis_box(points, direction)
+            center_source = depth_source = 'cleaned_mask_points_frontal_axis_box'
         face = float(np.percentile(points @ direction, 5))
         tcp = np.eye(4)
         tcp[:3, :3] = np.column_stack([UP, np.cross(direction, UP), direction])
@@ -733,7 +765,7 @@ class GraspEngine:
                          observed_center_base_m=center.tolist(),
                          center_source=center_source, pad_center_base_m=pad_center.tolist(),
                          depth_center_source=depth_source, grasp_frontal_center_base_m=center.tolist(),
-                         height_bounds_base_m=[float(bounds_points[:, 2].min()), float(bounds_points[:, 2].max())],
+                         height_bounds_base_m=list(height_bounds),
                          tcp_pad_offset_m=pad_offset, contact_width_m=contact_width,
                          # place 노드용: 손가락이 닫히는 방향(TCP +y)의 마스크 폭, 상품 바닥 높이
                          face_width_m=float(np.ptp(np.percentile(points @ tcp[:3, 1], (2, 98)))),

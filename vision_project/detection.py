@@ -175,6 +175,7 @@ class GraspDetector(ObjectDetector):
                     base_camera = self.pipeline.geometry.base_camera(pose)
                     self.far = self.engine.surfaces([depth], intrinsics, pose, stride=8), base_camera[:3, 3]
                     if not getattr(self.args, 'normal', False):
+                        # 범주로 다가가는 이동 경로가 매대(잰 면)와 부딪히지 않는 시점만
                         validator = self.engine.observation_validator([depth], intrinsics, pose, joints)
                 # 범주 접근은 inventory와 같은 시점입니다. 정면 수평 자세는 최종 집기에만 고정합니다.
                 print(f'Pick category approach: {len(points)} measured points; '
@@ -206,6 +207,8 @@ class GraspDetector(ObjectDetector):
                         [self.target_label], np.array([np.median(depth[mask & (depth > 0)])]), np.ones(1), 'fine')
                 else:
                     result = (self.pipeline.single if self.direct else self.pipeline.fine)(rgb, depth, intrinsics, pose)
+                    if not refining and not self.direct and not len(result.masks):
+                        result = self.retry_fine(rgb, depth, intrinsics, pose)
                 if record_context is not None:
                     record_context['result'] = result
                 payload = self.pipeline.payload(result, depth, intrinsics, pose)
@@ -471,6 +474,30 @@ class GraspDetector(ObjectDetector):
         """Grasp width (mm): the frontal mask width across the jaws minus --grip-squeeze, not a full close."""
         face = plan.terms.get('face_width_m')
         return None if face is None else max(0., min(face, plan.gap)*1000-self.args.grip_squeeze)
+
+    def retry_fine(self, rgb, depth, intrinsics, pose):
+        """범주 시점에서 대상 문구가 SAM3 기준을 못 넘으면 같은 영상으로 한 번 더: --pick-retry-confidence로 낮춰 찾고,
+        재고 확인처럼 다른 상품 문구와 겨뤄 같은 물체(겹침 50% 이상)를 다른 상품이 더 높은 점수로 잡으면 뺌"""
+        from vision_project.perception import same_mask
+        low = float(getattr(self.args, 'pick_retry_confidence', .3))
+        target = self.pipeline.fine(rgb, depth, intrinsics, pose, confidence=low)
+        instruction, keep = self.pipeline.instruction, np.ones(len(target.masks), bool)
+        others = sorted({p for row in getattr(self, 'products', {}).values() for p in row['sam3_prompts']}-{instruction})
+        try:
+            for prompt in others if len(target.masks) else []:
+                self.pipeline.instruction = prompt
+                other = self.pipeline.fine(rgb, depth, intrinsics, pose, confidence=low)
+                for i, (mask, score) in enumerate(zip(target.masks, target.scores)):
+                    if any(s > score and same_mask(mask, m, .5) for m, s in zip(other.masks, other.scores)):
+                        keep[i] = False
+        finally:
+            self.pipeline.instruction = instruction
+        print(f'Pick: "{instruction}" not segmented above the SAM3 threshold; retry at {low:g}: '
+              f'{len(target.masks)} candidate(s), {int(keep.sum())} kept after other product prompts '
+              f'(scores {np.round(target.scores, 3).tolist()})', flush=True)
+        return replace(target, masks=target.masks[keep], boxes=target.boxes[keep], groups=target.groups[keep],
+                       labels=[label for label, k in zip(target.labels, keep) if k], depths=target.depths[keep],
+                       scores=target.scores[keep])
 
     def grip(self, width=None, hold=None):
         # Planning also needs an open gripper at the actual observation pose.

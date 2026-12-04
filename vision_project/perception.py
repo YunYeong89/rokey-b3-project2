@@ -376,7 +376,8 @@ class DetectionPipeline:
         low, high = self.region
         return np.all((points >= low) & (points <= high), axis=1).mean() >= .5
 
-    def fine(self, rgb, depth, intrinsics, pose):
+    def fine(self, rgb, depth, intrinsics, pose, confidence=None):
+        """confidence: SAM3 점수 기준을 이번 한 번만 바꿈 (기본 --sam3-confidence)"""
         if self.region is None:
             raise ValueError('Select and approach a scanned category before stage 2')
         corners = np.array(list(product(*zip(*self.region))))
@@ -393,7 +394,7 @@ class DetectionPipeline:
         if (high > low).all():
             crop = rgb[low[1]:high[1], low[0]:high[0]]
             if self.args.model == 'sam3':
-                raw = self.segmenter.detect(crop, [self.instruction])
+                raw = self.segmenter.detect(crop, [self.instruction], confidence)
                 cut, confidence = raw.masks, raw.scores
             else:
                 cut, _ = self.segmenter(crop)
@@ -530,6 +531,9 @@ def create_parser():
     parser.add_argument('--region-rear', type=float, default=.15)
     parser.add_argument('--sam3-checkpoint', type=Path, default=MODEL_DIR/'sam3/checkpoints/sam3.1_multiplex.pt')
     parser.add_argument('--sam3-confidence', type=float, default=.5)
+    parser.add_argument('--pick-retry-confidence', type=float, default=.3,
+                        help='Ordered pick: SAM3 score threshold of the one retry when the product is not segmented at '
+                             'the category view (other product prompts compete like the inventory check).')
     parser.add_argument('--scan', '--classify', dest='scan', action='store_true',
                         help='Robot detection node: home -> local scan pose -> category approach -> stage 2.')
     parser.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')
