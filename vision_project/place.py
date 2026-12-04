@@ -14,16 +14,16 @@ prepare (HOME_J, 빈 그리퍼): 봉투 촬영 자세에서 깊이 -> 높이 지
 item (HOME_J + 150 mm, 쥔 채): 자리 위 운반 높이(테두리 · 안 물건 위) -> 수직으로 내려 놓는 자세에서 RG2 열기 -> 위로 ->
   출발 자세 (HOME_J를 base Z로 150 mm 올린 자세, robot.home_lift). 자리 위까지의 운반과 복귀는 충돌 검사한 관절
   경로, 밀어 넣는 수직 구간은 검사하지 않음. 동작이 실패하면 그리퍼를 열지 않고 holding.
-photo (/place/photo, RobotCommand, worker가 마지막 상품을 넣은 뒤 한 번): 바구니 중심 연직 상단에서 컬러 1장 ->
+photo (/place/photo, RobotCommand, worker가 마지막 상품을 넣은 뒤 한 번): 바구니 중심 연직 상단에서 컬러 1장
+  (충돌 경로 검사 없이 컨트롤러 IK로 move_joint. IK가 없으면 photo_min_height_mm까지 낮춤) ->
   봉투 부분만 자름 (봉투 사각형 투영, 실패하면 place.json center · size 기준 고정 크기. 화면 전체는 보내지 않음) ->
   JPEG -> /order_photo (sensor_msgs/CompressedImage, header.frame_id = 주문 번호, 웹 손님 화면 '담긴 모습') -> HOME_J.
   촬영 실패는 HOME 복귀 후 주문을 끝내고, 로봇 복귀 실패는 정지 상태로 알립니다. 확인용 images/bag_photo_last.jpg.
   설정은 PHOTO_DEFAULTS (place.json에 같은 이름이 있으면 그 값).
 photo_cancel (/place/photo_cancel, worker가 사진 시간 초과 때): 같은 주문의 진행 중 사진 동작에 move_stop을 보내고
-  다음 move_empty 시작을 막음. 실행 중 경로 내부의 구간별 취소 확인은 기존 구현 그대로입니다.
+  다음 이동 시작을 막음. 실행 중 경로 내부의 구간별 취소 확인은 기존 구현 그대로입니다.
 """
 import argparse
-from copy import copy
 import json
 import math
 import os
@@ -52,6 +52,7 @@ USER_CONFIG = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_proje
 PHOTO_DEFAULTS = dict(
     photo=True,              # false: 사진 안 찍음
     photo_margin_mm=30.,     # 봉투 사각형 둘레 여유 (mm)
+    photo_min_height_mm=350.,  # 연직 촬영이 basket_refine_height_mm에서 닿지 않으면 50 mm씩 낮춰 이 높이까지 시도
     photo_max_fraction=.8,   # 자른 사진은 영상 가로 · 세로의 이 비율 이하 (화면 전체는 보내지 않음)
     photo_max_side=1280,     # JPEG 긴 변 (px)
     photo_quality=80)        # JPEG 품질
@@ -66,13 +67,15 @@ def load_config(extra=None):
     return SimpleNamespace(**{key: value for key, value in config.items() if not key.startswith('_')})
 
 
-def overhead_camera(c):
-    """바구니 중심 바로 위, 광축은 연직 아래, 영상 가로는 바구니 긴 변 방향 (m)."""
+def overhead_camera(c, height=None):
+    """바구니 중심 바로 위, 광축은 연직 아래, 영상 가로는 바구니 긴 변 방향 (m).
+    height: 바닥 위 카메라 높이 mm (기본 basket_refine_height_mm)."""
     a = math.radians(c.yaw)
     camera = np.eye(4)
     camera[:3, 0], camera[:3, 2] = [math.cos(a), math.sin(a), 0.], [0., 0., -1.]
     camera[:3, 1] = np.cross(camera[:3, 2], camera[:3, 0])
-    camera[:3, 3] = np.array([c.center[0], c.center[1], c.center[2]+c.basket_refine_height_mm])/1000
+    height = c.basket_refine_height_mm if height is None else height
+    camera[:3, 3] = np.array([c.center[0], c.center[1], c.center[2]+height])/1000
     return camera
 
 
@@ -1099,7 +1102,6 @@ class Place:
         with self.lock:
             response.accepted, response.message = False, ''
             info = dict(order_id=int(request.order_id), at_home=False)
-            bag = None
             with self.photo_lock:
                 self.photo_order_id = int(request.order_id)
                 self.photo_abort.clear()
@@ -1108,26 +1110,22 @@ class Place:
                     raise ValueError('photo disabled (place.json photo=false)')
                 if self.config.center is None:
                     raise ValueError('bag center unknown')
-                # 마지막 깊이 지도에 방금 놓은 상품까지 합칩니다. 과거 지도 자체는 변경하지 않습니다.
-                previous = getattr(self, 'last_bag', None)
-                bag = copy(previous) if previous is not None else BasketMap(
-                    np.empty((0, 3)), self.config, placed=self.placed)
-                bag.placed = list(self.placed)
-                tops = bag._placed_tops()
-                bag.height = np.maximum(bag.height, tops)
-                bag.occupied = bag.occupied | (tops > 0)
-                bag.unknown = bag.unknown & (tops <= 0)
-                camera = overhead_camera(self.config)
-                solutions = self.planner.solutions(camera, np.radians(self.robot.joints()))
-                for q in solutions:
-                    try:
-                        self.move_empty(np.degrees(q), bag=bag, abort=self.photo_abort)
+                # 사진 자세는 충돌 경로 검사 없이 컨트롤러 IK로 바로 갑니다. 바구니가 멀어 높은 연직 자세에 IK가 없으면
+                # 연직을 유지한 채 50 mm씩 낮춥니다.
+                tf = self.planner.tf
+                top = float(self.config.basket_refine_height_mm)
+                low = min(top, float(self.photo_setting('photo_min_height_mm')))
+                for height in np.arange(top, low-1., -50.):
+                    camera = overhead_camera(self.config, height)
+                    q = self.robot.ik_nearest(tf.controller_pose(camera @ np.linalg.inv(tf.tcp_camera)))
+                    if q is not None:
                         break
-                    except RuntimeError as error:
-                        if not str(error).startswith('No collision-free bag observation/home path:'):
-                            raise
                 else:
-                    raise ValueError('No collision-free photo view vertically above the basket')
+                    raise ValueError(f'No controller IK for a vertical photo view ({top:g}-{low:g} mm above the floor)')
+                if self.photo_abort.is_set():
+                    raise RuntimeError('canceled before moving')
+                self.robot.move(q)
+                info['height_mm'] = round(float(height), 1)
                 if self.camera is None:
                     from vision_project.realsense import RosCamera
                     self.camera = RosCamera()
@@ -1160,7 +1158,7 @@ class Place:
                     response.accepted = False
                     info['canceled'] = True
                 else:
-                    self.move_empty(HOME_J, bag=bag, abort=self.photo_abort)
+                    self.robot.move(HOME_J)
                     info['at_home'] = True
             except Exception as error:
                 response.accepted = False
@@ -1199,7 +1197,8 @@ class Place:
         c = self.config
         h, w = bgr.shape[:2]
         fx, fy, cx, cy = k['fx'], k['fy'], k['ppx'], k['ppy']
-        camera = np.linalg.inv(self.geometry.base_camera(pose))
+        view = self.geometry.base_camera(pose)
+        camera = np.linalg.inv(view)
         limit = np.array([w, h], float)*float(self.photo_setting('photo_max_fraction'))
 
         def pixel(point):
@@ -1230,7 +1229,8 @@ class Place:
                     raise ValueError('center off-image')
             except ValueError:
                 middle = np.array([w/2, h/2])
-            half = (max(c.size)/2+margin)*np.array([fx, fy])/float(c.basket_refine_height_mm)
+            # 낮춘 연직 자세에서도 맞도록 실제 카메라 높이로 크기를 정합니다.
+            half = (max(c.size)/2+margin)*np.array([fx, fy])/max(view[2, 3]*1000-z, 100.)
             half = np.minimum(half, limit/2)
             middle = np.clip(middle, half, np.array([w, h])-half)
             low, high = middle-half, middle+half
