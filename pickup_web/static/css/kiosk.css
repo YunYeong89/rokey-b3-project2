@@ -19,7 +19,14 @@
   h2{margin:0 0 6px;font-size:28px;letter-spacing:-.02em}
   .lead{margin:0 0 16px;font-size:19px;color:var(--muted)}
   .cam{position:relative;flex:1;min-height:0;border-radius:18px;overflow:hidden;background:#1f2a28}
-  video{width:100%;height:100%;object-fit:cover;display:block;transform:scaleX(-1)}  /* 거울처럼 보이게 */
+  video{width:100%;height:100%;object-fit:cover;display:block}
+  video.mirror{transform:scaleX(-1)}  /* 전면 카메라만 거울처럼 (화면만 — QR 인식은 원본 프레임) */
+  .camswitch{position:absolute;right:14px;bottom:14px;z-index:2;border:0;border-radius:99px;padding:12px 18px;font-size:20px;font-weight:800;
+    background:rgba(255,255,255,.9);color:var(--ink);cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+  .camswitch:disabled{opacity:.5;cursor:default}
+  .camnote{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:2;background:rgba(31,42,40,.9);color:#fff;border-radius:14px;
+    padding:10px 18px;font-size:18px;font-weight:700;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90%;text-align:center}
+  .camnote.on{opacity:1}
   .frame{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none}
   .frame i{width:min(52%,52vh);aspect-ratio:1;border:5px solid rgba(255,255,255,.9);border-radius:26px;box-shadow:0 0 0 9999px rgba(0,0,0,.28)}
   .scanline{position:absolute;left:24%;right:24%;height:4px;background:var(--brand-2);border-radius:4px;box-shadow:0 0 14px var(--brand-2);animation:scan 2.2s ease-in-out infinite;top:30%}

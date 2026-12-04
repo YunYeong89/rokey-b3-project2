@@ -24,11 +24,70 @@ fetch("/api/products").then(r => r.json())
   .then(d => { for (const p of d.products) names[p.id] = p })
   .catch(() => {});
 
-/* ---------------- 카메라 */
+/* ---------------- 카메라 (전면 / 후면 전환)
+ * 처음 쪽: URL ?cam=front|back > localStorage(kioskCam) > 전면. facingMode 는 {ideal} 로 요청 → 원하는 쪽이 없으면 있는 카메라로 열림
+ * 카메라가 2개 이상일 때만 "🔄 카메라 전환" (첫 스트림을 연 뒤 enumerateDevices — 권한 전에는 장치 정보가 비어 있을 수 있음)
+ * 화면 거울 반전은 전면일 때만 (CSS video.mirror). QR 인식은 반전 없는 원본 프레임 (detector.detect(video) · drawImage(video))
+ */
+const CAM_KEY = "kioskCam";                                // localStorage: "front" | "back"
+const CAM_FACING = {front: "user", back: "environment"};
+const CAM_NAME = {front: "전면", back: "후면"};
+let camStream = null, camSide = "front", camCount = 0, camSwitching = false, scanning = false;
+
+function camWanted() {
+  const q = new URLSearchParams(location.search).get("cam");
+  if (q === "front" || q === "back") return q;               // URL 이 우선
+  return localStorage.getItem(CAM_KEY) === "back" ? "back" : "front";
+}
+
 function camFail(msg) {
   $("#camerr").classList.add("on"); $("#frame").style.display = "none";
   $("#camerrMsg").innerHTML = msg + "<br><br>오른쪽 <b>수동 입력</b>을 쓰세요.";
   $("#engine").textContent = "카메라 없음 · 수동 입력만 가능";
+  $("#camSwitch").hidden = true;
+}
+
+function camNote(msg) {                                    // 카메라 화면 위 짧은 안내
+  const n = $("#camNote");
+  n.textContent = msg; n.classList.add("on");
+  clearTimeout(camNote.t); camNote.t = setTimeout(() => n.classList.remove("on"), 3500);
+}
+
+function camStop() {
+  if (camStream) camStream.getTracks().forEach(t => t.stop());
+  camStream = null; video.srcObject = null;
+}
+
+/* 연 스트림이 실제로 어느 쪽인지 (facingMode 를 알려 주지 않는 노트북 웹캠 등은: 카메라가 하나면 전면, 아니면 요청한 쪽) */
+function camActualSide(stream, wanted) {
+  const f = stream.getVideoTracks()[0]?.getSettings?.().facingMode;
+  if (f === "environment") return "back";
+  if (f === "user") return "front";
+  return camCount === 1 ? "front" : wanted;
+}
+
+async function camOpen(side) {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: {facingMode: {ideal: CAM_FACING[side]}, width: {ideal: 1280}, height: {ideal: 720}}, audio: false});
+  camStream = stream;
+  video.srcObject = stream;
+  await video.play().catch(() => {});
+  return stream;
+}
+
+async function camCountDevices() {
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    camCount = devs.filter(d => d.kind === "videoinput").length;
+  } catch { camCount = 0 }
+  $("#camSwitch").hidden = camCount < 2;
+}
+
+function camShow(side) {
+  camSide = side;
+  video.classList.toggle("mirror", side === "front");      // 전면만 거울처럼
+  $("#engine").textContent = `QR 인식: ${detector ? "BarcodeDetector (브라우저 기본)" : "jsQR"} · ${CAM_NAME[side]} 카메라`
+    + (camCount ? ` (카메라 ${camCount}개)` : "");
 }
 
 async function startCamera() {
@@ -37,17 +96,16 @@ async function startCamera() {
       가게 PC에서 <code>http://localhost:8000/kiosk</code> 로 열어 주세요.`);
     return;
   }
+  const wanted = camWanted();
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: {facingMode: "user", width: {ideal: 1280}, height: {ideal: 720}}, audio: false});
+    stream = await camOpen(wanted);
   } catch (e) {
     camFail(e.name === "NotAllowedError" ? "카메라 권한이 거부되었어요. 주소창의 카메라 아이콘에서 허용해 주세요."
       : e.name === "NotFoundError" ? "연결된 카메라가 없어요." : `카메라 오류: ${e.name || e.message}`);
     return;
   }
-  video.srcObject = stream;
-  await video.play().catch(() => {});
+  await camCountDevices();                                 // 권한을 받은 뒤라 장치 목록이 정확함
   if ("BarcodeDetector" in window) {
     try {
       const formats = await BarcodeDetector.getSupportedFormats();
@@ -55,9 +113,43 @@ async function startCamera() {
     } catch {}
   }
   if (!detector && typeof jsQR !== "function") { camFail("QR 인식 기능을 불러오지 못했어요 (static/vendor/jsQR.js)."); return }
-  $("#engine").textContent = `QR 인식: ${detector ? "BarcodeDetector (브라우저 기본)" : "jsQR"}`;
-  loop();
+  camShow(camActualSide(stream, wanted));
+  if (!scanning) { scanning = true; loop() }
 }
+
+/* 🔄 카메라 전환: 지금 스트림의 track 을 모두 멈춘 뒤 반대쪽으로. 실패하면 이전 쪽으로 되돌림 */
+async function switchCamera() {
+  if (camSwitching || camCount < 2) return;
+  camSwitching = true;
+  const btn = $("#camSwitch"), prev = camSide, next = prev === "front" ? "back" : "front";
+  btn.disabled = true;
+  camStop();                                               // 태블릿은 카메라 둘을 동시에 못 여는 경우가 많음
+  try {
+    const stream = await camOpen(next);
+    const got = camActualSide(stream, next);
+    camShow(got);
+    localStorage.setItem(CAM_KEY, got);
+    if (got !== next) camNote(`${CAM_NAME[next]} 카메라가 없어 ${CAM_NAME[got]} 카메라를 써요`);
+  } catch (e) {
+    camStop();
+    try {
+      const stream = await camOpen(prev);
+      camShow(camActualSide(stream, prev));
+      camNote(`${CAM_NAME[next]} 카메라를 열지 못했어요 — ${CAM_NAME[prev]} 카메라로 돌아왔어요`);
+    } catch (e2) {
+      camFail(`카메라를 다시 열지 못했어요: ${e2.name || e2.message}`);
+    }
+  } finally {
+    camSwitching = false; btn.disabled = false;
+  }
+}
+/* 지금 카메라 상태 (점검 · 자동 시험용) */
+function camState() {
+  return {side: camSide, wanted: camWanted(), count: camCount, switching: camSwitching, mirror: video.classList.contains("mirror"),
+          tracks: camStream ? camStream.getTracks().map(t => t.readyState) : []};
+}
+$("#camSwitch").addEventListener("click", switchCamera);
+navigator.mediaDevices?.addEventListener?.("devicechange", () => { if (camStream) camCountDevices() });
 
 async function readQR() {
   if (video.readyState < 2 || !video.videoWidth) return null;
