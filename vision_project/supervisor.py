@@ -89,8 +89,11 @@ class Supervisor:
             closed = bool(ready and pause_id and all(gate.get('pause_id') == pause_id and
                           gate.get('gates_closed') and gate.get('timers_frozen') for gate, _ in participants))
             worker = participants[1][0]
+            motion_known = ready and all(isinstance(gate.get('motion_active'), bool) for gate, _ in participants)
             data = dict(protocol=1, ready=ready, pause_id=pause_id,
                         gates_closed=closed, timers_frozen=closed,
+                        motion_active=(any(gate['motion_active'] for gate, _ in participants) if motion_known else None),
+                        worker_phase=worker.get('phase', 'unknown'),
                         pick_restart_pause_id=worker.get('pick_restart_pause_id'),
                         pick_restart_order_id=worker.get('order_id'))
         self.emergency_ack.publish(String(data=json.dumps(data)))

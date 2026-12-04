@@ -373,6 +373,7 @@ class ObservationRobot:
         request.sync_type = 1
         started = self.gate.clock()
         moving, idle_since = False, None
+        self.gate.set_motion(True)
         try:
             response = self.call(name, request, pick_generation=pick_generation)
             while True:
@@ -403,6 +404,8 @@ class ObservationRobot:
             self.gate.check_pick_generation(pick_generation)
             self.stop_motion()
             raise
+        finally:
+            self.gate.set_motion(False)
 
     def reached(self, pose, tolerance):
         error = np.abs(np.subtract(self.pose()[:3], pose[:3])).max()

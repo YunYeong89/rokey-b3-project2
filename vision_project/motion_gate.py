@@ -18,6 +18,7 @@ class MotionGate:
         self.since = time.monotonic() if enabled else None
         self.paused_total = 0.
         self.commands = 0
+        self.motions = 0
         self.phase, self.order_id, self.restart_ack = 'idle', None, None
         # 재검출을 시작한 뒤에도 이전 spline 스레드의 늦은 완료/오류는 폐기합니다.
         self.pick_generation = 0
@@ -64,10 +65,11 @@ class MotionGate:
             self.refresh(time.monotonic())
             data = dict(protocol=1, role=self.role, ready=True, pause_id=self.status.get('pause_id'),
                         gates_closed=self.blocked and self.commands == 0, timers_frozen=self.blocked,
+                        motion_active=self.motions > 0,
                         phase=self.phase, order_id=self.order_id,
                         pick_restart_pause_id=(self.status.get('pause_id') if self.phase == 'pick' and
                                                self.status.get('hand_interrupted') else None))
-        self.publisher.publish(self.message_type(data=json.dumps(data)))
+            self.publisher.publish(self.message_type(data=json.dumps(data)))
 
     def clock(self):
         with self.condition:
@@ -101,6 +103,12 @@ class MotionGate:
     def set_phase(self, phase, order_id=None):
         with self.condition:
             self.phase, self.order_id = phase, order_id
+        if self.enabled:
+            self.publish()
+
+    def set_motion(self, active):
+        with self.condition:
+            self.motions += 1 if active else -1
         if self.enabled:
             self.publish()
 

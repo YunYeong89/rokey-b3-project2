@@ -241,6 +241,7 @@ class GraspDetector(ObjectDetector):
                     if not len(result.masks):
                         raise ValueError('Requested object was not segmented at this observation pose')
                     normal = getattr(self.args, 'normal', False)
+                    self.robot.gate.wait()
                     depths = [depth] if normal else self.still_depths(depth, joints)
                     views = ()
                     if not normal and not refining and (self.args.grasp_backend == 'foundationpose' or
@@ -268,12 +269,14 @@ class GraspDetector(ObjectDetector):
                     options = dict(region=self.pipeline.region, far=self.far, observe_only=not refining)
                     if views:
                         options.update(views=views, complete_primary=not refining)
+                    self.robot.gate.wait()
                     if normal:
                         record_context['stage'] = 'normal_grasp' if refining else 'pre_grasp_observation'
                         self.plans = self.engine.normal_plan(depth, result, intrinsics, pose, joints,
                                                              observe_only=not refining)
                     else:
                         self.plans = self.engine.plan(rgb, depths, result, intrinsics, pose, joints, **options)
+                    self.robot.gate.wait()
                     self.selected = self.engine.best(self.plans)
                     self.record_grasp(record_context, error=None if self.selected is not None else 'No feasible pose')
                     recorded = True
