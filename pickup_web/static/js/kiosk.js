@@ -102,6 +102,7 @@ $("#manual").addEventListener("submit", e => {
 async function verify(url, body, manual = false) {
   if (busy) return;
   busy = true;
+  window.KioskAnnounce?.cancelGoodbye();          // 새 QR · 번호 → 앞 손님 인사(goodbye) 취소
   showResult("wait", `<div class="r-icon">🔎</div><div class="r-title">확인 중…</div>`, false);
   let r, d = {};
   try {
@@ -129,11 +130,13 @@ function showOk(o) {
     <div class="r-title">${picked.length ? `바구니 ${o.pickup_code}을 가져가세요` : "수령 확인됐어요"}</div>
     ${picked.length ? `<div class="r-items">${picked.map(([k, n]) => `<span>${label(k, n)}</span>`).join("")}</div>` : ""}
     ${staff.length ? `<div class="r-staff">🧑‍💼 직원에게 ${staffTxt}를 받아 가세요</div>` : ""}`);
+  window.KioskAnnounce?.qrResult(true, o);          // 안내 음성 (kiosk_announce.js)
 }
 
 function showFail(reason) {
   const [icon, title, msg] = FAIL_TEXT[reason] || FAIL_TEXT.unknown;
   showResult("fail", `<div class="r-icon">${icon}</div><div class="r-title">${title}</div><div class="r-msg">${msg}</div>`);
+  window.KioskAnnounce?.qrResult(false, null, reason);   // 안내 음성 (kiosk_announce.js)
 }
 
 function showResult(kind, html, autoClose = true) {

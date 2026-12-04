@@ -277,6 +277,37 @@ python3 web_server.py --https             # 다른 경로면 --cert 경로/cert.
 - 같은 QR이 계속 보이면 6초 동안 다시 확인하지 않음 (verify 한 번만 호출)
 - 키오스크는 로그인 없이 동작 (QR 의 token / 확인번호로만 수령)
 
+### 키오스크 안내 음성 (`pickup/announce.py`, `static/js/kiosk_announce.js`)
+세진 음성 코드와 **같은 문구 · 목소리**(edge-tts `ko-KR-SunHiNeural`)를 웹이 mp3 로 만들어 태블릿 브라우저에서 재생합니다.
+판단은 웹이 하고, 키오스크는 "무엇을 재생하라"만 받아서 재생합니다.
+
+- 문구: `pickplace_LLM/LLM_sam2/config.py` 의 `VOICE_MESSAGES` · `WARNING_MESSAGES` · `TTS_VOICE` 를 **ast 로만 읽음**
+  (import 안 함). 없거나 깨지면 `pickup/config.py` 의 같은 기본 문구. 쓰는 키는 `show_qr` · `qr_invalid` · `warn_no_qr` · `goodbye`
+  (`config.ANNOUNCE_KEYS`). 칸 번호가 들어가는 `pickup{basket}` · `warn_wrong{basket}` 은 쓰지 않고, 수령 안내는 웹 전용 `pickup_any` · `pickup_staff`
+- mp3: 서버 시작 때 백그라운드로 `data/runtime/announce_cache/` 에 키마다 하나 (문구가 바뀌면 새로).
+  수동: `python3 -m pickup.announce build` (`--force` 다시 만들기) · `python3 -m pickup.announce list`
+- edge-tts 가 없거나 인터넷이 안 되면 서버는 그대로, 키오스크가 브라우저 음성(`speechSynthesis`, ko-KR)으로 대신 말하고, 그것도 없으면 자막만
+  (설치: `python3 -m pip install --user --break-system-packages edge-tts`)
+- 언제 나오나: QR 수령 성공 → `pickup_any` (직원 준비 상품만 있으면 `pickup_staff`), 실패(없음 · 만료 · 이미 수령 · 잘못된 QR · 준비 중) → `qr_invalid`
+  (키오스크가 바로 재생). 그 밖의 안내는 서버 코드가 `from pickup.announce import announce; announce("warn_no_qr")`
+  → SSE `/api/announce/stream` → 키오스크
+- 재생 규칙: 경고(`warn_*`)는 삐삐 후, 재생 중인 안내를 끊고 먼저 / 일반 안내는 차례로, 5초 넘게 밀리면 버림 / 같은 안내는 하나만.
+  재생하는 동안 화면 아래 자막
+- 수령 성공 안내가 끝나고 3초 뒤 `goodbye`("감사합니다, 안녕히 가십시오.") — 시간은 `kiosk_announce.js` 의 `GOODBYE_AFTER_MS`.
+  그 사이 새 QR · 번호 확인이나 다른 안내가 시작되면 취소 (브라우저 음성 · 자막만일 때도 같음)
+- 키오스크 첫 화면 오른쪽 위 **🔊 소리 켜기** 를 한 번 누름 (브라우저 자동 재생 제한). 🔊/🔇 로 켬 · 끔, 태블릿에 기억
+- 끄기: 서버를 켜기 전에 `export PICKUP_ANNOUNCE=0`
+- API: `GET /api/announce/messages` · `GET /api/announce/audio/{key}.mp3`(없으면 404) · `GET /api/announce/stream`(SSE) ·
+  `POST /api/announce/test {key}`(관리자)
+- 시험 (관리자 토큰으로):
+  ```bash
+  TOK=$(curl -sk -X POST https://<PC IP>:8000/api/login -H 'Content-Type: application/json' \
+        -d '{"username":"admin","password":"admin1234"}' | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+  curl -sk -X POST https://<PC IP>:8000/api/announce/test -H "Authorization: Bearer $TOK" \
+       -H 'Content-Type: application/json' -d '{"key":"warn_no_qr"}'
+  ```
+- 재생 규칙 테스트: 브라우저로 `/kiosk?selftest`, node 가 있으면 `node --test tests/js/`. 서버: `python3 -m pytest tests/test_announce.py`
+
 ## 추천 (Switching Hybrid)
 추천 목적에 따라 화면별로 알고리즘을 나눕니다. 가중합(Weighted Hybrid)은 쓰지 않습니다.
 

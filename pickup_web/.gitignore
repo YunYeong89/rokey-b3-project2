@@ -18,3 +18,5 @@ data/customer_history.db*
 # --https 인증서 (mkcert, PC 마다 따로 만듦 — 개인 키라 올리지 않음)
 cert.pem
 key.pem
+# mkcert 루트 인증서 (태블릿에 옮기려고 복사해 둔 것 — rootCA-key.pem 은 개인 키)
+rootCA*.pem

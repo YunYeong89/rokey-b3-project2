@@ -5,3 +5,5 @@ qrcode[pil]
 # 선택: 첫 화면 LightGBM 추천 (config.REC_HOME_MODEL = "lgbm"). 없으면 경고만 찍고 R 로 동작
 lightgbm>=4.0
 numpy
+# 선택: 키오스크 안내 음성 mp3 (pickup/announce.py). 없으면 키오스크가 브라우저 음성으로 대신 말함
+edge-tts

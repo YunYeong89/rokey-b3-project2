@@ -16,6 +16,7 @@
 <header>
   <div class="logo">R</div>
   <div><div class="title">로키편의점 픽업 키오스크</div><div class="sub">주문한 상품을 여기서 받아 가세요</div></div>
+  <button class="ann-sound" id="annSound" type="button" hidden></button>
   <div class="clock" id="clock"></div>
 </header>
 
@@ -49,8 +50,10 @@
 </main>
 
 <div class="result" id="result"></div>
+<div class="ann-caption" id="annCaption" aria-live="assertive"></div>
 
 <script src="vendor/jsQR.js"></script>
+<script src="js/kiosk_announce.js"></script>
 <script src="js/kiosk.js"></script>
 </body>
 </html>
