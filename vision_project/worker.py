@@ -7,7 +7,7 @@ pick_and_place, 상품마다:
   place 노드 /place/prepare (봉투 촬영 -> 넣을 자리) -> SCAN_J 상위 범주 분류 -> 주문 상품의 범주로 접근 ->
   새 RGB-D에서 SAM3.1 상품 재검출 -> 개별 정면 관측 -> SAM3.1 재검출·정합으로 집기 확정 -> HOME_J +150 mm ->
   place 노드 /place/item (넣기).
-  마지막 상품 뒤 (넣은 상품이 있고 취소가 아니면): place 노드 /place/photo (연직 상단 사진 -> 웹 /order_photo).
+  마지막 상품 뒤 (넣은 상품이 있고 취소가 아니면): place 노드 /place/photo (연직 상단 사진 -> 웹 /order_photo -> 바구니를 테이블 끝 빈 칸으로).
   촬영 실패는 HOME 복귀 후 주문을 끝내고, 로봇 복귀 실패는 holding처럼 멈춥니다.
   사진이 --photo-timeout 안에 안 끝나면 /place/photo_cancel + move_stop -> place 응답과 컨트롤러 정지를 확인한 뒤에만
   HOME_J로. --photo-stop-timeout 안에 확인 못 하면 움직이지 않고 holding처럼 멈춤 (supervisor reset 전까지 명령 거절).
@@ -489,8 +489,9 @@ def main():
     parser.set_defaults(normal=False, headless=True)
     parser.add_argument('--products', type=Path, default=package_resource('products.json'))
     parser.add_argument('--place-timeout', type=float, default=300., help='Seconds to wait for /place/item.')
-    parser.add_argument('--photo-timeout', type=float, default=60.,
-                        help='Seconds to wait for the bag photo after the last item (/place/photo); 0 = no photo.')
+    parser.add_argument('--photo-timeout', type=float, default=180.,
+                        help='Seconds to wait for the bag photo and basket handoff after the last item (/place/photo); '
+                             '0 = no photo.')
     parser.add_argument('--photo-stop-timeout', type=float, default=10.,
                         help='After a photo timeout: seconds to confirm the place node returned and the robot stopped.')
     args = parse_args(parser)

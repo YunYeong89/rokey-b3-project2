@@ -114,8 +114,11 @@ def fit_rect(body, origin, config):
         raise ValueError(f'bag outline {area:.0f} cm^2, expected {low:g}-{high:g} cm^2 (other object or bag not open)')
     xy = origin+(cells+.5)*TOP_CELL
     center = xy.mean(0)
-    _, (w, h), angle = cv2.minAreaRect(cv2.convexHull(xy.astype(np.float32)))
+    (bx, by), (w, h), angle = cv2.minAreaRect(cv2.convexHull(xy.astype(np.float32)))
     yaw, seen_long, seen_short = (angle, w, h) if w >= h else (angle+90., h, w)
+    # 잰 외곽(테두리 포함)의 최소 사각형 = bounding box (테이블 끝 handoff의 기준)
+    box = dict(center=[round(float(bx), 1), round(float(by), 1)], yaw=round(norm_yaw(yaw), 2),
+               size=[round(float(seen_long), 1), round(float(seen_short), 1)])
     if seen_long/max(seen_short, 1e-6) < config.basket_min_aspect:
         yaw = config.yaw  # no clear long side
     yaw = norm_yaw(yaw)
@@ -135,7 +138,7 @@ def fit_rect(body, origin, config):
                          f'{config.basket_min_cover:.0%}, outline {seen_long:.0f}x{seen_short:.0f} mm)')
     return dict(x=float(center[0]), y=float(center[1]), yaw=yaw, cover=round(fraction, 3),
                 seen_size_mm=[round(float(seen_long), 1), round(float(seen_short), 1)], area_cm2=round(area, 1),
-                shifted_mm=round(shifted, 1))
+                shifted_mm=round(shifted, 1), box=box)
 
 
 def bag_rect(detections, depth, intrinsics, pose, geometry, config):
@@ -151,6 +154,9 @@ def bag_rect(detections, depth, intrinsics, pose, geometry, config):
             if (cut := cut_off(points, mask, body, origin)) > config.basket_max_cut:
                 raise ValueError(f'bag cut by the image border ({cut:.0f} mm)')
             rect = fit_rect(body, origin, config)
+            # 앞 주문에서 테이블 끝으로 밀어 둔 바구니는 새 바구니가 아님
+            if any(math.hypot(rect['x']-x, rect['y']-y) < 80. for x, y in getattr(config, 'handoff_parked', ())):
+                raise ValueError('basket parked at the table edge by a previous order')
         except ValueError as error:
             failures.append(str(error))
             continue
