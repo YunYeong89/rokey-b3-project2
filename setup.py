@@ -62,6 +62,7 @@ setup(
             'mesh_check = vision_project.mesh_check:main',
             'place = vision_project.place:main',
             'supervisor = vision_project.supervisor:main',
+            'emergency = vision_project.emergency:main',
             'bridge = vision_project.bridge:main',
         ],
     },
