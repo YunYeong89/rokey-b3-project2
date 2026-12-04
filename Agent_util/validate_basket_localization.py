@@ -32,12 +32,14 @@ stub('rclpy.utilities', remove_ros_args=lambda argv: argv)
 stub('rclpy.callback_groups', ReentrantCallbackGroup=object)
 stub('rclpy.executors', MultiThreadedExecutor=object, SingleThreadedExecutor=object)
 stub('rclpy.node', Node=object)
-stub('rclpy.qos', qos_profile_sensor_data=None)
+stub('rclpy.qos', qos_profile_sensor_data=None, QoSProfile=Message,
+     ReliabilityPolicy=SimpleNamespace(RELIABLE=1))
 stub('rclpy.action', ActionServer=object, CancelResponse=SimpleNamespace(ACCEPT=1),
      GoalResponse=SimpleNamespace(ACCEPT=1, REJECT=0))
 stub('std_msgs'); stub('std_msgs.msg', String=Message, Float64MultiArray=Message)
 stub('std_srvs'); stub('std_srvs.srv', Trigger=object)
-stub('sensor_msgs'); stub('sensor_msgs.msg', Image=object, CameraInfo=object, JointState=object)
+stub('sensor_msgs'); stub('sensor_msgs.msg', Image=object, CameraInfo=object, JointState=object,
+                          CompressedImage=Message)
 stub('cv_bridge', CvBridge=object)
 
 from vision_project.basket import bag_rect, basket_location, norm_yaw
