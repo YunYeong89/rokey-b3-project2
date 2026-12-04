@@ -21,7 +21,7 @@ photo (/place/photo, RobotCommand, worker가 마지막 상품을 넣은 뒤 한 
   촬영 실패는 HOME 복귀 후 주문을 끝내고, 로봇 복귀 실패는 정지 상태로 알립니다. 확인용 images/bag_photo_last.jpg.
   설정은 PHOTO_DEFAULTS (place.json에 같은 이름이 있으면 그 값).
   바구니를 칸에 밀어 두면 /place/handoff (std_msgs/String JSON {"order_id", "slot": 칸 번호 1 · 2}) -> bridge가 웹으로.
-  사진 뒤 HOME 전 (handoff=true): HOME +150 mm로 가서 카메라를 살짝 들어(basket_search_lift_deg) 테이블 끝을 보고
+  사진 뒤 HOME 전 (handoff=true): HOME +150 mm로 가서 카메라를 살짝 들어(handoff_look_deg) 테이블 끝을 보고
   (사진 자세의 깊이도 함께), handoff_slots = [1번, 2번] 우선순위(로봇 기준 left=+y · right=-y)로 빈칸 쪽을 고름:
   바구니를 옆(+-y)으로 테이블 끝까지 민 뒤 앞(+x)으로 테이블 끝까지 밀어 모서리에 둠. 구간마다 HOME +150 mm에서 출발해
   밀 위치 x, y 위(안 물건 위 높이)로 TCP를 아래로 향해 가고, 약간 떨어진 자리에서 미는 높이까지 내려온 뒤 테이블 축을
@@ -70,12 +70,14 @@ PHOTO_DEFAULTS = dict(
     handoff_edge_margin_mm=20.,   # 민 바구니 바깥 면과 테이블 끝(robot_table) 사이 거리
     handoff_roi_margin_mm=0.,     # 칸 ROI = 민 바구니 자리 + 이 여유 (좌우 칸 ROI가 겹치지 않게 0)
     handoff_push_height_mm=30.,   # 미는 TCP 높이 (바구니 바닥 위)
-    handoff_clearance_mm=60.,     # 내리기 전 · 들어 올린 TCP 높이 (테두리 위)
+    handoff_clearance_mm=60.,     # 내리기 전 · 구간 사이 TCP 높이: 테두리 · 잰 안 물건 꼭대기 위로 이만큼
+    handoff_leave_mm=30.,         # 마지막으로 민 뒤 물러나서 이만큼만 들고 바로 HOME_J로
     handoff_standoff_mm=30.,      # 내리는 위치: bounding box 면과 손가락 바깥 면 사이
     handoff_retreat_mm=20.,       # 민 뒤 뒤로 물러날 거리
     handoff_open_mm=100.,         # 미는 동안 RG2 최대 벌림 (두 손가락으로 면을 밀어 회전 방지)
     handoff_corner_mm=40.,        # 벌린 손가락을 상자 모서리에서 이만큼 안쪽에 둠 (모서리를 누르지 않음)
     handoff_max_yaw_deg=15.,      # 바구니 면이 미는 방향과 이보다 더 틀어지면 밀지 않음
+    handoff_look_deg=20.,         # 테이블 끝 칸을 볼 때 손목(J5)을 드는 각도 (바구니 탐색 basket_search_lift_deg와 따로)
     handoff_speed=2.,             # 밀기 시작 위 · HOME +150 mm 사이 이동 (시간 배율: 30 deg/s x s, 20 deg/s^2 x s^2)
     handoff_push_speed=1.,        # 내림 · 밀기 · 물러남 · 올림 직선 구간 (같은 배율, 약 150 mm/s)
     handoff_limit_margin_deg=10.,  # 밀기 경로의 관절각이 펜던트 제한에서 이만큼 안쪽
@@ -139,11 +141,13 @@ def gripper_reach(tf, height):
     return reach
 
 
-def push_leg(c, box, axis, table, finger, limit=None):
+def push_leg(c, box, axis, table, finger, limit=None, top=None, leave=False):
     """box를 테이블 축 axis(+-y 또는 +x) 쪽 테이블 끝(robot_table, handoff_edge_margin_mm 남김)까지 미는 한 구간
     -> dict 또는 막힌 이유 문자열. TCP는 아래를 보고 손가락은 axis에 수직으로 벌림. box 뒤쪽 끝에서 약간 떨어진 위에서
-    미는 높이까지 내려온 뒤 axis로 밂. limit: axis로 밀 최대 거리 (팔이 닿는 만큼).
-    dict: box(민 뒤), poses(위 · 내림 · 밀기 · 물러남 · 올림, 밀 필요 없으면 빈 목록), moved(mm), opening"""
+    미는 높이까지 내려온 뒤 axis로 밂. limit: axis로 밀 최대 거리 (팔이 닿는 만큼). 위 높이 = 테두리와 top(잰 안 물건
+    꼭대기, 바닥 위 mm; 없으면 채움 최대 높이) 중 높은 것 + handoff_clearance_mm. leave: 마지막 구간 — 물러난 뒤
+    handoff_leave_mm만 듦 (곧바로 HOME_J로).
+    dict: box(민 뒤), poses(위 · 내림 · 밀기 · 물러남 · 올림, 밀 필요 없으면 빈 목록), moved(mm), opening, axis"""
     axis = np.asarray(axis, float)
     side = np.array([-axis[1], axis[0]])
     xy = np.asarray(box[:2], float)
@@ -152,7 +156,7 @@ def push_leg(c, box, axis, table, finger, limit=None):
     moved = end-setting(c, 'handoff_edge_margin_mm')-front
     moved = moved if limit is None else min(moved, limit)
     if moved < 10.:  # 이미 그쪽 끝에 있음 (또는 팔이 닿는 만큼 밀 수 없음)
-        return dict(box=box, poses=[], moved=max(moved, 0.), opening=0.)
+        return dict(box=box, poses=[], moved=max(moved, 0.), opening=0., axis=tuple(axis))
     face = face_length(box, axis)
     opening = min(setting(c, 'handoff_open_mm'), face-2*setting(c, 'handoff_corner_mm'))
     if opening < 20.:
@@ -160,13 +164,26 @@ def push_leg(c, box, axis, table, finger, limit=None):
     jaw = (math.degrees(math.atan2(side[1], side[0]))+90.) % 180.-90.
     floor = c.center[2]
     low = floor+setting(c, 'handoff_push_height_mm')
-    high = floor+max(float(c.wall_height), max(c.fill))+setting(c, 'handoff_clearance_mm')  # 안 물건 위
+    high = floor+max(float(c.wall_height), max(c.fill) if top is None else top)+setting(c, 'handoff_clearance_mm')
+    up = low+setting(c, 'handoff_leave_mm') if leave else high
     start = back-setting(c, 'handoff_standoff_mm')-finger
     stop = back+moved-finger
     retreat = stop-setting(c, 'handoff_retreat_mm')
     poses = [down_pose([*(axis*a+side*(xy @ side)), h], jaw)
-             for a, h in ((start, high), (start, low), (stop, low), (retreat, low), (retreat, high))]
-    return dict(box=(*(xy+axis*moved), *box[2:]), poses=poses, moved=moved, opening=opening)
+             for a, h in ((start, high), (start, low), (stop, low), (retreat, low), (retreat, up))]
+    return dict(box=(*(xy+axis*moved), *box[2:]), poses=poses, moved=moved, opening=opening, axis=tuple(axis))
+
+
+def contents_top(c, box, points):
+    """바구니 안 물건 꼭대기 (바닥 위 mm): box 안쪽(벽 두께 2배 뺌)에 든 깊이 점 높이의 98 백분위. 점이 20개보다 적으면
+    채움 최대 높이 (max fill)"""
+    a = math.radians(box[2])
+    local = (points[:, :2]-np.asarray(box[:2], float)) @ np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+    margin = 2*float(getattr(c, 'wall_thickness', 5.))
+    inside = (abs(local[:, 0]) < box[3]/2-margin) & (abs(local[:, 1]) < box[4]/2-margin)
+    if inside.sum() < 20:
+        return float(max(c.fill))
+    return max(float(np.percentile(points[inside, 2], 98))-float(c.center[2]), 0.)
 
 
 def slot_object(c, box, points):
@@ -420,14 +437,14 @@ class PlacePlanner:
         """Camera-up wrist tilt (up to 30 deg) and base pans (up to 45 deg) for a bag placed farther from the robot;
         every resulting transfer still needs planning."""
         start = np.radians(joints)
-        tilt = math.radians(min(30., abs(getattr(self.c, 'basket_search_lift_deg', 20.))))
+        tilt = math.radians(min(30., abs(getattr(self.c, 'basket_search_lift_deg', 8.))))
         options = [start.copy() for _ in range(3)]
         options[1][4] += tilt
         options[2][4] -= tilt
         options = [q for q in options if ((q >= self.tf.lo) & (q <= self.tf.hi)).all()]
         raised = max(options, key=lambda q: self.tf.base_camera(q)[2, 2])
         views = [start, raised]
-        for pan in getattr(self.c, 'basket_search_pan_deg', [-30., 30.]):
+        for pan in getattr(self.c, 'basket_search_pan_deg', [-15., 15.]):
             q = raised.copy()
             q[0] += math.radians(float(np.clip(pan, -45., 45.)))
             views.append(q)
@@ -439,25 +456,30 @@ class PlacePlanner:
                 unique.append(q)
         return [np.degrees(q) for q in unique]
 
-    def scene(self, bag=None, item=None, held=None, placed_pose=None, walls_only=False):
+    def scene(self, bag=None, item=None, held=None, placed_pose=None, walls_only=False, at=None, contents=0.):
+        """at: 바구니를 (x, y, yaw) mm · deg 자리에 둠 (바구니 옮기기 중), contents: 안 물건을 바닥 위 이 높이(mm)까지
+        꽉 찬 상자로"""
         from vision_project.environment import table_bounds
         from vision_project.planning import PlanningScene
         c = self.c
         bounds = np.asarray(c.table_bounds_mm)/1000 if hasattr(c, 'table_bounds_mm') else table_bounds()
         obstacles = [] if walls_only else [('place_table', bounds.mean(0), np.diff(bounds, axis=0)[0]/2, [1., 0., 0., 0.])]
-        yaw = math.radians(c.yaw)
+        base = c.center if at is None or c.center is None else [at[0], at[1], c.center[2]]
+        yaw = math.radians(c.yaw if at is None else at[2])
         quat = [math.cos(yaw/2), 0., 0., math.sin(yaw/2)]
         rotation = Rotation.from_euler('z', yaw).as_matrix()
 
         def box(name, offset, half):
-            center = (np.asarray(c.center)+rotation @ np.asarray(offset))/1000
+            center = (np.asarray(base)+rotation @ np.asarray(offset))/1000
             obstacles.append((name, center, np.asarray(half)/1000, quat))
 
         length, width = c.size
         wall, thick = getattr(c, 'wall_height', 0.), getattr(c, 'wall_thickness', 5.)
-        if c.center is not None and not walls_only:
+        if base is not None and not walls_only:
             box('bag_floor', [0, 0, -thick/2], [length/2+thick, width/2+thick, thick/2])
-        if c.center is not None and wall > 0:
+        if base is not None and contents > 0:
+            box('handoff_contents', [0, 0, contents/2], [length/2, width/2, contents/2])
+        if base is not None and wall > 0:
             for sign in (-1, 1):
                 box(f'bag_wall_x{sign}', [sign*(length+thick)/2, 0, wall/2],
                     [thick/2, width/2+thick, wall/2])
@@ -1329,9 +1351,10 @@ class Place:
 
     def handoff(self):
         """사진 뒤: HOME +150 mm에서 카메라를 살짝 들어 테이블 끝 칸을 보고, handoff_slots 순서로 칸 ROI에 물체(bounding
-        box)가 없는 쪽으로 바구니를 옆(+-y)으로 민 뒤 앞(+x)으로 밀어 테이블 끝 모서리에 둠. 구간마다 HOME +150 mm에서
-        출발해 돌아옴. 기준은 바구니 검출의 bounding box와 robot_table 끝, 손가락 두께는 RG2 형상. 앞으로 미는 구간은 팔이
-        닿는 만큼만 밂."""
+        box)가 없는 쪽으로 바구니를 옆(+-y)으로 민 뒤 앞(+x)으로 밀어 테이블 끝 모서리에 둠. 옆 밀기 끝에서 HOME +150 mm로
+        돌아가지 않고 곧바로 앞 밀기 시작 위로 (높이 = 테두리 · 사진에서 잰 안 물건 꼭대기 위 handoff_clearance_mm), 마지막
+        밀기 뒤에는 물러나 handoff_leave_mm만 들고 곧바로 HOME_J. 기준은 바구니 검출의 bounding box와 robot_table 끝, 손가락
+        두께는 RG2 형상. 앞으로 미는 구간은 팔이 닿는 만큼만 밂."""
         c, tf = self.config, self.planner.tf
         box = basket_box(c)
         turned = abs((float(box[2])+45.) % 90.-45.)
@@ -1353,13 +1376,15 @@ class Place:
         if self.photo_view is not None and self.photo_view[0] is not None:  # 사진 자세(바구니 위)의 깊이도 함께 씀
             points.append(self.view_points(*self.photo_view))
         points = np.vstack(points)
+        top = contents_top(c, box, points)
+        print(f'Handoff: contents top {top:.0f} mm above the floor, rim {float(c.wall_height):.0f} mm', flush=True)
         # 모든 칸을 먼저 판정하고 시각화를 저장한 뒤 밂
         slots, plans = [], {}
         for label, side in enumerate(self.photo_setting('handoff_slots'), 1):
             slot = dict(label=label, side=side)
-            legs = [push_leg(c, box, (0., {'left': 1., 'right': -1.}[side]), table, finger)]
+            legs = [push_leg(c, box, (0., {'left': 1., 'right': -1.}[side]), table, finger, top=top)]
             if not isinstance(legs[0], str):
-                legs.append(push_leg(c, legs[0]['box'], (1., 0.), table, finger))
+                legs.append(push_leg(c, legs[0]['box'], (1., 0.), table, finger, top=top, leave=True))
             blocked = next((leg for leg in legs if isinstance(leg, str)), None)
             if blocked is None:
                 slot.update(slot_object(c, legs[1]['box'], points), sideways_box=list(legs[0]['box']),
@@ -1379,24 +1404,37 @@ class Place:
         if chosen is not None:
             legs = plans[chosen['label']]
             needed = legs[1]['moved']
-            while legs[1]['poses']:  # 앞 밀기는 HOME +150 mm에서 출발, 안전한 경로가 나올 때까지 20 mm씩 줄임
-                legs[1]['path'] = self.planner.push_path(legs[1]['poses'], np.radians(lift))
+            # 앞 밀기는 옆 밀기 끝 자세에서 곧바로 출발 (옆 밀기가 없으면 지금 자세), 안전한 경로가 나올 때까지 20 mm씩 줄임
+            after = legs[0]['path'][1][-1][-1] if legs[0]['poses'] else np.radians(self.robot.joints())
+            while legs[1]['poses']:
+                legs[1]['path'] = self.planner.push_path(legs[1]['poses'], after)
                 if legs[1]['path'] is not None:
                     break
-                legs[1] = push_leg(c, legs[0]['box'], (1., 0.), table, finger, legs[1]['moved']-20.)
+                legs[1] = push_leg(c, legs[0]['box'], (1., 0.), table, finger, legs[1]['moved']-20., top=top,
+                                   leave=True)
+            if legs[0]['poses'] and not legs[1]['poses']:  # 옆 밀기가 마지막: 그 끝에서도 살짝만 들고 HOME_J로
+                last = push_leg(c, box, legs[0]['axis'], table, finger, top=top, leave=True)
+                last['path'] = self.planner.push_path(last['poses'], np.radians(self.robot.joints()))
+                if last['path'] is not None:
+                    legs[0] = last
             chosen.update(final_box=list(legs[1]['box']), forward_short_mm=round(needed-legs[1]['moved'], 1))
         self.record_handoff(box, points, slots, chosen, look_view)
         if chosen is None:
             raise ValueError('No free handoff slot: '+'; '.join(f"{s['label']} {s['side']}: {s['status']}"
                                                                  for s in slots))
-        for leg in legs:
+        for leg, at in zip(legs, (box, legs[0]['box'])):
             if leg['poses']:
-                self.push(leg, np.radians(lift))  # 다음 구간 · 복귀는 HOME +150 mm에서
+                scene = self.planner.scene(at=at, contents=top)  # 이 구간을 시작할 때의 바구니 자리 · 안 물건
+                scene.open(.11)
+                self.push(leg, scene)
+        if any(leg['poses'] for leg in legs):
+            self.leave_home(legs[1]['box'], next(leg for leg in legs[::-1] if leg['poses']))
         self.located = False  # 다음 주문은 새 바구니를 찾음
         self.parked = (self.parked+[[round(float(v), 1) for v in legs[1]['box'][:2]]])[-4:]
         return dict(slot=chosen['label'], side=chosen['side'], slot_depth_points=chosen['points'],
                     sideways_mm=round(legs[0]['moved'], 1), forward_mm=round(legs[1]['moved'], 1),
                     forward_short_mm=chosen['forward_short_mm'], finger_mm=round(finger, 1),
+                    contents_top_mm=round(top, 1),
                     opening_mm=[round(leg['opening'], 1) for leg in legs])
 
     def record_handoff(self, box, points, slots, chosen, view):
@@ -1411,11 +1449,11 @@ class Place:
             print(f'Could not save handoff visualization: {error}', flush=True)
 
     def look_joints(self, lift):
-        """HOME +150 mm에서 테이블 끝 칸을 보는 자세 (deg): 카메라가 위를 보는 쪽으로 손목(J5)을 basket_search_lift_deg
+        """HOME +150 mm에서 테이블 끝 칸을 보는 자세 (deg): 카메라가 위를 보는 쪽으로 손목(J5)을 handoff_look_deg
         (최대 30) 든 뒤, 같은 카메라 위치 · 광축에서 영상 가로가 수평이 되게 (광축 둘레 기울어짐 없음) 모델 IK. 해가 없거나
         멀면 든 자세 그대로"""
         tf = self.planner.tf
-        tilt = min(30., abs(float(getattr(self.config, 'basket_search_lift_deg', 20.))))
+        tilt = min(30., abs(float(self.photo_setting('handoff_look_deg'))))
         tilted = max((np.radians(lift+np.r_[0., 0., 0., 0., s*tilt, 0.]) for s in (1., -1.)),
                      key=lambda q: tf.base_camera(q)[2, 2])
         camera = tf.base_camera(tilted)
@@ -1432,23 +1470,22 @@ class Place:
                 return np.degrees(q)
         return np.degrees(tilted)
 
-    def push(self, leg, back):
-        """push_path로 계획한 밀기 한 구간: 충돌 검사한 관절 경로로 밀기 시작 위 -> RG2 opening mm 벌림 -> 내림 · 밀기 ·
-        물러남 · 올림을 계획한 관절 경로(직선) 그대로 -> 충돌 검사한 관절 경로로 back(HOME +150 mm, rad). 컨트롤러 IK ·
-        직선 이동을 쓰지 않아 다른 해로 크게 도는 일이 없음. 도중 실패면 그 자리에서 곧게 들어 올리고 알림"""
+    def handoff_transit(self, scene, goal, label):
+        """지금 관절에서 goal(rad)까지 충돌 검사한 관절 경로로 (handoff_speed)"""
         if self.photo_abort.is_set():
             raise RuntimeError('canceled before moving')
-        above, segments = leg['path']
-        speed, slow = self.photo_setting('handoff_speed'), self.photo_setting('handoff_push_speed')
-        scene = self.planner.scene()
-        scene.open(.11)
+        path = self.planner.transit(scene, np.radians(self.robot.joints()), goal)
+        if path is None or not self.planner.checked(scene, path):
+            raise RuntimeError(f'No collision-free path {label}: {self.planner.last_contact[:1]}')
+        self.planner.execute(self.robot, path, self.photo_setting('handoff_speed'))
 
-        def transit(goal, label):
-            path = self.planner.transit(scene, np.radians(self.robot.joints()), goal)
-            if path is None or not self.planner.checked(scene, path):
-                raise RuntimeError(f'No collision-free path {label}: {self.planner.last_contact[:1]}')
-            self.planner.execute(self.robot, path, speed)
-        transit(above, 'above the push start')
+    def push(self, leg, scene):
+        """push_path로 계획한 밀기 한 구간: scene(이 구간 시작 때 바구니 자리 · 안 물건)에서 충돌 검사한 관절 경로로 밀기 시작
+        위 -> RG2 opening mm 벌림 -> 내림 · 밀기 · 물러남 · 올림을 계획한 관절 경로(직선) 그대로. 컨트롤러 IK · 직선 이동을
+        쓰지 않아 다른 해로 크게 도는 일이 없음. 도중 실패면 그 자리에서 곧게 들어 올리고 알림"""
+        above, segments = leg['path']
+        slow = self.photo_setting('handoff_push_speed')
+        self.handoff_transit(scene, above, 'above the push start')
         self.gripper(leg['opening'])
         try:
             for path in segments:
@@ -1458,7 +1495,7 @@ class Place:
         except Exception:
             if not self.photo_abort.is_set():  # 취소면 멈춘 자리에 그대로 (worker가 정지를 확인)
                 lift = list(self.robot.pose())
-                lift[2] = leg['poses'][-1][2]
+                lift[2] = leg['poses'][0][2]
                 try:
                     up = self.planner.line(np.radians(self.robot.joints()), lift)
                     if up is None:
@@ -1467,7 +1504,24 @@ class Place:
                 except Exception as error:
                     print(f'Handoff: lift after a failed push failed: {error}', flush=True)
             raise
-        transit(back, 'back to HOME +150 mm')
+
+    def leave_home(self, box, last):
+        """마지막 밀기 뒤 (물러나 handoff_leave_mm만 든 자리)에서 곧바로 HOME_J로, 바구니는 box 자리에 벽만 둔 장면에서
+        충돌 검사 (바구니에서 멀어지는 이동). 그 자리에서 경로가 없으면 위 높이까지 곧게 든 뒤 다시"""
+        scene = self.planner.scene(at=box)
+        scene.open(.11)
+        try:
+            self.handoff_transit(scene, np.radians(HOME_J), 'to HOME_J')
+        except RuntimeError as error:
+            if self.photo_abort.is_set() or not str(error).startswith('No collision-free path'):
+                raise
+            lift = list(self.robot.pose())
+            lift[2] = last['poses'][0][2]
+            up = self.planner.line(np.radians(self.robot.joints()), lift)
+            if up is None:
+                raise
+            self.planner.execute(self.robot, up, self.photo_setting('handoff_push_speed'))
+            self.handoff_transit(scene, np.radians(HOME_J), 'to HOME_J')
 
     def photo(self, request, response):
         """전체 place 뒤: 연직 상단 사진 -> /order_photo -> (handoff) 바구니를 테이블 끝 빈 칸으로 -> HOME_J.

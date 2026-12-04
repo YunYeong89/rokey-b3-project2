@@ -1,5 +1,20 @@
 # Implementation log
 
+## 2026-12-04 — Fewer handoff waypoints: no high lifts, straight home after the last push
+
+- User: after the last push, only separate slightly and return straight to the home pose; between the sideways and the forward push the waypoints went unnecessarily high.
+- Before: every leg lifted to floor + max(rim, max fill 220) + 60 mm, returned to HOME +150 mm, and the next leg started again from there.
+- Height: `contents_top(c, box, points)` = 98th percentile of the photo / look depth points inside the basket box (2 x wall thickness in from the outline), else max fill. Above / lift height = floor + max(rim, contents top) + `handoff_clearance_mm` (60).
+- Between legs: the forward push plans from the end joints of the sideways push and the robot transits straight there (no HOME +150 mm). Transits are collision-checked with the basket walls and a solid contents block up to the measured top at the basket's current place (`PlacePlanner.scene(at=, contents=)`).
+- Last leg (`push_leg(leave=True)`): retreat `handoff_retreat_mm`, lift only `handoff_leave_mm` (30), then `Place.leave_home`: collision-checked transit straight to HOME_J against the pushed basket walls; if that start has no path, it lifts straight to the leg's above height and tries again. If no forward push remains, the sideways leg is re-planned as the last leg.
+- The failure lift inside a push goes to the leg's above height. Not tested; not run on the robot.
+
+## 2026-12-04 — Smaller basket search angles
+
+- User: the initial basket search moved too much; back to the original values. `basket_search_lift_deg` 20 -> 8 (camera-up wrist tilt) and `basket_search_pan_deg` [-30, 30] -> [-15, 15] (base pans), as before the widening in 9e82bd0. Code defaults match.
+- The handoff look view used basket_search_lift_deg too; it now has its own `handoff_look_deg` (20, unchanged view; the user said that angle is right).
+- validate_basket_localization expectation updated (not run, user request). Not run on the robot.
+
 ## 2026-12-04 — Forward handoff push reaches the slot; longer photo timeout
 
 - Report: the basket was pushed sideways but not forward into the slot ROI, and the handoff ended with 'TCP stopped 112.8 mm from [550.0, -11.9, 311.9]', canceled: true.

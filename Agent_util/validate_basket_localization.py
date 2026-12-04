@@ -359,7 +359,7 @@ class BasketTests(unittest.TestCase):
             self.assertLessEqual(np.count_nonzero(change > 1e-6), 2)
             self.assertLessEqual(change[4], config.basket_search_lift_deg+1e-6)
             self.assertLessEqual(change[0], max(abs(np.asarray(config.basket_search_pan_deg)))+1e-6)
-        self.assertEqual((config.basket_search_lift_deg, config.basket_search_pan_deg), (20, [-30, 30]))
+        self.assertEqual((config.basket_search_lift_deg, config.basket_search_pan_deg), (8, [-15, 15]))
 
     def test_basket_search_start_is_home_plus_150mm_base_z_with_unchanged_orientation(self):
         config = load_config()
