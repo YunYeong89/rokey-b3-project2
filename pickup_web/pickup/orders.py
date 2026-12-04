@@ -86,6 +86,7 @@ class Orders:
             "source": source,                                              # web(손님 화면) / voice(음성 주문)
             "plan": plan,                                                  # 담는 순서 · 팀원 잡기 키워드 (pickup/planner.py, 없으면 로봇이 정함)
             "pickup_code": None, "pickup_token": None, "items": items, "picked": {}, "staff_items": {},
+            "skipped": {}, "skip_reasons": {},
             "status": "in_progress", "message": "", "created_at": time.time(),
             "ready_at": None, "picked_up_at": None, "expires_at": None}
         self.save()
@@ -100,16 +101,19 @@ class Orders:
                 return code
         raise RuntimeError("남은 픽업 번호가 없어요")
 
-    def mark_ready(self, oid, picked, staff_items, slot=None):
-        """로봇 done -> 픽업 번호·token 발급, ready_for_pickup. slot: 로봇이 바구니를 둔 가져가는 구역 (1 / 2)"""
+    def mark_ready(self, oid, picked, staff_items, slot=None, skipped=None, skip_reasons=None, skip_raw=None):
+        """로봇 done -> 픽업 번호·token 발급, ready_for_pickup. slot: 로봇이 바구니를 둔 가져가는 구역 (1 / 2)
+        skipped {id: 개수} · skip_reasons {id: 손님 문구} · skip_raw [[id, 로봇 이유]]: 로봇이 건너뛴 상품
+        (pickup/skip_reasons.group, 직원이 대신 전달). 이미 처리한 주문이면 그대로 (같은 done 이 또 와도 한 번만)"""
         o = self.orders.get(oid)
         if o is None:  # 기록에 없는 주문(서버 재시작 전에 로봇이 받은 주문 등)도 픽업은 되게
-            o = self.new({**staff_items, **picked}, oid)
+            o = self.new({**(skipped or {}), **staff_items, **picked}, oid)
         if o["status"] != "in_progress":
             return o
         now = time.time()
         o["pickup_token"] = secrets.token_urlsafe(16)
         o.update(pickup_code=self._new_code(), picked=picked, staff_items=staff_items, slot=_slot(slot),
+                 skipped=dict(skipped or {}), skip_reasons=dict(skip_reasons or {}), skip_raw=list(skip_raw or []),
                  status="ready_for_pickup", ready_at=now, expires_at=now + self.expire_min * 60)
         self.by_token[o["pickup_token"]] = o
         self.save()
@@ -180,7 +184,8 @@ class Orders:
     @staticmethod
     def view(o, now):
         """손님 / 키오스크에 보여 줄 내용 (pickup_token, client_secret 등은 빼고)"""
-        out = {k: v for k, v in o.items() if k not in ("pickup_token", "client_secret", "uid", "rec_attrib", "photo_token")}
+        out = {k: v for k, v in o.items()
+               if k not in ("pickup_token", "client_secret", "uid", "rec_attrib", "photo_token", "skip_raw")}
         out["check"] = check_code(o["pickup_token"]) if o.get("pickup_token") else None
         out["now"] = now
         return out

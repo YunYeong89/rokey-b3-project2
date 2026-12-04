@@ -5,10 +5,12 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..catalog import NAMES
 from ..config import EXPIRED_SHOW_MIN
+from ..service import handed
 from .auth import require_admin
 from .schemas import RestockReq
 
-PICKUP_FIELDS = ("order_id", "pickup_code", "status", "ready_at", "expires_at", "picked", "staff_items", "plan", "keywords_call", "slot")
+PICKUP_FIELDS = ("order_id", "pickup_code", "status", "ready_at", "expires_at", "picked", "staff_items", "plan", "keywords_call", "slot",
+                 "skipped", "skip_reasons", "skip_raw")   # skip_*: 로봇이 건너뛴 상품 (직원은 원문도 봄)
 
 
 def build(svc):
@@ -45,7 +47,8 @@ def build(svc):
             orders.sweep(now)
             return {"now": now, "expire_min": orders.expire_min, "orders": [
                 {k: o.get(k) for k in PICKUP_FIELDS}
-                | {"count": sum(o["picked"].values()) + sum(o["staff_items"].values())}
+                | {"count": sum(handed(o).values()),                          # 손님이 받는 개수 (건너뛰어 직원이 주는 것 포함)
+                   "skipped_count": sum((o.get("skipped") or {}).values())}
                 for o in orders.waiting(now, EXPIRED_SHOW_MIN)]}
 
     @r.get("/api/members")

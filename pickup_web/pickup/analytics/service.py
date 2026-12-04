@@ -50,9 +50,11 @@ class Analytics:
         uid = order_uid(o)
         if self.db.order_row(uid) is None:   # 서버 재시작 전에 받은 주문 등 접수 기록이 없는 주문
             self.order_created({**o, "uid": uid}, note="접수 기록 없음 (완료 때 생성, 가격은 완료 시점)")
-        bought = {**o.get("staff_items", {}), **o.get("picked", {})}
+        # 로봇이 건너뛴 상품: 직원이 대신 전달한 판매 (handled_by='staff_skip')
+        skipped = o.get("skipped") or None
+        bought = {**(skipped or {}), **o.get("staff_items", {}), **o.get("picked", {})}
         self.safe("주문 완료", self.db.order_done, uid, o.get("picked"), o.get("staff_items"),
-                  self.prices(bought), o.get("ready_at"))
+                  self.prices(bought), o.get("ready_at"), skipped)
 
     def order_failed(self, o, status, message=""):
         self.safe("주문 취소·오류", self.db.order_failed, order_uid(o), status, message)

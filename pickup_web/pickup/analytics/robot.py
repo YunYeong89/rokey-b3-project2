@@ -4,6 +4,9 @@ ROS2 토픽은 바꾸지 않음. 웹 서버가 이미 받는 /order_status 를 �
   status       상태가 바뀔 때마다 (checking / need_choice / picking / done / cancelled / error)
   pick         상품 하나 집어 담기: picking(done=n, current=pid) 다음 done 이 n+1 이 되면 성공, 그 사이 error 면 실패
                소요 시간 = picking 메시지부터 다음 진행까지 (Pick & Place 합계)
+               done 이 늘지 않은 채 다음 상품으로 넘어가거나 끝나면 실패 (로봇이 건너뜀, error_type='skip')
+  skip         로봇이 건너뛴 상품 하나당 한 줄 (done · error 의 skipped = [[id, 이유]]). error_type = 이유 분류
+               (pickup/skip_reasons.classify), message = 로봇 원문
   order        주문 하나 처리: 첫 상태부터 done / error / cancelled 까지 (손님 선택 대기 시간은 wait_sec 로 따로)
 로봇이 지금 보내지 않는 값 (놓기 성공)은 '미수집'으로 표시.
 나중에 로봇 노드가 /order_status 에 아래처럼 event 를 덧붙이면 (선택 필드, 기존 필드는 그대로) 바로 집계됨
@@ -17,6 +20,7 @@ import time
 from collections import Counter, defaultdict
 from statistics import mean
 
+from ..skip_reasons import TEXT as SKIP_TEXT, UNKNOWN as SKIP_UNKNOWN, classify as classify_skip
 from .common import collecting, not_collected
 from .sales import pname
 
@@ -37,7 +41,7 @@ def classify_error(msg):
 
 
 ERROR_NAME = {"grasp_fail": "집기 실패", "place_fail": "놓기 실패", "move_fail": "이동 실패 (도달 · 관절 해)",
-              "vision": "인식 실패", "other": "기타"}
+              "vision": "인식 실패", "other": "기타", "skip": "건너뜀 (로봇이 담지 못함)"}
 
 
 class RobotTracker:
@@ -80,12 +84,17 @@ class RobotTracker:
                 if pick and (st.get("done") or 0) > pick[1]:
                     log("pick", product_id=pick[0], success=1, duration_sec=round(now - pick[2], 3))
                     pick = None
+                elif pick and st.get("current") and pick[0] != st.get("current"):   # 담지 못하고 다음 상품으로
+                    log("pick", product_id=pick[0], success=0, duration_sec=round(now - pick[2], 3), error_type="skip")
+                    pick = None
                 if pick is None or pick[0] != st.get("current"):
                     pick = (st.get("current"), st.get("done") or 0, now)
                 j["pick"] = pick
             elif state in ("done", "error", "cancelled"):
                 if pick and state == "done":
-                    log("pick", product_id=pick[0], success=1, duration_sec=round(now - pick[2], 3))
+                    ok = st.get("done") is None or st["done"] > pick[1]   # 마지막 상품을 건너뛰었으면 done 이 그대로
+                    log("pick", product_id=pick[0], success=int(ok), duration_sec=round(now - pick[2], 3),
+                        error_type=None if ok else "skip")
                 elif pick and state == "error":
                     log("pick", product_id=pick[0], success=0, duration_sec=round(now - pick[2], 3),
                         error_type=classify_error(st.get("message")), message=st.get("message"))
@@ -93,7 +102,12 @@ class RobotTracker:
                     success=1 if state == "done" else 0 if state == "error" else None,
                     duration_sec=round(now - j["start"], 3), wait_sec=round(j["wait"], 3),
                     error_type=classify_error(st.get("message")) if state == "error" else None,
-                    message=st.get("message"))
+                    message=st.get("robot_message") or st.get("message"))
+                for row in st.get("skipped") or []:          # 건너뛴 상품 (판매 방식과 상관없이 남김)
+                    if isinstance(row, (list, tuple)) and row:
+                        why = str(row[1]) if len(row) > 1 and row[1] is not None else ""
+                        log("skip", product_id=str(row[0]), state=state, success=0,
+                            error_type=classify_skip(why), message=why)
                 self.jobs.pop(oid, None)
                 self.finished[oid] = state
                 if len(self.finished) > 1000:
@@ -163,7 +177,10 @@ def robot(db, f):
 
     etypes = Counter(r["error_type"] or "other" for r in err)
     etypes.update(r["error_type"] or "place_fail" for r in kinds["place"] if r["success"] == 0)
-    out["error_types"] = [{"type": t, "name": ERROR_NAME.get(t, t), "count": c} for t, c in etypes.most_common()]
+    etypes.update("skip:" + (r["error_type"] or "unknown") for r in kinds["skip"])
+    out["kpi"]["skipped"] = len(kinds["skip"])
+    name = lambda t: ("건너뜀 · " + SKIP_TEXT.get(t[5:], SKIP_UNKNOWN)) if t.startswith("skip:") else ERROR_NAME.get(t, t)
+    out["error_types"] = [{"type": t, "name": name(t), "count": c} for t, c in etypes.most_common()]
     return out
 
 

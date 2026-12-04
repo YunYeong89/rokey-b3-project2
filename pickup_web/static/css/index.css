@@ -187,3 +187,8 @@
 details.plan{margin-top:4px;font-size:12px;font-weight:400}
 details.plan summary{cursor:pointer}
 details.plan ol{margin:4px 0 0 18px;padding:0}
+  /* 로봇이 건너뛴 상품 (손님 화면 · 직원 수령 대기 표) */
+  .skipbox{margin-top:14px;border:2px solid var(--accent);border-radius:12px;background:#fffbeb;padding:2px 10px 4px}
+  .skipbox .plist-h{color:#92400e;margin-top:10px}
+  .skip-why{display:block;font-size:12px;color:var(--muted);font-weight:400;margin-top:2px}
+  .skip-sub{font-size:12px;color:#92400e;margin-top:4px;line-height:1.5}

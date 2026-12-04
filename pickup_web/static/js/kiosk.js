@@ -256,6 +256,10 @@ const label = (id, n) => { const p = names[id]; return `${p ? pic(p) + " " + p.n
 function showOk(o) {
   const picked = Object.entries(o.picked || {}), staff = Object.entries(o.staff_items || {});
   const staffTxt = staff.map(([k, n]) => label(k, n)).join(", ");
+  // 로봇이 건너뛴 상품: 직원에게 받아 감 (이유는 쉬운 문구)
+  const skipped = Object.entries(o.skipped || {}), why = o.skip_reasons || {};
+  const skipHtml = skipped.length ? `<div class="r-skip"><div class="r-skip-h">⚠️ 로봇이 담지 못한 상품 — 직원에게 받아 가세요</div>${skipped.map(([k, n]) =>
+    `<div>${label(k, n)} <small>· ${escA(why[k] || "로봇이 담지 못했어요")}</small></div>`).join("")}</div>` : "";
   const slot = o.slot ? `<div class="r-slot"><b>${o.slot}번</b> 구역의 장바구니를 들고 가세요</div>` : "";
   showResult("ok", `
     <div class="r-icon">✅</div>
@@ -263,6 +267,7 @@ function showOk(o) {
     <div class="r-code">${o.pickup_code}</div>
     ${slot || `<div class="r-title">${picked.length ? `바구니 ${o.pickup_code}을 가져가세요` : "수령 확인됐어요"}</div>`}
     ${picked.length ? `<div class="r-items">${picked.map(([k, n]) => `<span>${label(k, n)}</span>`).join("")}</div>` : ""}
+    ${skipHtml}
     ${staff.length ? `<div class="r-staff">🧑‍💼 직원에게 ${staffTxt}를 받아 가세요</div>` : ""}`,
     true, opts => window.KioskAnnounce?.qrResult(true, o, null, opts));      // 안내 음성 (kiosk_announce.js)
 }

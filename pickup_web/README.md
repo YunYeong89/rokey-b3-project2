@@ -224,6 +224,19 @@ verify / manual 실패는 **400** `{"ok": false, "reason": ..., "message": ...}`
   `GET /api/customer` 가 본인 주문 중 `ready_for_pickup` 인 것에만 `pickup: {order_id, client_secret, pickup_code, expires_at}` 를 붙여 줌
 - 브라우저 데모(서버 없이 `index.html`만 열기)에서는 픽업 번호만 흉내 내고 QR·키오스크는 동작하지 않음
 
+### 로봇이 건너뛴 상품 (`pickup/skip_reasons.py`)
+- 로봇 bridge 의 done · error 에 오는 `skipped = [[상품 id, 이유], ...]` 를 주문에 저장:
+  `skipped {id: 개수}`, `skip_reasons {id: 손님 문구}`, `skip_raw` (로봇 원문 — 직원 API · 분석에만, 손님 화면에는 안 보냄).
+  같은 done 이 또 와도 처음 것만
+- 이유 문구 (로봇 원문 앞부분으로 분류, 모르면 "로봇이 담지 못했어요"): 로봇이 다루지 않는 상품이에요 · 봉투가 꽉 찼어요 ·
+  봉투에 안전하게 넣을 방법을 찾지 못했어요 · 매대에서 상품을 찾지 못했어요 · 상품을 집을 방법을 찾지 못했어요 · 집거나 넣는 동작이 실패했어요
+- 건너뛴 상품은 항상 직원이 대신 전달: 직원 준비 상품처럼 done 때 재고에서 빼고 판매(`order_items.handled_by='staff_skip'`) · 구매 이력에 넣음
+- `robot_logs` 에 `kind='skip'` 한 줄씩 (`error_type` = 이유 분류, `message` = 원문). 건너뛴 상품의 집기 기록은 실패(`error_type='skip'`)
+- 화면: 손님(수령 대기 · 수령 완료) · 키오스크 수령 성공은 "⚠️ 로봇이 담지 못한 상품" 목록 (로봇이 담은 상품 아래, 직원 준비 상품 위).
+  키오스크 음성은 직원 상품과 같게 (`pickup_any` → `pickup_mixed`, 전부 건너뛰면 `pickup_staff`).
+  직원 픽업 표에는 "⚠️ 담지 못함 N개" 태그와 목록 (마우스를 올리면 로봇 원문)
+- 맥북 시험: `PICKUP_MOCK_SKIP=spam_can python3 web_server.py --mock` (여러 개 `spam_can,cola`, 확률 `random:0.3`)
+
 ### 키오스크 (`/kiosk`)
 픽업은 **손님이 휴대폰에 띄운 QR을 매장 키오스크 카메라가 읽는 방식** 하나입니다 (매장 화면에 QR을 띄우지 않음).
 

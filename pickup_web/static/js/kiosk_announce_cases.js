@@ -76,6 +76,12 @@
     ["QR 성공, 직원 준비 상품만 → pickup_staff", R =>
       R.forQR(true, {picked: {}, staff_items: {spam: 1}}).key === "pickup_staff"
       && R.forQR(true, {basket: 1, picked: {}, staff_items: {spam: 1}}).key === "pickup_staff"],
+    ["로봇이 건너뛴 상품 (직원이 전달) → pickup_any 뒤에 pickup_mixed", R => {
+      const a = R.forQR(true, {picked: {cola: 1}, staff_items: {}, skipped: {spam_can: 2}});
+      return a.key === "pickup_any" && a.then.join() === "pickup_mixed";
+    }],
+    ["로봇이 전부 건너뜀 (직원이 전달) → pickup_staff", R =>
+      R.forQR(true, {picked: {}, staff_items: {}, skipped: {spam_can: 1}}).key === "pickup_staff"],
     ["QR 실패: 없는 주문 · 잘못된 QR → qr_invalid (세진 문구)", R =>
       ["unknown", "unknown_manual", "이상한이유", undefined].every(r => R.forQR(false, null, r).key === "qr_invalid")],
     ["QR 실패 이유별 안내 (이미 수령 · 만료 · 준비 중 · 너무 많이 틀림 · 서버 끊김)", R =>

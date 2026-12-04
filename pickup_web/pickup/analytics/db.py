@@ -175,11 +175,12 @@ class AnalyticsDB:
             self.version += 1
         return True
 
-    def order_done(self, uid, picked, staff_items, prices, finished_at=None):
+    def order_done(self, uid, picked, staff_items, prices, finished_at=None, skipped=None):
         """로봇 done: 실제로 담긴 수량 반영. 이미 완료 처리된 주문이면 False (같은 done 이 또 와도 판매량 그대로)
-        주문 수량보다 적게 담겼으면 partial (대체 상품은 requested_qty=0 인 행으로 추가)"""
+        주문 수량보다 적게 담겼으면 partial (대체 상품은 requested_qty=0 인 행으로 추가)
+        skipped: 로봇이 건너뛰어 직원이 대신 전달한 상품 (handled_by='staff_skip')"""
         sold = {}
-        for src, handled in ((picked or {}, "robot"), (staff_items or {}, "staff")):
+        for src, handled in ((picked or {}, "robot"), (staff_items or {}, "staff"), (skipped or {}, "staff_skip")):
             for pid, n in src.items():
                 if int(n) > 0:
                     sold[pid] = (sold.get(pid, (0, handled))[0] + int(n), handled)

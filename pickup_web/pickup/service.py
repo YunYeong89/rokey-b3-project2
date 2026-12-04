@@ -19,11 +19,26 @@ from .orders import Orders, order_uid
 from .photos import BagPhotos, new_token, normalize
 from .recommender import Recommender
 from .rec_lgbm import user_orders
+from .skip_reasons import group as group_skipped
 
 ACTIVE_STATES = ("checking", "picking", "need_choice")   # 로봇이 주문을 처리 중인 상태
 PLAN_ASYNC = os.environ.get("PICKUP_PLAN_ASYNC", "1") != "0"   # 주문 응답 뒤에 계획 · /order (0 이면 응답 전에 — 테스트용)
 # 완료 모드: 로봇 서버(/order_status) 없이, 잡기 서비스(팀원 코드) 응답으로 웹이 주문을 끝냄 (success → 수령 대기, 그 밖 → 오류)
 COMPLETE_BY_SERVICE = os.environ.get("PICKUP_COMPLETE_BY_SERVICE", "0") == "1"
+
+
+def _add(*dicts):
+    """{id: 개수} 여러 개를 더함 (같은 상품이 로봇 · 직원 · 건너뜀에 나뉘어 있어도 합쳐서)"""
+    out = {}
+    for d in dicts:
+        for pid, n in (d or {}).items():
+            out[pid] = out.get(pid, 0) + int(n)
+    return out
+
+
+def handed(o):
+    """손님이 실제로 받는 상품 {id: 개수} = 로봇이 담은 것 + 직원 준비 + 로봇이 건너뛰어 직원이 주는 것"""
+    return _add(o.get("staff_items"), o.get("picked"), o.get("skipped"))
 
 
 class BusyError(RuntimeError):
@@ -101,7 +116,7 @@ class PickupService:
 
     def record_purchase(self, o):
         """로봇 담기 완료 -> 고객 구매 이력 저장 + 추천에서 담은 상품이면 '구매' 기록 (store.lock 안에서)"""
-        bought = {**o.get("staff_items", {}), **o.get("picked", {})}  # 실제로 준비된 상품 (대체 상품 포함)
+        bought = handed(o)  # 실제로 준비된 상품 (대체 상품 · 로봇이 건너뛰어 직원이 주는 상품 포함)
         if o.get("customer_id"):
             self.hist("record_order", o["customer_id"], o["order_id"], order_uid(o), bought, o.get("ready_at"))
         attrib = o.get("rec_attrib") or {}
@@ -292,11 +307,21 @@ class PickupService:
                     self.track("shortage", sh["id"], sh.get("want", 0), sh.get("have", 0), uid)
             # 이 주문의 첫 done 인지 (주문 기록 기준). 같은 done 이 다른 상태를 사이에 두고 또 와도 재고·판매는 한 번만
             first = (cur or {}).get("status", "in_progress") == "in_progress"
+            # 로봇이 건너뛴 상품 [[id, 이유]] → {id: 개수}, {id: 손님 문구}. 원래 영어 이유는 skip_raw (직원 · 분석용)
+            skipped, skip_reasons, skip_raw = group_skipped(st.get("skipped"))
             if state == "done" and prev.get("state") != "done" and first:
-                store.apply_picked({**st.get("picked", {}), **st.get("staff_items", {})}, ref=uid)
+                # 재고는 done 때. 건너뛴 상품은 직원이 대신 전달하므로 직원 준비 상품과 같게 뺌
+                store.apply_picked(_add(st.get("picked"), st.get("staff_items"), skipped), ref=uid)
+            if state == "done" and skipped:
+                st["robot_message"] = st.get("message", "")      # 로봇 원문 (분석 기록용)
+                st["message"] = "일부 상품은 직원이 전달해요"
             if state == "done" and oid is not None:
-                o = orders.mark_ready(oid, st.get("picked", {}), st.get("staff_items", {}), st.get("slot"))
+                o = orders.mark_ready(oid, st.get("picked", {}), st.get("staff_items", {}), st.get("slot"),
+                                      skipped, skip_reasons, skip_raw)
                 st["pickup_code"] = o.get("pickup_code")
+                if first and skipped:
+                    names = ", ".join(f"{(store.get(p) or {}).get('name', p)} {n}개" for p, n in skipped.items())
+                    store.alert("warn", f"픽업 {o.get('pickup_code')}: 로봇이 담지 못함 — {names} (직원이 전달)")
                 self._attach_pending(o)   # 사진이 먼저 와 있었으면 (QR · 번호는 이미 발급됨)
                 uid = order_uid(o)
                 if first:  # 같은 done 이 또 와도 이력은 한 번만 (DB 에서도 order_uid 로 한 번 더 막음)

@@ -68,11 +68,13 @@
 
     /* QR 결과 → 안내 {key, basket, then} (서버를 기다리지 않음). then = 끝나면 바로 이어서 말할 안내들
        수령 성공은 칸 번호 없이 pickup_any (주문에 basket 이 있어도), 직원 준비 상품만이면 pickup_staff,
-       로봇 상품 + 직원 상품이면 pickup_any 뒤에 pickup_mixed */
+       로봇 상품 + 직원 상품이면 pickup_any 뒤에 pickup_mixed.
+       로봇이 건너뛴 상품(skipped)은 직원이 대신 전달하므로 직원 상품과 같게 셈 */
     forQR(ok, order, reason) {
       if (ok) {
         const picked = Object.keys((order && order.picked) || {}).length;
-        const staff = Object.keys((order && order.staff_items) || {}).length;
+        const skipped = Object.keys((order && order.skipped) || {}).length;
+        const staff = Object.keys((order && order.staff_items) || {}).length + skipped;
         if (!picked && staff) return {key: "pickup_staff", basket: null, then: []};
         return {key: "pickup_any", basket: null, then: picked && staff ? ["pickup_mixed"] : []};
       }

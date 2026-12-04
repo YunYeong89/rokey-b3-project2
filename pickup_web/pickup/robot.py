@@ -12,6 +12,7 @@ import threading
 import time
 
 from .catalog import IS_ROBOT, split_items
+from .config import MOCK_SKIP
 from .planner import describe_ko
 
 # 로봇 명령 서비스 (vision_project bridge 노드, rokey_interfaces/srv/RobotCommand). "off" 면 예전 토픽 (/order · /scan_request · /bag_command)
@@ -120,15 +121,56 @@ class RobotLink:
             self._pub(self.pub_bag, data)
 
 
+# 데모 로봇이 건너뛸 때 쓰는 이유 — 실제 로봇(vision_project worker · place · detection)이 보내는 문장에서 골라 돌아가며
+MOCK_SKIP_REASONS = [
+    "No room in the bag for {pid}",
+    "Requested object was not segmented at this observation pose (5 frames)",
+    "No feasible grasp pose: {{'evaluated': 0}}",
+    "No feasible place path for {pid}: arm collision",
+]
+
+
+def parse_mock_skip(text):
+    """PICKUP_MOCK_SKIP → (건너뛸 상품 id 집합, 확률). 'spam_can,cola' → ({...}, 0) · 'random:0.3' → (set(), 0.3)"""
+    ids, rate = set(), 0.0
+    for part in (text or "").split(","):
+        part = part.strip()
+        if part.startswith("random:"):
+            try:
+                rate = min(max(float(part[7:]), 0.0), 1.0)
+            except ValueError:
+                print(f"[mock] PICKUP_MOCK_SKIP 확률을 읽을 수 없음: {part}")
+        elif part:
+            ids.add(part)
+    return ids, rate
+
+
 class MockRobot:
-    """로봇 없이 동작을 흉내 내는 시뮬레이터 (발표 리허설, 웹 개발용)"""
+    """로봇 없이 동작을 흉내 내는 시뮬레이터 (발표 리허설, 웹 개발용)
+    PICKUP_MOCK_SKIP 으로 실제 로봇처럼 일부 상품을 건너뛰고 done 에 skipped = [[id, 이유]] 를 보냄"""
     mode = "mock"
 
     def __init__(self, svc):
         self.svc = svc
         self.choice_evt = threading.Event()
         self.choice = None
+        self.skip_ids, self.skip_rate = parse_mock_skip(MOCK_SKIP)
+        self._reason_i = 0
+        unknown = sorted(p for p in self.skip_ids if not IS_ROBOT.get(p))
+        if unknown:
+            print(f"[mock] PICKUP_MOCK_SKIP: 로봇 상품 목록에 없는 id {unknown} (로봇 상품만 건너뛸 수 있어요)")
+        if self.skip_ids or self.skip_rate:
+            print(f"[mock] 건너뛸 상품: {sorted(self.skip_ids) or '-'}"
+                  + (f", 상품마다 {self.skip_rate:.0%}" if self.skip_rate else ""))
         print("[web] 데모 모드 (로봇 없음)")
+
+    def _skip_reason(self, pid):
+        """이 상품을 건너뛸지 → 이유 문장 (안 건너뛰면 None)"""
+        if pid not in self.skip_ids and not (self.skip_rate and random.random() < self.skip_rate):
+            return None
+        why = MOCK_SKIP_REASONS[self._reason_i % len(MOCK_SKIP_REASONS)].format(pid=pid)
+        self._reason_i += 1
+        return why
 
     def send_order(self, oid, items, source="web", stock=None, plan=None):
         threading.Thread(target=self._run, args=(oid, dict(items), plan), daemon=True).start()
@@ -196,7 +238,7 @@ class MockRobot:
                     dst[sub] = dst.get(sub, 0) + (want - have)
                 items = {k: v for k, v in items.items() if v > 0}
                 total = sum(items.values())
-        picked, done = {}, 0
+        picked, done, skipped = {}, 0, []
         seq, left = [], dict(items)                      # 웹 계획 순서대로 (남는 것은 뒤에) — 로봇 서버와 같은 규칙
         for pid in (plan or {}).get("pack_ids") or []:
             if left.get(pid, 0) > 0:
@@ -208,13 +250,22 @@ class MockRobot:
                 self._st(order_id=oid, state="picking", current=pid, done=done, total=total,
                          message="상품을 집어서 바구니에 담고 있어요" + (f" — {describe_ko(plan)}" if plan else ""), picked=picked)
                 time.sleep(2.0)
+                why = self._skip_reason(pid)
+                if why is not None:            # 실제 로봇 worker.skip 처럼: 담지 않고 다음 상품으로
+                    skipped.append([pid, why])
+                    print(f"[mock] 건너뜀 {pid}: {why}")
+                    continue
                 picked[pid] = picked.get(pid, 0) + 1
                 done += 1
         if picked and mock_photo_enabled():   # 실제 로봇처럼 done 보다 먼저 사진 (웹은 기다렸다가 붙임)
             self._photo(oid, picked)
+        # 메시지는 실제 bridge 와 같은 모양 (웹이 손님용 한국어로 바꿈)
+        message = "담기 완료! 픽업대에서 가져가세요" if not skipped else "일부만 담았어요 — " + ", ".join(
+            f"{pid}({why})" for pid, why in skipped)
         self._st(order_id=oid, state="done", done=done, total=total, picked=picked, staff_items=staff,
+                 skipped=skipped,
                  slot=1 if oid % 2 else 2,      # 실제 로봇처럼 바구니를 둔 가져가는 구역 (데모: 홀수 1번 · 짝수 2번)
-                 message="담기 완료! 픽업대에서 가져가세요")
+                 message=message)
 
     def _photo(self, oid, picked):
         try:

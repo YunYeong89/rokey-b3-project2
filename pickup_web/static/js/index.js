@@ -469,6 +469,11 @@ const fmtLeft=sec=>{sec=Math.max(0,Math.round(sec));return `${Math.floor(sec/60)
 const hhmm=t=>{const d=new Date(t*1000);return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`};
 const itemList=(title,obj)=>{const m=pmap();obj=obj||{};return Object.keys(obj).length?`<div class="plist-h">${title}</div><ul class="plist">${Object.entries(obj)
   .map(([k,v])=>`<li><span>${m[k]?pic(m[k],true)+" "+m[k].name:k}</span><b>${v}개</b></li>`).join("")}</ul>`:""};
+/* 로봇이 건너뛴 상품 (done 의 skipped) — 직원이 대신 전달. 이유는 손님용 쉬운 문구 */
+const SKIP_HEAD="⚠️ 로봇이 담지 못한 상품 — 직원에게 받아 가세요";
+const skipList=o=>{const m=pmap(), s=o.skipped||{}, why=o.skip_reasons||{};if(!Object.keys(s).length)return "";
+  return `<div class="skipbox"><div class="plist-h">${SKIP_HEAD}</div><ul class="plist">${Object.entries(s)
+  .map(([k,v])=>`<li><span>${m[k]?pic(m[k],true)+" "+m[k].name:escA(k)}<small class="skip-why">${escA(why[k]||"로봇이 담지 못했어요")}</small></span><b>${v}개</b></li>`).join("")}</ul></div>`};
 const stepsHtml=(st)=>{const idx=st==="need_choice"?0:["checking","picking","done"].indexOf(st);
   return ["재고 확인","담는 중","완료"].map((t,i)=>
     `<div class="step ${i<idx||st==="done"?"done":i===idx?"on":""}"><div class="dot">${i<idx||st==="done"?"✓":i+1}</div>${t}</div>`).join("")};
@@ -492,12 +497,13 @@ function renderOrder(o){
   clearInterval(countdown);
   if(st==="in_progress"){renderStatus(o.robot||{state:"checking",message:"주문을 로봇에게 보냈어요"},o.plan);return}
   if(prev==="in_progress"){cart={};loadProducts()}  // 이번에 막 끝난 주문이면 장바구니 비우기
-  const lists=itemList("🤖 로봇이 담은 상품 (바구니)",o.picked)+itemList("🧑‍💼 직원이 준비할 상품",o.staff_items);
+  const lists=itemList("🤖 로봇이 담은 상품 (바구니)",o.picked)+skipList(o)+itemList("🧑‍💼 직원이 준비할 상품",o.staff_items);
+  const robotNone=!Object.keys(o.picked||{}).length && Object.keys(o.skipped||{}).length;   // 로봇이 하나도 못 담음
   const closeBtn=t=>`<button class="btn" style="width:100%;margin-top:12px" id="closeOv">${t}</button>`, ok=closeBtn("확인");
   let body;
   if(st==="ready_for_pickup"){
     const qr=API.qrUrl(o.order_id,my.client_secret);
-    body=`<div class="st-title">담기 완료! 픽업 준비됐어요</div>
+    body=`<div class="st-title">${robotNone?"직원에게 받아 가세요":"담기 완료! 픽업 준비됐어요"}</div>
       <div class="steps" style="margin-top:12px">${stepsHtml("done")}</div>
       <div class="pk-code"><small>주문번호 · 바구니 라벨</small><b>${o.pickup_code}</b></div>
       ${o.slot?`<div class="pk-slot">🧺 <b>${o.slot}번</b> 구역에 있는 장바구니를 들고 가세요</div>`:""}
@@ -583,11 +589,16 @@ const STATE_TXT={ok:"정상",low:"보충 필요",order:"발주 필요",mismatch:
 const attrTags=r=>(r.deformable?`<span class="tag attr soft">말랑</span>`:"")
   +(r.registered===false?`<span class="tag attr unreg">미등록</span>`:"");
 const ROBOT_TXT={idle:"대기",checking:"재고 확인",picking:"담는 중",need_choice:"손님 선택 대기",done:"대기",cancelled:"대기",error:"오류"};
+/* 직원 화면: 로봇이 담지 못한 상품 태그 + 목록 (마우스를 올리면 로봇 원문 이유) */
+const skipTag=o=>{const s=o.skipped||{}, n=o.skipped_count||0;if(!n)return "";const m=pmap(), why=o.skip_reasons||{};
+  const raw={};(o.skip_raw||[]).forEach(([k,r])=>{(raw[k]=raw[k]||[]).push(r)});
+  return ` <span class="tag low">⚠️ 담지 못함 ${n}개</span>
+    <div class="skip-sub">${Object.entries(s).map(([k,v])=>`<div title="${escA((raw[k]||[]).join("\n"))}">└ ${escA(m[k]?.name||k)} ×${v} — ${escA(why[k]||"로봇이 담지 못했어요")}</div>`).join("")}</div>`};
 async function loadPickups(){
   let d;try{d=await API.pickups()}catch(e){return}
   $("#pk-sub").textContent=`준비 완료 후 ${d.expire_min}분 지나면 만료`;
   $("#pickups").innerHTML=d.orders.length?d.orders.map(o=>{const exp=o.status==="expired", left=o.expires_at-d.now;
-    return `<tr><td><b>${o.pickup_code}</b>${o.slot?` <span class="tag ok">${o.slot}번 구역</span>`:""}${planDetail(o.plan,o.keywords_call)}</td><td>${hhmm(o.ready_at)}</td>
+    return `<tr><td><b>${o.pickup_code}</b>${o.slot?` <span class="tag ok">${o.slot}번 구역</span>`:""}${skipTag(o)}${planDetail(o.plan,o.keywords_call)}</td><td>${hhmm(o.ready_at)}</td>
       <td class="n" style="text-align:left;${exp||left<300?"color:var(--danger)":""}">${exp?`${hhmm(o.expires_at)} 만료`:fmtLeft(left)}</td>
       <td class="n">${o.count}</td>
       <td>${exp?`<span class="tag mismatch">만료 · 바구니 정리</span>`:`<span class="tag ok">수령 대기</span>`}</td></tr>`}).join("")

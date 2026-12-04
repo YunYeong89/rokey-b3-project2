@@ -49,6 +49,11 @@ EXPIRED_SHOW_MIN = 180          # 직원 화면 "픽업 대기"에 만료된 주
 FAIL_MAX = 10                   # verify / manual: FAIL_WINDOW_SEC 초 안에 이만큼 틀리면
 FAIL_WINDOW_SEC = 60            #   그 IP 는 잠시 막음 (429). 로그인 실패에도 같은 기준 사용
 
+# ---- 로봇이 건너뛴 상품 (done 의 skipped, pickup/skip_reasons.py): 항상 직원이 대신 전달
+#   직원 준비 상품처럼 done 때 재고에서 빼고 판매로 기록, 분석 robot_logs 에 kind='skip' 으로 남음
+# 데모 로봇(--mock)이 건너뛸 상품: "spam_can" · "spam_can,cola" · "random:0.3" (상품마다 30%). 비우면 건너뛰지 않음
+MOCK_SKIP = os.environ.get("PICKUP_MOCK_SKIP", "").strip()
+
 # ---- 봉투 사진 (로봇 /order_photo, pickup/photos.py). 없거나 실패해도 주문 완료 · QR 은 그대로
 PHOTO_MAX_BYTES = 1_000_000     # 로봇이 보낸 이미지가 이보다 크면 버림
 PHOTO_MAX_PIXELS = 4096 * 4096  # 압축 폭탄 막기 (픽셀을 풀기 전에 크기 확인)
