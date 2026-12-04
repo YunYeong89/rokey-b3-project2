@@ -411,7 +411,7 @@
         "paper cup of instant noodle soup"
       ],
       "sam3_prompts": [
-        "cup noodle"
+        "ramen cup"
       ]
     },
     {
@@ -1624,6 +1624,7 @@
       ],
       "sam3_prompts": [
         "canned food",
+        "canned meat",
         "food can"
       ]
     },

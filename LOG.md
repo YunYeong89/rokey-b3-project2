@@ -1,5 +1,9 @@
 # Implementation log
 
+## 2026-12-04 — Category SAM3 prompts "ramen cup" and "canned meat"
+
+- User: picks seem to stop at the upper-category selection; the first detection should at least not block there. upper_categories.json sam3_prompts: cup_noodles "cup noodle" -> "ramen cup"; canned_food adds "canned meat" (now "canned food", "canned meat", "food can"). These prompts drive the SCAN_J category scan with --coarse-backend sam3 (and direct); dino-reference / dino-clip route categories by DINO references / CLIP language prompts instead. Not tested; not run on the robot.
+
 ## 2026-12-04 — SAM3 prompts "green box" (pepero) and "shin ramen cup" (cup_ramen)
 
 - User: pepero's SAM3 prompt "green pepero" -> "green box", cup_ramen's "cup of instant noodles" -> "shin ramen cup" (products.json sam3_prompts; used by the pick instruction and the inventory check). Not tested; not run on the robot.
