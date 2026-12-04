@@ -29,8 +29,9 @@ mediapipe가 별도로 필요합니다. 모델은 model/hand_skeleton/download_w
       controller TCP 축의 보수적인 물체 상자입니다. 해제 시 {"held": false}를 발행합니다.
       이 입력이 없으면 쥔 상품의 형상은 감시에 포함되지 않습니다.
 
-150 mm 이내에서 pause, 200 mm 밖으로 물러난 것이 확인된 뒤 1초 동안 안전하면 resume합니다.
-가까웠던 손이 가려져 사라지거나 깊이를 잃으면 자동 재개하지 않습니다.
+150 mm 이내에서 pause, 200 mm 밖의 손 또는 손 미검출 상태가 1초 동안 유지되면 재개/집기 재검출합니다.
+손 미검출도 정상적인 RGB-D·추론·관절 입력이 연속으로 유지될 때만 인정합니다.
+손이 검출됐지만 깊이를 잃었거나 입력이 끊기면 자동 재개하지 않습니다.
 일시정지 거리는 요청 기준이며 제동거리 보장이 아닙니다. 안전 인증 비상정지 회로의 대체가 아닙니다.
 robot.launch.py는 기본적으로 supervisor/worker/place의 게이트와 함께 --control로 실행합니다.
 """
@@ -114,6 +115,8 @@ class HandGeometry:
         self.grip_half = (vertices.max(0)-vertices.min(0))/2
 
     def measure(self, result, depth, intrinsics, joints, payload):
+        if not result.hand_landmarks and not np.any(np.isfinite(depth) & (depth > .08) & (depth < 2.5)):
+            return Reading(reason='No valid scene depth; hand absence cannot be confirmed')
         camera = self.tf.base_camera(joints)
         data = self.tf.data
         rotations = data.geom_xmat[self.fixed].reshape(-1, 3, 3)
@@ -185,7 +188,7 @@ class Emergency(Node):
         self.reading, self.payload = Reading(), None
         self.supervisor, self.ack = {}, {}
         self.supervisor_at = self.ack_at = self.joints_at = 0.
-        self.stopped_since, self.clear_since = None, None
+        self.stopped_since, self.clear_since, self.hand_absent_since = None, None, None
         self.need_retreat = set()
         self.state, self.reason, self.pending = 'monitoring', 'Starting', None
         self.pause_id, self.pause_job, self.pause_started = None, None, None
@@ -393,9 +396,16 @@ class Emergency(Node):
                     self.need_retreat.add(hand)
                 elif healthy and distance >= self.args.resume_mm/1000:
                     self.need_retreat.discard(hand)
+            if healthy and not reading.hands:
+                self.hand_absent_since = self.hand_absent_since or now
+                if now-self.hand_absent_since >= self.args.clear_seconds:
+                    self.need_retreat.clear()
+            else:
+                self.hand_absent_since = None
             clear = (healthy and not self.need_retreat and
                      all(value is not None and value >= self.args.resume_mm/1000 for value in reading.hands.values()))
-            self.clear_since = (self.clear_since or now) if clear else None
+            # 미검출을 확인한 1초를 재사용해, 다시 1초를 더 기다리지 않습니다.
+            self.clear_since = (self.clear_since or self.hand_absent_since or now) if clear else None
             clear_stable = self.clear_since is not None and now-self.clear_since >= self.args.clear_seconds
             if not healthy:
                 proximity_state = 'UNAVAILABLE'
@@ -474,6 +484,7 @@ class Emergency(Node):
                         pick_restart_order_id=self.pick_restart_order_id,
                         distance_mm=None if reading.distance is None else reading.distance*1000,
                         hands_mm={key: None if value is None else value*1000 for key, value in reading.hands.items()},
+                        hand_absent_s=0. if self.hand_absent_since is None else now-self.hand_absent_since,
                         awaiting_retreat=sorted(self.need_retreat), closest_body=reading.closest_body,
                         frame_stamp_ns=reading.stamp_ns, payload_geometry_available=self.payload is not None,
                         reason=self.reason)
@@ -498,7 +509,8 @@ def main():
     parser.add_argument('--hz', type=float, default=20.)
     parser.add_argument('--stop-mm', type=float, default=150.)
     parser.add_argument('--resume-mm', type=float, default=200.)
-    parser.add_argument('--clear-seconds', type=float, default=1.)
+    parser.add_argument('--clear-seconds', type=float, default=1.,
+                        help='Continuous visible clearance or healthy hand-absence duration required before resume.')
     parser.add_argument('--hand-radius-mm', type=float, default=12.)
     parser.add_argument('--model-margin-mm', type=float, default=10.)
     parser.add_argument('--watchdog', type=float, default=.3)
