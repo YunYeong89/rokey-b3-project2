@@ -1,0 +1,8 @@
+# 실행 중 생기는 파일 (구역 설정 · 스냅샷 · 음성 캐시 · 이벤트 기록 · 마커 이미지)
+data/
+# 가중치 (yolov8n.pt 는 첫 실행 때 자동 다운로드)
+models/*.pt
+__pycache__/
+.venv/
+# CLIP 텍스트 인코더 (YOLO-World 문구를 바꿀 때만 필요, 354MB)
+weights/

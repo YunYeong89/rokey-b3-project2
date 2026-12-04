@@ -39,11 +39,12 @@
     <p class="lead">픽업 번호와 확인번호 4자리를 입력하세요</p>
     <form id="manual" autocomplete="off">
       <label for="code">픽업 번호</label>
-      <input id="code" placeholder="A-017" maxlength="6" inputmode="text">
+      <input id="code" placeholder="A-017" maxlength="6" inputmode="none" autocomplete="off">
       <label for="check">확인번호 (4자리)</label>
-      <input id="check" placeholder="0000" maxlength="4" inputmode="numeric" pattern="[0-9]*">
+      <input id="check" placeholder="0000" maxlength="4" inputmode="none" pattern="[0-9]*" autocomplete="off">
       <button class="btn" id="manualBtn">확인</button>
     </form>
+    <div class="kpad" id="kpad" hidden></div>
     <div class="note">
       카메라는 <b>가게 PC에서 <code>http://localhost:8000/kiosk</code></b> 로 열었을 때 동작해요.
       다른 기기(태블릿 등)에서 <code>http://IP주소</code>로 열면 브라우저가 카메라를 막을 수 있어요 — 그럴 땐 위 수동 입력을 쓰세요.

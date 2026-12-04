@@ -295,7 +295,7 @@ class PickupService:
             if state == "done" and prev.get("state") != "done" and first:
                 store.apply_picked({**st.get("picked", {}), **st.get("staff_items", {})}, ref=uid)
             if state == "done" and oid is not None:
-                o = orders.mark_ready(oid, st.get("picked", {}), st.get("staff_items", {}))
+                o = orders.mark_ready(oid, st.get("picked", {}), st.get("staff_items", {}), st.get("slot"))
                 st["pickup_code"] = o.get("pickup_code")
                 self._attach_pending(o)   # 사진이 먼저 와 있었으면 (QR · 번호는 이미 발급됨)
                 uid = order_uid(o)

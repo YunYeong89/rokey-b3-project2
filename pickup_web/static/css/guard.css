@@ -1,0 +1,55 @@
+/* 🛒 장바구니 반출 감시 (js/guard.js) */
+.gbtn{font-size:11px;font-weight:800;padding:4px 10px;border-radius:99px;background:rgba(255,255,255,.18);color:#fff;white-space:nowrap}
+.gbtn[hidden]{display:none}
+.gbtn.off{opacity:.7}
+.gbtn.mon{background:var(--accent);color:var(--ink)}
+.gbtn.auth{background:var(--ok)}
+.gbtn.alarm{background:var(--danger);animation:g-blink .8s steps(2,start) infinite}
+@keyframes g-blink{50%{background:#fff;color:var(--danger)}}
+
+body.g-wide main,body.g-wide .tabs,body.g-wide .bar{max-width:1320px}
+.g-off[hidden],.g-wrap[hidden],.g-alarm[hidden],.g-novid[hidden]{display:none}
+.g-off h3{margin:2px 0 6px}
+.g-wrap{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
+@media (max-width:900px){.g-wrap{grid-template-columns:1fr}}
+
+.g-video{position:relative;background:#111;border-radius:var(--radius);overflow:hidden;aspect-ratio:16/9;display:grid;place-items:center}
+.g-video img{width:100%;height:100%;object-fit:contain;display:block}
+.g-novid{position:absolute;color:#cfd8dc;font-size:14px}
+
+.g-alarm{margin:12px 0 0;display:flex;gap:14px;align-items:center;border:2px solid var(--danger);background:#fef2f2}
+.g-alarm img{width:300px;max-width:45%;border-radius:10px;background:#111}
+.g-alarm b{color:var(--danger);font-size:17px}
+.g-reason{font-weight:700;margin-top:4px}
+.g-caption{font-size:12px;color:var(--muted)}
+.g-back{margin-top:6px;font-weight:700}
+
+.g-side{display:flex;flex-direction:column;gap:10px}
+.g-state{border-radius:14px;padding:14px;text-align:center;font-size:22px;font-weight:800;background:#455a64;color:#fff}
+.g-state.mon{background:var(--accent);color:var(--ink)}
+.g-state.auth{background:var(--ok)}
+.g-state.alarm{background:var(--danger);animation:g-blink2 .8s steps(2,start) infinite}
+@keyframes g-blink2{50%{background:#7f1d1d}}
+.g-info{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:10px 12px;margin:0;
+  display:grid;grid-template-columns:auto 1fr;gap:6px 10px;font-size:13px}
+.g-info dt{color:var(--muted);white-space:nowrap}
+.g-info dd{margin:0;word-break:keep-all}
+.g-info .ok{color:var(--ok)}.g-info .warn{color:#b45309;font-weight:700}
+.g-reset{width:100%;background:#b91c1c}
+.g-reset.hot{background:#fff;color:#b91c1c;box-shadow:0 0 0 3px #b91c1c inset;font-size:17px}
+.g-btns{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.g-h{margin:4px 2px 0;font-size:13px;color:var(--muted)}
+.g-log{list-style:none;margin:0;padding:6px 10px;background:var(--card);border:1px solid var(--line);border-radius:14px;
+  max-height:320px;overflow:auto;font-size:12px}
+.g-log li{padding:5px 0;border-bottom:1px dashed var(--line)}
+.g-log li:last-child{border-bottom:0}
+.g-log time{color:var(--muted);font-variant-numeric:tabular-nums;margin-right:6px}
+.g-log li.ok{color:var(--ok)}.g-log li.warn{color:#b45309}.g-log li.alarm{color:var(--danger);font-weight:700}
+
+/* 영상 밑 버튼 (2 x 2): 경보 해제 · 상태 / 음소거 · 감시 끄기 */
+.g-ctl{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+.g-ctl .g-reset{font-size:22px;padding:20px;border-radius:18px}
+.g-ctl .g-state{display:grid;place-items:center;font-size:26px;border-radius:18px;padding:16px}
+.g-big{font-size:24px;padding:20px;border-radius:18px;border-width:2.5px}
+.g-side .g-log{max-height:calc(100vh - 230px);min-height:420px}
+.g-side .g-h{margin:2px 2px 6px;font-size:15px}

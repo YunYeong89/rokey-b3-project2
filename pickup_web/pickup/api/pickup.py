@@ -112,6 +112,8 @@ def build(svc):
             store.alert("info", f"픽업 {o['pickup_code']} 수령 완료")
             out = Orders.view(o, now)
         svc.robot.send_pickup(o["order_id"], o["pickup_code"])
+        if getattr(svc, "guard", None) is not None:   # 반출 감시: 이 주문 바구니는 들고 나가도 경보 안 울림
+            svc.guard.notify_pickup(o["pickup_code"], o.get("slot"))
         return {"ok": True, "order": out}
 
     @r.post("/api/pickup/verify")

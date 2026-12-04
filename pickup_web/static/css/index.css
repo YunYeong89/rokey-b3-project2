@@ -161,6 +161,9 @@
   .bagphoto .bp-slot{background:#f1ede3;border-radius:8px;padding:1px 8px;font-size:12px}  /* 나중에 "N번 칸" */
   .bagphoto img{display:block;width:100%;max-height:200px;object-fit:cover;cursor:zoom-in;background:#f1ede3}
   .bagphoto.big img{max-height:none;object-fit:contain;cursor:zoom-out}
+  .pk-slot{margin:6px 0 10px;padding:12px 14px;border-radius:16px;background:#ecfdf5;border:1.5px solid #16a34a;color:#166534;
+    text-align:center;font-size:17px;font-weight:800}
+  .pk-slot b{font-size:24px}
   /* 고객번호 · 개인화 추천 */
   .hbtns{margin-left:auto;display:flex;align-items:center;gap:6px}.hbtns .mode{margin-left:0}
   @media (max-width:480px){.hbtns .mode{display:none}}

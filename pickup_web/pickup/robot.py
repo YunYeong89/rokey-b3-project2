@@ -213,6 +213,7 @@ class MockRobot:
         if picked and mock_photo_enabled():   # 실제 로봇처럼 done 보다 먼저 사진 (웹은 기다렸다가 붙임)
             self._photo(oid, picked)
         self._st(order_id=oid, state="done", done=done, total=total, picked=picked, staff_items=staff,
+                 slot=1 if oid % 2 else 2,      # 실제 로봇처럼 바구니를 둔 가져가는 구역 (데모: 홀수 1번 · 짝수 2번)
                  message="담기 완료! 픽업대에서 가져가세요")
 
     def _photo(self, oid, picked):

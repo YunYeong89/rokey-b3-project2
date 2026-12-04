@@ -482,9 +482,9 @@ function startCountdown(exp){
 }
 
 /* 봉투 '담긴 모습' 사진 카드 (QR 아래). 사진이 없으면 아무것도 그리지 않음 — 늦게 오면 다음 확인(2초) 때 나타남
-   .bp-slot: 나중에 "N번 칸"(픽업대 칸 번호)을 넣을 자리 — 지금은 비워 두고 숨김 */
+   .bp-slot: "N번 구역" (로봇 order_status 의 slot = 바구니를 밀어 둔 가져가는 구역). 없으면 숨김 */
 const bagPhotoHtml=o=>o.photo_url?`<figure class="bagphoto" id="bagPhoto">
-    <figcaption>📷 담긴 모습<span class="bp-slot" hidden></span><small>눌러서 크게 보기</small></figcaption>
+    <figcaption>📷 담긴 모습<span class="bp-slot" ${o.slot?"":"hidden"}>${o.slot?`${o.slot}번 구역`:""}</span><small>눌러서 크게 보기</small></figcaption>
     <img src="${o.photo_url}" alt="봉투에 담긴 상품 사진"></figure>`:"";
 
 function renderOrder(o){
@@ -499,7 +499,8 @@ function renderOrder(o){
     const qr=API.qrUrl(o.order_id,my.client_secret);
     body=`<div class="st-title">담기 완료! 픽업 준비됐어요</div>
       <div class="steps" style="margin-top:12px">${stepsHtml("done")}</div>
-      <div class="pk-code"><small>픽업 번호 · 바구니 라벨</small><b>${o.pickup_code}</b></div>
+      <div class="pk-code"><small>주문번호 · 바구니 라벨</small><b>${o.pickup_code}</b></div>
+      ${o.slot?`<div class="pk-slot">🧺 <b>${o.slot}번</b> 구역에 있는 장바구니를 들고 가세요</div>`:""}
       <div class="qrbox">${qr?`<img src="${qr}" alt="픽업 QR 코드" id="qrImg">`
         :`<div class="empty">브라우저 데모에서는<br>QR이 나오지 않아요</div>`}</div>
       <div class="st-msg" style="margin:4px 0 2px;color:var(--ink);font-weight:700">가게의 픽업 키오스크에 이 QR을 보여 주세요</div>
@@ -509,7 +510,8 @@ function renderOrder(o){
       ${bagPhotoHtml(o)}${lists}${closeBtn("닫기")}`;
   }else if(st==="picked_up"){
     body=`<div class="robot">🎉</div><div class="st-title">수령 완료</div>
-      <div class="st-msg">${o.pickup_code} 주문을 ${hhmm(o.picked_up_at)}에 받아 가셨어요. 감사합니다!</div>${lists}${ok}`;
+      <div class="st-msg">${o.pickup_code} 주문을 ${hhmm(o.picked_up_at)}에 받아 가셨어요. 감사합니다!</div>
+      ${o.slot?`<div class="pk-slot">🧺 <b>${o.slot}번</b> 구역의 장바구니를 들고 가세요</div>`:""}${lists}${ok}`;
   }else if(st==="expired"){
     body=`<div class="robot">⌛</div><div class="st-title">픽업 시간이 지났어요</div>
       <div class="st-msg">직원에게 픽업 번호 <b>${o.pickup_code}</b>를 알려 주세요</div>${lists}${ok}`;
@@ -585,7 +587,7 @@ async function loadPickups(){
   let d;try{d=await API.pickups()}catch(e){return}
   $("#pk-sub").textContent=`준비 완료 후 ${d.expire_min}분 지나면 만료`;
   $("#pickups").innerHTML=d.orders.length?d.orders.map(o=>{const exp=o.status==="expired", left=o.expires_at-d.now;
-    return `<tr><td><b>${o.pickup_code}</b>${planDetail(o.plan,o.keywords_call)}</td><td>${hhmm(o.ready_at)}</td>
+    return `<tr><td><b>${o.pickup_code}</b>${o.slot?` <span class="tag ok">${o.slot}번 구역</span>`:""}${planDetail(o.plan,o.keywords_call)}</td><td>${hhmm(o.ready_at)}</td>
       <td class="n" style="text-align:left;${exp||left<300?"color:var(--danger)":""}">${exp?`${hhmm(o.expires_at)} 만료`:fmtLeft(left)}</td>
       <td class="n">${o.count}</td>
       <td>${exp?`<span class="tag mismatch">만료 · 바구니 정리</span>`:`<span class="tag ok">수령 대기</span>`}</td></tr>`}).join("")
@@ -656,10 +658,11 @@ async function loadMembers(){
    비회원: 주문하기 / 손님: 주문하기 · 구매 이력 / 관리자: 직원 · 재고 · 회원 · 분석 (주문 화면·장바구니 바·추천 없음)
    서버 API 도 같은 권한 (직원 · 회원 API 는 관리자만, 구매 이력은 본인만) */
 let view="shop";
-const canView=v=>isAdmin()?(v==="staff"||v==="members"||v==="analytics"):(v==="shop"||(v==="history"&&!!sess));
+const canView=v=>isAdmin()?(v==="staff"||v==="members"||v==="analytics"||v==="guard"):(v==="shop"||(v==="history"&&!!sess));
 const defaultView=()=>isAdmin()?"staff":"shop";
 function updateTabs(){const a=isAdmin();
-  $("#shopTab").hidden=a;$("#historyTab").hidden=!sess||a;$("#staffTab").hidden=!a;$("#membersTab").hidden=!a;$("#analyticsTab").hidden=!a}
+  $("#shopTab").hidden=a;$("#historyTab").hidden=!sess||a;$("#staffTab").hidden=!a;$("#membersTab").hidden=!a;$("#analyticsTab").hidden=!a;
+  $("#guardTab").hidden=!a;$("#guardBtn").hidden=!a}  // 🛒 반출 감시 (js/guard.js)
 function show(v){
   if(!canView(v)) v=defaultView();
   view=v;
@@ -668,7 +671,9 @@ function show(v){
   $("#cart").style.display=v==="shop"?"block":"none";fitCart();
   clearInterval(staffTimer);
   if(typeof Dash!=="undefined") Dash.close();  // 분석 탭을 떠나면 그래프 정리·자동 갱신 중지
+  if(typeof Guard!=="undefined") Guard.close();  // 반출 감시 탭을 떠나면 영상 끊기
   if(v==="analytics"&&typeof Dash!=="undefined") Dash.open();
+  else if(v==="guard"&&typeof Guard!=="undefined") Guard.open();
   else if(v==="staff"){loadStaff();staffTimer=setInterval(loadStaff,1500)}
   else if(v==="history") loadHistory();
   else if(v==="members") loadMembers();
@@ -683,6 +688,6 @@ loadProducts().then(async()=>{
   if(sess) await API.me().catch(()=>{});  // 저장된 로그인이 아직 유효한지 (만료면 Server.j 가 로그아웃 처리)
   const want=location.hash.slice(1)||defaultView();  // #history, #staff, #members 로 바로 열기 (관리자는 기본 직원 · 재고)
   show(want);
-  const needLogin=(want==="history"&&!sess)||(["staff","members","analytics"].includes(want)&&!isAdmin());
+  const needLogin=(want==="history"&&!sess)||(["staff","members","analytics","guard"].includes(want)&&!isAdmin());
   if(needLogin){openCust();toast(want==="history"?"구매 이력은 로그인이 필요해요":"관리자 로그인이 필요해요")}
   restoreMy()});

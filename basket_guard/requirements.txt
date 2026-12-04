@@ -1,0 +1,15 @@
+# basket_guard — pip install -r requirements.txt
+# ROS Jazzy(cv_bridge)와 같은 PC 라면 numpy 1.x 유지 (프로젝트 루트 requirements.txt 와 같은 조건)
+numpy>=1.26,<2
+opencv-python>=4.6,<4.12     # QRCodeDetector · aruco 포함 (4.7+ 는 aruco 가 기본 모듈)
+ultralytics>=8.1             # YOLOv8n — torch · torchvision 이 같이 설치됨 (README "설치" 의 torchvision 주의 참고)
+PyQt5>=5.15                  # 관리자 화면
+pygame>=2.1                  # 경고음 · 음성 재생
+gTTS>=2.3                    # 한국어 음성 합성 (처음 한 번만 인터넷, 이후 data/sound_cache 사용)
+pyttsx3>=2.90                # 오프라인 음성 (리눅스: sudo apt install espeak-ng)
+
+# 선택
+# clip (git+https://github.com/ultralytics/CLIP.git) — YOLO-World 문구를 처음 심을 때 ultralytics 가 자동 설치
+# edge-tts                   # 더 자연스러운 음성 "선희" (LLM_sam2 와 같은 목소리) — 있으면 가장 먼저 사용
+# pyzbar                     # QR 인식 강화 (리눅스: sudo apt install libzbar0)
+# pytest                     # python -m pytest tests

@@ -50,3 +50,8 @@ class VerifyReq(BaseModel):
 class ManualReq(BaseModel):
     pickup_code: str = ""
     check: str = ""
+
+
+class GuardCmdReq(BaseModel):
+    cmd: str                                   # reset / authorize / test_alarm / mute
+    value: bool = False                        # mute 켜기·끄기

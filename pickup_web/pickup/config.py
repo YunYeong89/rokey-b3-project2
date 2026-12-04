@@ -96,3 +96,7 @@ INVENTORY_POLICY_FILE = DATA / "inventory_policy.json"   # 재고 정책 (입고
 PACKING_RESULTS_DIR = Path(os.environ.get("PACKING_RESULTS_DIR") or BASE.parent / "packing_planning" / "results")
 REC_EVAL_FILE = BASE / "analysis" / "recommender" / "evaluation_v3" / "experiment_results.csv"   # 추천 오프라인 평가 (실험 탭)
 ANALYTICS_TZ_HOURS = 9          # 표시 기준 시간대 Asia/Seoul (UTC+9, 서머타임 없음)
+
+# ---- 장바구니 반출 감시 (../basket_guard) 연동: 관리자 🛒 반출 감시 탭, 키오스크 수령 완료 → 반출 허용
+GUARD_URL = os.environ.get("PICKUP_GUARD_URL", "http://127.0.0.1:8010")   # basket_guard 의 web_link (같은 PC)
+GUARD_DIR = Path(os.environ.get("PICKUP_GUARD_DIR") or BASE.parent / "basket_guard")   # ▶ 감시 시작 버튼이 실행할 폴더

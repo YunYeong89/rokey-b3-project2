@@ -25,6 +25,14 @@ def normalize_code(text):
     return f"{m.group(1).upper()}-{int(m.group(2)):03d}" if m else (text or "").strip().upper()
 
 
+def _slot(v):
+    """로봇 order_status 의 slot (1, "2" …) -> 1 / 2, 없거나 이상하면 None"""
+    try:
+        return int(v) if v not in (None, "") and int(v) > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def order_uid(o):
     """구매 이력에서 주문 하나를 구분하는 값 (예전 기록에는 uid 가 없어서 만들어 씀)"""
     return o.get("uid") or f"{o['order_id']}-{int(o['created_at'])}"
@@ -92,8 +100,8 @@ class Orders:
                 return code
         raise RuntimeError("남은 픽업 번호가 없어요")
 
-    def mark_ready(self, oid, picked, staff_items):
-        """로봇 done -> 픽업 번호·token 발급, ready_for_pickup"""
+    def mark_ready(self, oid, picked, staff_items, slot=None):
+        """로봇 done -> 픽업 번호·token 발급, ready_for_pickup. slot: 로봇이 바구니를 둔 가져가는 구역 (1 / 2)"""
         o = self.orders.get(oid)
         if o is None:  # 기록에 없는 주문(서버 재시작 전에 로봇이 받은 주문 등)도 픽업은 되게
             o = self.new({**staff_items, **picked}, oid)
@@ -101,7 +109,7 @@ class Orders:
             return o
         now = time.time()
         o["pickup_token"] = secrets.token_urlsafe(16)
-        o.update(pickup_code=self._new_code(), picked=picked, staff_items=staff_items,
+        o.update(pickup_code=self._new_code(), picked=picked, staff_items=staff_items, slot=_slot(slot),
                  status="ready_for_pickup", ready_at=now, expires_at=now + self.expire_min * 60)
         self.by_token[o["pickup_token"]] = o
         self.save()

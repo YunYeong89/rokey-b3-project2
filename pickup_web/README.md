@@ -153,6 +153,22 @@ python3 -m pickup.auth delete user1      # 계정 삭제
 - 완료 상태(`state: "done"`)에는 `picked`(로봇이 담은 상품) 외에 `staff_items`(직원이 준비할 가상 상품, 예: `{"cola": 1}`)가 함께 옵니다.
 - 픽업 번호는 서버가 만들므로 로봇 노드는 `done`만 보내면 됩니다. `/pickup`을 받는 `on_pickup()`은 TODO(바구니를 픽업대로 옮기기)입니다.
 
+## 🛒 장바구니 반출 감시 (`../basket_guard`, `pickup/guard.py`, `pickup/api/guard.py`)
+C270 카메라로 보관 구역의 바구니를 지켜보다가 **키오스크 QR 수령 없이** 들고 나가면 경보를 울리는 프로그램과 연결합니다.
+
+- **키오스크 수령 완료 → 반출 허용**: `/api/pickup/verify` · `/manual` 이 성공하면 basket_guard 에 픽업 번호를 보내 30초 동안 경보를 끕니다
+  (응답을 기다리지 않음. basket_guard 가 꺼져 있어도 수령은 그대로 됨)
+- 관리자 헤더 **🛒 반출 감시** 버튼: 어느 탭에서든 감시 상태 (대기 / 감시 중 / 반출 허용 A-017 / 🚨 반출 경보 깜빡임 / 감시 꺼짐), 누르면 탭으로
+- 관리자 **🛒 반출 감시** 탭 (`#guard`): 실시간 영상(구역 · 상자 오버레이) · 상태 · 경보 스냅샷 · 경보 해제 · 테스트 인증/경보 · 음소거 · 이벤트 기록
+  - **▶ 감시 시작 / ■ 감시 끄기**: 상시 실행 서비스(`basket_guard/install_service.sh` → systemd `--user` `basket-guard`)가 있으면
+    `systemctl --user start|stop`, 없으면 `main.py --headless` 를 직접 실행 (로그 `basket_guard/data/guard_web.log`) · 종료 요청
+- API (모두 관리자): `GET /api/guard/status`, `POST /api/guard/command {cmd: reset|authorize|test_alarm|mute}`, `POST /api/guard/start|stop`,
+  `GET /api/guard/stream?t=<token>` · `/api/guard/alarm.jpg?t=<token>` (`<img>` 는 헤더를 못 보내서 token 을 주소로)
+- 설정: `PICKUP_GUARD_URL` (기본 `http://127.0.0.1:8010`), `PICKUP_GUARD_DIR` (기본 `../basket_guard`). 테스트 `tests/test_guard.py`
+- **가져가는 구역(slot)**: 로봇 `order_status`(done)의 `slot`(1 / 2) → 주문에 저장(`orders.json` 의 `slot`) →
+  손님 내 픽업 · 키오스크 결과 · 직원 픽업 대기 표에 "N번 구역", 키오스크 수령 시 반출 감시에 그 구역만 허용. `--mock` 은 홀수 주문 1번 · 짝수 2번
+- 키오스크 수동 입력칸을 터치하면 화면 키패드(A · 0~9 · - · ⌫ · 다음/확인)가 나옵니다 (터치 화면에서 OS 키보드가 안 뜨는 경우)
+
 ## QR 픽업
 ```
 손님 주문 → 로봇 담기(done) → 서버가 픽업 번호(A-017)·QR 발급 → 손님 화면에 QR 표시

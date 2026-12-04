@@ -191,6 +191,45 @@ $("#manual").addEventListener("submit", e => {
   verify("/api/pickup/manual", {pickup_code: code, check}, true);
 });
 
+/* ---------------- 화면 키패드: 입력칸을 터치하면 나옴 (터치 화면에서 OS 키보드가 안 뜨는 키오스크용) */
+const PAD = {
+  code: ["A", "1", "2", "3", "-", "4", "5", "6", "⌫", "7", "8", "9", "지움", "0", "다음 ›"],
+  check: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "확인"],
+};
+let padFor = null;
+function showPad(id) {
+  padFor = id;
+  const pad = $("#kpad");
+  pad.className = "kpad " + id;
+  pad.innerHTML = PAD[id].map(k => `<button type="button" data-k="${k}" class="${/^\d$|^A$|^-$/.test(k) ? "" : "fn"}">${k}</button>`).join("");
+  pad.hidden = false;
+  $("#manual").closest(".panel").classList.add("typing");     // 키패드가 들어가게 안내 문구를 숨기고 칸을 줄임
+  document.querySelectorAll("#manual input").forEach(el => el.classList.toggle("on", el.id === id));
+}
+function hidePad() {
+  $("#kpad").hidden = true; padFor = null;
+  $("#manual").closest(".panel").classList.remove("typing");
+  document.querySelectorAll("#manual input").forEach(el => el.classList.remove("on"));
+}
+["code", "check"].forEach(id => {
+  const el = $("#" + id);
+  el.addEventListener("pointerdown", () => showPad(id));
+  el.addEventListener("focus", () => showPad(id));
+});
+$("#kpad").addEventListener("pointerdown", e => e.preventDefault());   // 키를 눌러도 입력칸 선택이 풀리지 않게
+$("#kpad").addEventListener("click", e => {
+  const k = e.target.dataset?.k;
+  if (!k || !padFor) return;
+  const el = $("#" + padFor);
+  if (k === "⌫") el.value = el.value.slice(0, -1);
+  else if (k === "지움") el.value = "";
+  else if (k === "다음 ›") { $("#check").focus(); showPad("check"); return }
+  else if (k === "확인") { hidePad(); $("#manual").requestSubmit(); return }
+  else if (el.value.length < el.maxLength) el.value += k;
+  el.dispatchEvent(new Event("input"));
+  if (padFor === "check" && el.value.length === 4) $("#manualBtn").focus();
+});
+
 /* ---------------- 서버 확인 + 결과 화면 */
 async function verify(url, body, manual = false) {
   if (busy) return;
@@ -217,10 +256,12 @@ const label = (id, n) => { const p = names[id]; return `${p ? pic(p) + " " + p.n
 function showOk(o) {
   const picked = Object.entries(o.picked || {}), staff = Object.entries(o.staff_items || {});
   const staffTxt = staff.map(([k, n]) => label(k, n)).join(", ");
+  const slot = o.slot ? `<div class="r-slot"><b>${o.slot}번</b> 구역의 장바구니를 들고 가세요</div>` : "";
   showResult("ok", `
     <div class="r-icon">✅</div>
+    <div class="r-sub">주문번호</div>
     <div class="r-code">${o.pickup_code}</div>
-    <div class="r-title">${picked.length ? `바구니 ${o.pickup_code}을 가져가세요` : "수령 확인됐어요"}</div>
+    ${slot || `<div class="r-title">${picked.length ? `바구니 ${o.pickup_code}을 가져가세요` : "수령 확인됐어요"}</div>`}
     ${picked.length ? `<div class="r-items">${picked.map(([k, n]) => `<span>${label(k, n)}</span>`).join("")}</div>` : ""}
     ${staff.length ? `<div class="r-staff">🧑‍💼 직원에게 ${staffTxt}를 받아 가세요</div>` : ""}`,
     true, opts => window.KioskAnnounce?.qrResult(true, o, null, opts));      // 안내 음성 (kiosk_announce.js)
@@ -256,6 +297,7 @@ function showResult(kind, html, autoClose = true, voice = null) {
 }
 
 function reset() {  // 다시 스캔 대기. 결과 화면 동안은 QR 을 안 읽으므로 같은 QR 무시 시간을 닫힌 때부터 다시 셈
+  hidePad();
   if (last.text) last.t = Date.now();
   $("#result").className = "result";
   $("#code").value = ""; $("#check").value = "";

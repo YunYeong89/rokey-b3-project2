@@ -9,6 +9,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="css/index.css">
 <link rel="stylesheet" href="css/analytics.css">
+<link rel="stylesheet" href="css/guard.css">
 </head>
 <body>
 <header>
@@ -16,6 +17,7 @@
     <div class="logo">R</div>
     <div><div class="title">로키편의점 픽업</div><div class="sub">주문하면 로봇이 담아 드려요</div></div>
     <div class="hbtns">
+      <button class="gbtn off" id="guardBtn" hidden title="장바구니 반출 감시 화면 열기">🛒 반출 감시</button>
       <span class="mode" id="mode">연결 중…</span>
       <button class="mypk" id="custBtn">👤 로그인</button>
       <button class="mypk" id="myPickup" hidden>🎫 내 픽업</button>
@@ -27,6 +29,7 @@
     <button class="tab" data-v="staff" id="staffTab" hidden>📋 직원 · 재고</button>
     <button class="tab" data-v="members" id="membersTab" hidden>👥 회원</button>
     <button class="tab" data-v="analytics" id="analyticsTab" hidden>📊 분석</button>
+    <button class="tab" data-v="guard" id="guardTab" hidden>🛒 반출 감시</button>
   </nav>
 </header>
 
@@ -100,6 +103,41 @@
     <div class="an-filters" id="anFilters"></div>
     <div id="anBody"></div>
   </section>
+
+  <!-- 장바구니 반출 감시 (관리자만, js/guard.js · ../basket_guard 연동) -->
+  <section class="view" id="v-guard">
+    <div class="panel g-off" id="gOff" hidden>
+      <h3>🛒 반출 감시 프로그램이 꺼져 있어요</h3>
+      <p class="sub" style="color:var(--muted)" id="gOffMsg">C270 카메라로 보관 구역의 바구니를 지켜보다가, 키오스크 QR 수령 없이 들고 나가면 경보를 울립니다.</p>
+      <button class="btn" id="gStart">▶ 감시 시작</button>
+      <p class="pk-hint" style="text-align:left;margin-top:10px">상시 실행 설치(한 번): <code>basket_guard/install_service.sh</code> · 상태: <code>systemctl --user status basket-guard</code></p>
+    </div>
+    <div class="g-wrap" id="gWrap" hidden>
+      <div class="g-main">
+        <div class="g-video"><img id="gStream" alt="반출 감시 카메라 영상"><span class="g-novid" id="gNoVid">영상 연결 중…</span></div>
+        <div class="panel g-alarm" id="gAlarm" hidden>
+          <img id="gAlarmImg" alt="경보 스냅샷">
+          <div>
+            <b>🚨 미인증 장바구니 반출 감지</b>
+            <div id="gAlarmTime"></div>
+            <div class="g-reason" id="gAlarmReason"></div>
+            <div class="g-caption" id="gAlarmCap"></div>
+            <div class="g-back" id="gAlarmBack"></div>
+          </div>
+        </div>
+        <div class="g-ctl">
+          <button class="btn g-reset" id="gReset">경보 해제 / 리셋</button>
+          <div class="g-state" id="gState">-</div>
+          <button class="btn ghost g-big" id="gMute">음소거</button>
+          <button class="btn ghost g-big" id="gStop">■ 감시 끄기</button>
+        </div>
+      </div>
+      <div class="g-side">
+        <h4 class="g-h">이벤트 기록</h4>
+        <ul class="g-log" id="gLog"></ul>
+      </div>
+    </div>
+  </section>
 </main>
 
 <div class="cart" id="cart">
@@ -118,5 +156,6 @@
 <script src="js/index.js"></script>
 <script src="vendor/chart.umd.min.js"></script>
 <script src="js/analytics.js"></script>
+<script src="js/guard.js"></script>
 </body>
 </html>
