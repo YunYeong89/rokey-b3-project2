@@ -126,7 +126,7 @@ def fake_node(pick=False):
     def approach(*args):
         events.append(('approach', None))
         return .35
-    detector.robot = SimpleNamespace(move=move, move_path=path, pose=lambda: [0.]*6,
+    detector.robot = SimpleNamespace(move=move, move_path=path, pose=lambda: np.r_[q[:3]*1000, [0., 0., 0.]].tolist(),
         joints=lambda: np.degrees(q).copy(), validate_model=lambda *args: None,
         validate_plan=lambda *args: None, approach=approach)
     geometry = SimpleNamespace(base_camera=lambda pose: np.eye(4))
@@ -145,7 +145,9 @@ def fake_node(pick=False):
         return [SimpleNamespace(pre=np.full(6, .2), reach=np.full((8, 6), .3) if not observe_only else np.empty((0, 6)),
             leave=np.vstack([np.full((8, 6), .31), np.full((8, 6), .4)]) if not observe_only else np.empty((0, 6)),
             gap=.09, terms=dict(label='spam-0', pick_allowed=not observe_only))]
-    detector.engine = SimpleNamespace(configure=lambda *args: None, tf=None, surfaces=lambda *args, **kw: np.ones((10, 3)),
+    tf = SimpleNamespace(base_tcp=lambda joints: np.r_[np.c_[np.eye(3), joints[:3]], [[0., 0., 0., 1.]]],
+                         controller_pose=lambda tcp: np.r_[tcp[:3, 3]*1000, [0., 0., 0.]].tolist())
+    detector.engine = SimpleNamespace(configure=lambda *args: None, tf=tf, surfaces=lambda *args, **kw: np.ones((10, 3)),
         observation_validator=lambda *args: (lambda q: True), plan=plan, best=lambda p: p[0],
         payload=lambda plans: [dict(label='spam-0', pick_allowed=p.terms['pick_allowed']) for p in plans], stats={},
         diagnostics={'spam-0': {'usable_depth_ratio': .9, 'fused_points': 250}})

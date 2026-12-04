@@ -248,7 +248,7 @@ class GraspDetector(ObjectDetector):
                                 self.pipeline.geometry.base_camera(pose), 'selected_stage2')
                             self.target_label = result.labels[index]
                         self.grip(self.selected.gap*1000)
-                        self.robot.move_path(self.selected.pre, getattr(self.args, 'observe_speed', 1.))
+                        self.move_pick_path(self.selected.pre, 'observation', getattr(self.args, 'observe_speed', 1.))
                         self.settle_after_motion('grasp_refine')
                         return bgr, 'At centered pre-grasp observation; waiting for fresh RGB-D to refine the grasp'
                     self.plan_joints = joints.copy()
@@ -488,10 +488,10 @@ class GraspDetector(ObjectDetector):
         self.state = 'picking'
         paths = pick_paths(self.plan_joints, plan.pre, plan.reach, plan.leave)
         self.grip(plan.gap*1000)
-        self.robot.move_path(paths['entry'][1:])
+        self.move_pick_path(paths['entry'][1:], 'entry')
         self.grip(self.hold_width(plan), hold=True)
-        self.robot.move_path(paths['lift'][1:])
-        self.robot.move_path(paths['retreat'][1:])
+        self.move_pick_path(paths['lift'][1:], 'lift')
+        self.move_pick_path(paths['retreat'][1:], 'retreat')
         payload.update(state='picked', ready=False, robot_tcp_mm_zyz_deg=self.robot.pose(),
                        gripper_width_mm=self.rg.get_width(), grip_detected=bool(self.rg.status_word() & 2))
         self.state = 'picked'
@@ -501,6 +501,23 @@ class GraspDetector(ObjectDetector):
             if stamp >= self.fresh_after_ns:
                 break
         self.publish(bgr, payload)
+
+    def move_pick_path(self, path, phase, speed=1.):
+        """서비스 성공 응답과 실제 도달을 구분하고, 미도달이면 집기·다음 단계로 진행하지 않습니다."""
+        path = np.asarray(path, float).reshape(-1, 6)
+        target = self.engine.tf.controller_pose(self.engine.tf.base_tcp(path[-1]))
+        before = self.robot.pose()
+        print(f'Pick {phase}: TCP {np.round(before[:3], 1).tolist()} -> {np.round(target[:3], 1).tolist()} mm; '
+              f'{len(path)} joint waypoints', flush=True)
+        self.robot.move_path(path, speed)
+        actual = self.robot.pose()
+        position_error = float(np.max(np.abs(np.asarray(actual[:3])-target[:3])))
+        joint_error = float(np.max(np.abs(self.robot.joints()-np.degrees(path[-1]))))
+        print(f'Pick {phase}: actual TCP {np.round(actual[:3], 1).tolist()} mm; '
+              f'position error {position_error:.1f} mm, joint error {joint_error:.2f} deg', flush=True)
+        if not np.isfinite([position_error, joint_error]).all() or position_error > 3. or joint_error > 1.:
+            raise RuntimeError(f'Pick {phase} did not reach its target: {position_error:.1f} mm / '
+                               f'{joint_error:.2f} deg; not advancing the grasp sequence')
 
     def get_positions(self, request, response):
         requested = time.monotonic()
