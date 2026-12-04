@@ -24,9 +24,9 @@ photo (/place/photo, RobotCommand, worker가 마지막 상품을 넣은 뒤 한 
   (사진 자세의 깊이도 함께), handoff_slots = [1번, 2번] 우선순위(로봇 기준 left=+y · right=-y)로 빈칸 쪽을 고름:
   바구니를 옆(+-y)으로 테이블 끝까지 민 뒤 앞(+x)으로 테이블 끝까지 밀어 모서리에 둠. 구간마다 HOME +150 mm에서 출발해
   밀 위치 x, y 위(안 물건 위 높이)로 TCP를 아래로 향해 가고, 약간 떨어진 자리에서 미는 높이까지 내려온 뒤 테이블 축을
-  따라 벌린 두 손가락(모서리에서 handoff_corner_mm 안쪽)으로 밂. 길 · 도착 자리 · 손가락 내릴 자리가 비어야 하고
-  (바닥 위 occupied_height 넘는 깊이 점 없음), 옆으로 미는 자세는 모두 IK가 있어야 함. 앞으로 미는 구간은 팔이 닿는
-  만큼만 밂 (forward_short_mm). 기준은 바구니 검출의 bounding box(basket_box), 테이블 끝은 관측한 테이블 면
+  따라 벌린 두 손가락(모서리에서 handoff_corner_mm 안쪽)으로 밂. 빈칸 = 밀어 둘 모서리 칸 ROI에 물체(바닥 위
+  occupied_height 넘는 깊이 점 묶음의 bounding box)가 없음. 옆으로 미는 자세는 모두 IK가 있어야 하고, 앞으로 미는 구간은
+  팔이 닿는 만큼만 밂 (forward_short_mm). 기준은 바구니 검출의 bounding box(basket_box)와 robot_table 끝
   (handoff_edge_margin_mm 남김), 손가락 두께는 RG2 충돌 형상. 밀어 둔 자리는 다음 바구니 인식에서 제외 (handoff_parked).
 photo_cancel (/place/photo_cancel, worker가 사진 시간 초과 때): 같은 주문의 진행 중 사진 동작에 move_stop을 보내고
   다음 이동 시작을 막음. 실행 중 경로 내부의 구간별 취소 확인은 기존 구현 그대로입니다.
@@ -66,7 +66,7 @@ PHOTO_DEFAULTS = dict(
     photo_quality=80,        # JPEG 품질
     handoff=True,            # 사진 뒤 바구니를 테이블 좌우 끝 빈 칸으로 밀어 둠
     handoff_slots=['left', 'right'],  # 1번, 2번 칸 (우선순위 순, 로봇 기준 left = +y, right = -y)
-    handoff_edge_margin_mm=20.,   # 민 바구니 바깥 면과 (관측한) 테이블 끝 사이에 남길 거리
+    handoff_edge_margin_mm=20.,   # 민 바구니 바깥 면과 테이블 끝(robot_table) 사이 거리, 칸 ROI 둘레 여유
     handoff_push_height_mm=30.,   # 미는 TCP 높이 (바구니 바닥 위)
     handoff_clearance_mm=60.,     # 내리기 전 · 들어 올린 TCP 높이 (테두리 위)
     handoff_standoff_mm=30.,      # 내리는 위치: bounding box 면과 손가락 바깥 면 사이
@@ -74,9 +74,7 @@ PHOTO_DEFAULTS = dict(
     handoff_open_mm=100.,         # 미는 동안 RG2 최대 벌림 (두 손가락으로 면을 밀어 회전 방지)
     handoff_corner_mm=40.,        # 벌린 손가락을 상자 모서리에서 이만큼 안쪽에 둠 (모서리를 누르지 않음)
     handoff_max_yaw_deg=15.,      # 바구니 면이 미는 방향과 이보다 더 틀어지면 밀지 않음
-    handoff_min_points=40,        # 영역 안 바닥 위 점이 이 이상이면 막힘 (깊이 2 px 간격)
-    handoff_cell_mm=20.,          # 관측 확인 격자
-    handoff_min_seen=.8)          # 영역 격자 중 깊이가 보인 비율이 이보다 작으면 관측 안 됨으로 막힘
+    handoff_min_points=40)        # 칸 ROI 안 바닥 위 점이 이 이상이면 물체 (깊이 2 px 간격)
 
 
 def setting(c, key):
@@ -133,54 +131,47 @@ def gripper_reach(tf, height):
     return reach
 
 
-def push_leg(c, box, axis, points, table, finger, limit=None):
-    """box를 테이블 축 axis(+-y 또는 +x) 쪽, 관측한 테이블 끝까지 미는 한 구간 -> dict 또는 막힌 이유 문자열.
-    TCP는 아래를 보고 손가락은 axis에 수직으로 벌림. box 뒤쪽 끝에서 약간 떨어진 위에서 미는 높이까지 내려온 뒤 axis로 밂.
-    지나갈 길 · 도착 자리와 뒤쪽 손가락이 내려갈 자리가 비어 있어야 함. 테이블 끝 = 보인 테이블 면의 끝 (그 너머가 바닥처럼
-    낮게 보이거나 robot_table 끝까지 보일 때만, robot_table 바깥은 쓰지 않음). limit: axis로 밀 최대 거리 (팔이 닿는 만큼).
-    dict: box(민 뒤), poses(위 · 내림 · 밀기 · 물러남 · 올림, 밀 필요 없으면 빈 목록), moved(mm), opening, edge(axis 좌표 mm)"""
+def push_leg(c, box, axis, table, finger, limit=None):
+    """box를 테이블 축 axis(+-y 또는 +x) 쪽 테이블 끝(robot_table, handoff_edge_margin_mm 남김)까지 미는 한 구간
+    -> dict 또는 막힌 이유 문자열. TCP는 아래를 보고 손가락은 axis에 수직으로 벌림. box 뒤쪽 끝에서 약간 떨어진 위에서
+    미는 높이까지 내려온 뒤 axis로 밂. limit: axis로 밀 최대 거리 (팔이 닿는 만큼).
+    dict: box(민 뒤), poses(위 · 내림 · 밀기 · 물러남 · 올림, 밀 필요 없으면 빈 목록), moved(mm), opening"""
     axis = np.asarray(axis, float)
     side = np.array([-axis[1], axis[0]])
     xy = np.asarray(box[:2], float)
-    floor, margin, cell = c.center[2], setting(c, 'handoff_edge_margin_mm'), setting(c, 'handoff_cell_mm')
     front, back = xy @ axis+box_extent(box, axis), xy @ axis-box_extent(box, axis)
-    width, lateral = box_extent(box, side), xy @ side
-    s, t, z = points[:, :2] @ axis, points[:, :2] @ side, points[:, 2]
     end = max(float(np.array([table[i][0], table[j][1]]) @ axis) for i in (0, 1) for j in (0, 1))
-    band = abs(t-lateral) < width+margin
-    surface = band & (s > front) & (abs(z-floor) < 20.)
-    if not surface.any():
-        return 'table not observed'
-    seen = float(np.percentile(s[surface], 99.5))
-    if seen < end-15.:
-        if (band & (s > seen) & (z < floor-50.)).sum() < setting(c, 'handoff_min_points'):
-            return 'table edge not observed'
-        end = seen
-    moved = end-margin-front if limit is None else min(end-margin-front, limit)
+    moved = end-setting(c, 'handoff_edge_margin_mm')-front
+    moved = moved if limit is None else min(moved, limit)
     if moved < 10.:  # 이미 그쪽 끝에 있음 (또는 팔이 닿는 만큼 밀 수 없음)
-        return dict(box=box, poses=[], moved=max(moved, 0.), opening=0., edge=end)
+        return dict(box=box, poses=[], moved=max(moved, 0.), opening=0.)
     face = face_length(box, axis)
     opening = min(setting(c, 'handoff_open_mm'), face-2*setting(c, 'handoff_corner_mm'))
     if opening < 20.:
         return f'{face:.0f} mm face too short to keep the fingers off the corners'
-    hand = setting(c, 'handoff_standoff_mm')+2*finger+15.
-    regions = dict(path=(front+15., end, width+margin), hand=(back-hand, back-15., face/2))
-    for name, (s0, s1, half) in regions.items():
-        inside = (s > s0) & (s < s1) & (abs(t-lateral) < half)
-        total = max(math.ceil((s1-s0)/cell), 1)*max(math.ceil(2*half/cell), 1)
-        if len(np.unique(np.floor(np.c_[s[inside], t[inside]]/cell), axis=0)) < setting(c, 'handoff_min_seen')*total:
-            return f'{name} not observed'
-        if (inside & (z > floor+c.occupied_height)).sum() >= setting(c, 'handoff_min_points'):
-            return f'{name} occupied'
     jaw = (math.degrees(math.atan2(side[1], side[0]))+90.) % 180.-90.
+    floor = c.center[2]
     low = floor+setting(c, 'handoff_push_height_mm')
     high = floor+max(float(c.wall_height), max(c.fill))+setting(c, 'handoff_clearance_mm')  # 안 물건 위
     start = back-setting(c, 'handoff_standoff_mm')-finger
     stop = back+moved-finger
     retreat = stop-setting(c, 'handoff_retreat_mm')
-    poses = [down_pose([*(axis*a+side*lateral), h], jaw)
+    poses = [down_pose([*(axis*a+side*(xy @ side)), h], jaw)
              for a, h in ((start, high), (start, low), (stop, low), (retreat, low), (retreat, high))]
-    return dict(box=(*(xy+axis*moved), *box[2:]), poses=poses, moved=moved, opening=opening, edge=end)
+    return dict(box=(*(xy+axis*moved), *box[2:]), poses=poses, moved=moved, opening=opening)
+
+
+def slot_object(c, box, points):
+    """바구니를 밀어 둘 칸 ROI(box + handoff_edge_margin_mm) -> (물체 bounding box [x0, y0, x1, y1] mm 또는 None,
+    ROI 안에 들어온 깊이 점 수). 바닥 위 occupied_height 넘는 점이 handoff_min_points 이상이면 물체."""
+    margin = setting(c, 'handoff_edge_margin_mm')
+    roi = (abs(points[:, 0]-box[0]) < box_extent(box, (1., 0.))+margin) & \
+        (abs(points[:, 1]-box[1]) < box_extent(box, (0., 1.))+margin)
+    high = roi & (points[:, 2] > c.center[2]+c.occupied_height)
+    if high.sum() < setting(c, 'handoff_min_points'):
+        return None, int(roi.sum())
+    xy = points[high, :2]
+    return np.round(np.r_[xy.min(0), xy.max(0)], 1).tolist(), int(roi.sum())
 
 
 def load_config(extra=None):
@@ -1278,9 +1269,9 @@ class Place:
         return points[~hand]
 
     def handoff(self):
-        """사진 뒤: HOME +150 mm에서 카메라를 살짝 들어 테이블 끝 빈칸을 보고, handoff_slots 순서로 빈칸 쪽으로 바구니를
-        옆(+-y)으로 민 뒤 앞(+x)으로 밀어 테이블 끝 모서리에 둠. 구간마다 HOME +150 mm에서 출발해 돌아옴.
-        기준은 바구니 검출의 bounding box, 테이블 끝은 관측한 테이블 면, 손가락 두께는 RG2 형상. 앞으로 미는 구간은 팔이
+        """사진 뒤: HOME +150 mm에서 카메라를 살짝 들어 테이블 끝 칸을 보고, handoff_slots 순서로 칸 ROI에 물체(bounding
+        box)가 없는 쪽으로 바구니를 옆(+-y)으로 민 뒤 앞(+x)으로 밀어 테이블 끝 모서리에 둠. 구간마다 HOME +150 mm에서
+        출발해 돌아옴. 기준은 바구니 검출의 bounding box와 robot_table 끝, 손가락 두께는 RG2 형상. 앞으로 미는 구간은 팔이
         닿는 만큼만 밂."""
         c, tf = self.config, self.planner.tf
         box = basket_box(c)
@@ -1305,10 +1296,15 @@ class Place:
         points = np.vstack(points)
         reasons = []
         for label, side in enumerate(self.photo_setting('handoff_slots'), 1):
-            legs = [push_leg(c, box, (0., {'left': 1., 'right': -1.}[side]), points, table, finger)]
+            legs = [push_leg(c, box, (0., {'left': 1., 'right': -1.}[side]), table, finger)]
             if not isinstance(legs[0], str):
-                legs.append(push_leg(c, legs[0]['box'], (1., 0.), points, table, finger))
+                legs.append(push_leg(c, legs[0]['box'], (1., 0.), table, finger))
             blocked = next((leg for leg in legs if isinstance(leg, str)), None)
+            seen = 0
+            if blocked is None:
+                found, seen = slot_object(c, legs[1]['box'], points)
+                if found is not None:
+                    blocked = f'object {found} mm in the slot ({seen} depth points)'
             if blocked is None and any(self.robot.ik_nearest(pose) is None for pose in legs[0]['poses']):
                 blocked = 'out of reach'
             if blocked:
@@ -1316,17 +1312,15 @@ class Place:
                 continue
             needed = legs[1]['moved']
             while legs[1]['poses'] and any(self.robot.ik_nearest(pose) is None for pose in legs[1]['poses']):
-                legs[1] = push_leg(c, legs[0]['box'], (1., 0.), points, table, finger, legs[1]['moved']-20.)
+                legs[1] = push_leg(c, legs[0]['box'], (1., 0.), table, finger, legs[1]['moved']-20.)
             for leg in legs:
                 if leg['poses']:
                     self.push(leg['poses'], leg['opening'])
                     self.robot.move(lift)  # 다음 구간 · 복귀는 HOME +150 mm에서
             self.located = False  # 다음 주문은 새 바구니를 찾음
             self.parked = (self.parked+[[round(float(v), 1) for v in legs[1]['box'][:2]]])[-4:]
-            return dict(slot=label, side=side, sideways_mm=round(legs[0]['moved'], 1),
+            return dict(slot=label, side=side, slot_depth_points=seen, sideways_mm=round(legs[0]['moved'], 1),
                         forward_mm=round(legs[1]['moved'], 1), forward_short_mm=round(needed-legs[1]['moved'], 1),
-                        table_edge_mm=[round(legs[0]['edge']*(1. if side == 'left' else -1.), 1),
-                                       round(legs[1]['edge'], 1)],
                         finger_mm=round(finger, 1), opening_mm=[round(leg['opening'], 1) for leg in legs])
         raise ValueError('No free handoff slot: '+'; '.join(reasons))
 
