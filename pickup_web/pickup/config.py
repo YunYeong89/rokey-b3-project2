@@ -78,6 +78,12 @@ ANNOUNCE_DEFAULT_VOICE = {"voice": "ko-KR-SunHiNeural", "rate": "+0%", "pitch": 
 ANNOUNCE_WEB_MESSAGES = {                       # 웹 전용 (세진 파일에 없음): 수령 안내 (칸 번호 없이)
     "pickup_any":   "주문이 확인되었습니다. 장바구니에 있는 물품을 가져가 주세요.",
     "pickup_staff": "주문이 확인되었습니다. 직원에게 물품을 받아 가 주세요.",
+    "pickup_mixed": "나머지 물품은 직원에게 받아 가 주세요.",                       # 로봇 + 직원 상품: pickup_any 뒤에 이어서
+    "qr_already_picked": "이미 수령한 주문입니다.",
+    "qr_expired":   "픽업 시간이 지난 주문입니다. 직원에게 문의해 주세요.",
+    "qr_not_ready": "아직 물품을 담고 있습니다. 잠시 후 다시 보여주세요.",
+    "qr_too_many":  "잠시 후 다시 시도해 주세요.",                                  # 실패가 너무 많아 잠깐 막힘
+    "qr_network":   "서버에 연결할 수 없습니다. 직원을 불러 주세요.",
 }
 
 # ---- 로그인

@@ -1,5 +1,6 @@
 const PREFIX = "ROKEY-PICKUP:";
-const RESULT_MS = 3000;        // 결과 화면을 보여 주는 시간
+const RESULT_MS = 3000;        // 결과 화면을 보여 주는 최소 시간 (안내 음성이 나오면 음성이 끝날 때까지)
+const RESULT_MAX_MS = 20000;   // 음성이 끝났다는 알림이 없어도 이 시간이면 닫음
 const SAME_QR_IGNORE_MS = 6000; // 같은 QR 이 계속 보이면 이 시간 동안은 다시 확인하지 않음
 const SCAN_EVERY_MS = 150;
 const FAIL_TEXT = {
@@ -14,7 +15,7 @@ const FAIL_TEXT = {
 
 const $ = s => document.querySelector(s);
 const video = $("#video"), canvas = document.createElement("canvas"), ctx = canvas.getContext("2d", {willReadFrequently: true});
-let names = {}, detector = null, busy = false, last = {text: null, t: 0}, resetTimer = null;
+let names = {}, detector = null, busy = false, last = {text: null, t: 0}, resetTimer = null, resultSeq = 0;
 
 setInterval(() => { $("#clock").textContent = new Date().toTimeString().slice(0, 5) }, 1000);
 $("#clock").textContent = new Date().toTimeString().slice(0, 5);
@@ -129,26 +130,41 @@ function showOk(o) {
     <div class="r-code">${o.pickup_code}</div>
     <div class="r-title">${picked.length ? `바구니 ${o.pickup_code}을 가져가세요` : "수령 확인됐어요"}</div>
     ${picked.length ? `<div class="r-items">${picked.map(([k, n]) => `<span>${label(k, n)}</span>`).join("")}</div>` : ""}
-    ${staff.length ? `<div class="r-staff">🧑‍💼 직원에게 ${staffTxt}를 받아 가세요</div>` : ""}`);
-  window.KioskAnnounce?.qrResult(true, o);          // 안내 음성 (kiosk_announce.js)
+    ${staff.length ? `<div class="r-staff">🧑‍💼 직원에게 ${staffTxt}를 받아 가세요</div>` : ""}`,
+    true, opts => window.KioskAnnounce?.qrResult(true, o, null, opts));      // 안내 음성 (kiosk_announce.js)
 }
 
 function showFail(reason) {
   const [icon, title, msg] = FAIL_TEXT[reason] || FAIL_TEXT.unknown;
-  showResult("fail", `<div class="r-icon">${icon}</div><div class="r-title">${title}</div><div class="r-msg">${msg}</div>`);
-  window.KioskAnnounce?.qrResult(false, null, reason);   // 안내 음성 (kiosk_announce.js)
+  showResult("fail", `<div class="r-icon">${icon}</div><div class="r-title">${title}</div><div class="r-msg">${msg}</div>`,
+    true, opts => window.KioskAnnounce?.qrResult(false, null, reason, opts));   // 안내 음성 (kiosk_announce.js)
 }
 
-function showResult(kind, html, autoClose = true) {
+/* 결과 화면: 최소 RESULT_MS, 안내 음성이 나오면 끝날 때까지 (최대 RESULT_MAX_MS). 음성이 꺼짐 · 실패면 RESULT_MS 에 닫힘
+   voice({onDuration}) → Promise<boolean> (KioskAnnounce.qrResult). 진행 막대는 mp3 길이를 알게 되면 그 길이로 다시 */
+function showResult(kind, html, autoClose = true, voice = null) {
   busy = true;
-  const el = $("#result");
+  const seq = ++resultSeq, el = $("#result");
   el.className = `result on ${kind}`;
   el.innerHTML = html + (autoClose ? `<div class="r-bar run" style="animation-duration:${RESULT_MS}ms"></div>` : "");
   clearTimeout(resetTimer);
-  if (autoClose) resetTimer = setTimeout(reset, RESULT_MS);
+  if (!autoClose) return;
+  const bar = el.querySelector(".r-bar");
+  const minShown = new Promise(r => { resetTimer = setTimeout(r, RESULT_MS) });
+  let spoken = Promise.resolve(false);
+  try {
+    const p = voice && voice({onDuration: sec => {
+      if (seq !== resultSeq) return;
+      bar.classList.remove("run"); void bar.offsetWidth;                  // 막대를 다시 채워 음성 길이만큼
+      bar.style.animationDuration = `${Math.round(sec * 1000)}ms`; bar.classList.add("run");
+    }});
+    if (p && p.then) spoken = Promise.race([p.catch(() => false), new Promise(r => setTimeout(r, RESULT_MAX_MS))]);
+  } catch {}
+  Promise.all([minShown, spoken]).then(() => { if (seq === resultSeq) reset() });
 }
 
-function reset() {  // 다시 스캔 대기
+function reset() {  // 다시 스캔 대기. 결과 화면 동안은 QR 을 안 읽으므로 같은 QR 무시 시간을 닫힌 때부터 다시 셈
+  if (last.text) last.t = Date.now();
   $("#result").className = "result";
   $("#code").value = ""; $("#check").value = "";
   busy = false;

@@ -288,14 +288,18 @@ python3 web_server.py --https             # 다른 경로면 --cert 경로/cert.
   수동: `python3 -m pickup.announce build` (`--force` 다시 만들기) · `python3 -m pickup.announce list`
 - edge-tts 가 없거나 인터넷이 안 되면 서버는 그대로, 키오스크가 브라우저 음성(`speechSynthesis`, ko-KR)으로 대신 말하고, 그것도 없으면 자막만
   (설치: `python3 -m pip install --user --break-system-packages edge-tts`)
-- 언제 나오나: QR 수령 성공 → `pickup_any` (직원 준비 상품만 있으면 `pickup_staff`), 실패(없음 · 만료 · 이미 수령 · 잘못된 QR · 준비 중) → `qr_invalid`
-  (키오스크가 바로 재생). 그 밖의 안내는 서버 코드가 `from pickup.announce import announce; announce("warn_no_qr")`
+- 언제 나오나 (키오스크가 바로 재생):
+  - QR 수령 성공 → `pickup_any`, 직원 준비 상품만 있으면 `pickup_staff`, 로봇 상품 + 직원 상품이면 `pickup_any` 뒤에 `pickup_mixed`("나머지 물품은 직원에게 받아 가 주세요.")
+  - 실패 → 없는 주문 · 잘못된 QR `qr_invalid`(세진), 이미 수령 `qr_already_picked`, 만료 `qr_expired`, 준비 중 `qr_not_ready`,
+    너무 많이 틀림 `qr_too_many`("잠시 후 다시 시도해 주세요."), 서버 끊김 `qr_network`("…직원을 불러 주세요.")
+  - 웹 전용 문구는 모두 `pickup/config.py` 의 `ANNOUNCE_WEB_MESSAGES`
+  - 결과 화면은 최소 3초, 안내 음성이 나오면 끝날 때까지 (진행 막대 = 음성 길이, 최대 20초). 같은 QR 무시 시간(6초)은 화면이 닫힌 때부터 그 밖의 안내는 서버 코드가 `from pickup.announce import announce; announce("warn_no_qr")`
   → SSE `/api/announce/stream` → 키오스크
 - 재생 규칙: 경고(`warn_*`)는 삐삐 후, 재생 중인 안내를 끊고 먼저 / 일반 안내는 차례로, 5초 넘게 밀리면 버림 / 같은 안내는 하나만.
   재생하는 동안 화면 아래 자막
 - 수령 성공 안내가 끝나고 3초 뒤 `goodbye`("감사합니다, 안녕히 가십시오.") — 시간은 `kiosk_announce.js` 의 `GOODBYE_AFTER_MS`.
   그 사이 새 QR · 번호 확인이나 다른 안내가 시작되면 취소 (브라우저 음성 · 자막만일 때도 같음)
-- 키오스크 첫 화면 오른쪽 위 **🔊 소리 켜기** 를 한 번 누름 (브라우저 자동 재생 제한). 🔊/🔇 로 켬 · 끔, 태블릿에 기억
+- 키오스크 첫 화면 오른쪽 위 **🔊 소리 켜기** 를 한 번 누름 (브라우저 자동 재생 제한) → "삐" 뒤에 `show_qr`. 🔊/🔇 로 켬 · 끔, 태블릿에 기억
 - 끄기: 서버를 켜기 전에 `export PICKUP_ANNOUNCE=0`
 - API: `GET /api/announce/messages` · `GET /api/announce/audio/{key}.mp3`(없으면 404) · `GET /api/announce/stream`(SSE) ·
   `POST /api/announce/test {key}`(관리자)

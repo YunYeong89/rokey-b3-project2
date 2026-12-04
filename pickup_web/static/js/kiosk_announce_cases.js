@@ -51,17 +51,40 @@
       const n = R.next([ev("goodbye", 0), ev("show_qr", 1)], 100);
       return n.ev.key === "goodbye" && n.queue.length === 1 && n.queue[0].key === "show_qr";
     }],
-    ["QR 성공 → pickup_any", R => R.forQR(true, {picked: {cola: 1}, staff_items: {}}).key === "pickup_any"],
+    ["QR 성공 → pickup_any (이어 말하기 없음)", R => {
+      const a = R.forQR(true, {picked: {cola: 1}, staff_items: {}});
+      return a.key === "pickup_any" && a.then.length === 0;
+    }],
+    ["로봇 상품 + 직원 상품 → pickup_any 뒤에 pickup_mixed", R => {
+      const a = R.forQR(true, {picked: {cola: 1}, staff_items: {spam: 1}});
+      return a.key === "pickup_any" && a.then.join() === "pickup_mixed";
+    }],
+    ["이어 말하기: 끝나면 다음 것, 마지막이면 없음", R => {
+      const n = R.afterEnd({key: "pickup_any", then: ["pickup_mixed"]});
+      return n.key === "pickup_mixed" && n.then.length === 0 && R.afterEnd({key: "pickup_mixed", then: []}) === null
+        && R.afterEnd({key: "show_qr"}) === null;
+    }],
+    ["pickup_mixed 가 끝나면 goodbye", R => {
+      const gb = {at: null};
+      R.endGoodbye(gb, ev("pickup_mixed", 0), 0);
+      return R.dueGoodbye(gb, R.GOODBYE_AFTER_MS);
+    }],
     ["QR 성공, 주문에 칸 번호가 있어도 → pickup_any (칸 번호 안내 안 함)", R => {
-      const a = R.forQR(true, {basket: 2, picked: {cola: 1}, staff_items: {spam: 1}});
+      const a = R.forQR(true, {basket: 2, picked: {cola: 1}, staff_items: {}});
       return a.key === "pickup_any" && a.basket === null;
     }],
     ["QR 성공, 직원 준비 상품만 → pickup_staff", R =>
       R.forQR(true, {picked: {}, staff_items: {spam: 1}}).key === "pickup_staff"
       && R.forQR(true, {basket: 1, picked: {}, staff_items: {spam: 1}}).key === "pickup_staff"],
-    ["QR 실패 (없음 · 만료 · 이미 수령 · 잘못된 QR) → qr_invalid", R =>
-      ["unknown", "unknown_manual", "expired", "already_picked"].every(r => R.forQR(false, null, r).key === "qr_invalid")],
-    ["너무 많이 틀림 · 서버 끊김 → 음성 없음 (화면만)", R => R.forQR(false, null, "too_many") === null && R.forQR(false, null, "network") === null],
+    ["QR 실패: 없는 주문 · 잘못된 QR → qr_invalid (세진 문구)", R =>
+      ["unknown", "unknown_manual", "이상한이유", undefined].every(r => R.forQR(false, null, r).key === "qr_invalid")],
+    ["QR 실패 이유별 안내 (이미 수령 · 만료 · 준비 중 · 너무 많이 틀림 · 서버 끊김)", R =>
+      R.forQR(false, null, "already_picked").key === "qr_already_picked"
+      && R.forQR(false, null, "expired").key === "qr_expired"
+      && R.forQR(false, null, "not_ready").key === "qr_not_ready"
+      && R.forQR(false, null, "too_many").key === "qr_too_many"
+      && R.forQR(false, null, "network").key === "qr_network"
+      && R.forQR(false, null, "expired").then.length === 0],
     ["수령 성공 안내가 끝나고 GOODBYE_AFTER_MS 뒤 goodbye (정상)", R => {
       const gb = {at: null};
       R.endGoodbye(gb, ev("pickup_any", 0), 10000);               // 끝난 때부터 셈 (큐에 넣지 않음)

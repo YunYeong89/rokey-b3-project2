@@ -20,7 +20,10 @@
     STALE_MS: 5000,     // 일반 안내가 이보다 오래 밀리면 버림
     REPEAT_MS: 2000,    // 같은 안내가 끝난 지 이 시간 안에 또 오면 버림
     GOODBYE_AFTER_MS: 3000,                          // 수령 성공 안내가 끝나고 goodbye 까지
-    GOODBYE_AFTER: ["pickup_any", "pickup_staff"],   // 이 안내가 끝나면 goodbye
+    GOODBYE_AFTER: ["pickup_any", "pickup_staff", "pickup_mixed"],   // 이 안내가 끝나면 goodbye
+    // QR 실패 이유 → 안내 (웹 전용 문구, 없는 주문 · 잘못된 QR 은 세진 qr_invalid)
+    FAIL_KEYS: {unknown: "qr_invalid", unknown_manual: "qr_invalid", already_picked: "qr_already_picked",
+                expired: "qr_expired", not_ready: "qr_not_ready", too_many: "qr_too_many", network: "qr_network"},
 
     id(ev) { return ev.key + (ev.basket != null ? ":" + ev.basket : "") },
 
@@ -63,17 +66,22 @@
       return true;
     },
 
-    /* QR 결과 → 안내 (서버를 기다리지 않음). 수령 성공은 칸 번호 없이 pickup_any (주문에 basket 이 있어도),
-       로봇이 담은 상품 없이 직원 준비 상품만이면 pickup_staff */
+    /* QR 결과 → 안내 {key, basket, then} (서버를 기다리지 않음). then = 끝나면 바로 이어서 말할 안내들
+       수령 성공은 칸 번호 없이 pickup_any (주문에 basket 이 있어도), 직원 준비 상품만이면 pickup_staff,
+       로봇 상품 + 직원 상품이면 pickup_any 뒤에 pickup_mixed */
     forQR(ok, order, reason) {
       if (ok) {
         const picked = Object.keys((order && order.picked) || {}).length;
         const staff = Object.keys((order && order.staff_items) || {}).length;
-        return {key: !picked && staff ? "pickup_staff" : "pickup_any", basket: null};
+        if (!picked && staff) return {key: "pickup_staff", basket: null, then: []};
+        return {key: "pickup_any", basket: null, then: picked && staff ? ["pickup_mixed"] : []};
       }
-      // 없는 주문 · 만료 · 이미 수령 · 잘못된 QR · 아직 준비 중 → qr_invalid. 너무 많이 틀림 · 서버 끊김은 화면만
-      return ["unknown", "unknown_manual", "expired", "already_picked", "not_ready"].includes(reason)
-        ? {key: "qr_invalid", basket: null} : null;
+      return {key: Rules.FAIL_KEYS[reason] || "qr_invalid", basket: null, then: []};
+    },
+
+    /* 안내 ev 가 끝까지 나왔을 때 바로 이어서 말할 것 {key, then} 또는 null (큐를 거치지 않음 — 5초 버림에 안 걸림) */
+    afterEnd(ev) {
+      return ev.then && ev.then.length ? {key: ev.then[0], then: ev.then.slice(1)} : null;
     },
 
     /* 문구의 {basket} 채우기 (칸이 필요한데 없으면 null) */
@@ -147,7 +155,7 @@
     if (!soundOn() || !unlocked) {            // 꺼짐 → 켬, 또는 켬인데 아직 터치 전 → 소리 열기
       localStorage.setItem(STORE_KEY, "on");
       unlock();
-      beep(1);                                  // 켜졌다는 확인음
+      beep(1).then(() => play("show_qr"));      // 켜졌다는 확인음 "삐" 뒤에 "어서 오세요. 화면 속 QR 코드를..."
     } else {
       localStorage.setItem(STORE_KEY, "off");
       stopAll();
@@ -192,10 +200,11 @@
       const fin = (ok, why) => {
         if (done) return; done = true;
         clearTimeout(guard);
-        audio.onended = audio.onerror = null;
+        audio.onended = audio.onerror = audio.onloadedmetadata = null;
         ok ? resolve() : reject(why);
       };
       audio.onended = () => fin(true);
+      audio.onloadedmetadata = () => { if (isFinite(audio.duration) && ev.onDuration) ev.onDuration(audio.duration) };
       audio.onerror = () => fin(false, "mp3 없음 · 재생 오류");
       guard = setTimeout(() => fin(false, "mp3 시간 초과"), 20000);
       audio.src = `/api/announce/audio/${encodeURIComponent(ev.key)}.mp3${q}`;
@@ -267,36 +276,58 @@
       gbTimer = setTimeout(() => { gbTimer = null; if (Rules.dueGoodbye(gb, Date.now())) play("goodbye") },
         Rules.GOODBYE_AFTER_MS);
     }
+    const chain = Rules.afterEnd(ev);
+    if (chain) {                                    // 이어 말하기 (pickup_any → pickup_mixed): 끝남 알림은 마지막 것에서
+      const next = makeEv(chain.key, null, {then: chain.then, whenDone: ev.whenDone, onDuration: ev.onDuration});
+      ev.whenDone = null;
+      if (next) { start(next); return }
+    }
+    settle(ev, true);
     const n = Rules.next(st.queue, Date.now());
     st.queue = n.queue;
-    n.dropped.forEach(d => log("오래돼서 버림:", d.key));
+    n.dropped.forEach(d => { log("오래돼서 버림:", d.key); settle(d, false) });
     if (n.ev) start(n.ev); else caption(null);
+  }
+
+  function settle(ev, ok) {                         // 그 안내를 기다리던 쪽(결과 화면)에 끝났다고 알림
+    const f = ev && ev.whenDone;
+    if (ev) ev.whenDone = null;
+    if (f) try { f(ok) } catch {}
   }
 
   function start(ev) {
     if (ev.key !== "goodbye") cancelGoodbye();     // 다른 안내가 시작되면 goodbye 취소
-    if (st.playing && stopCurrent) { const s = stopCurrent; st.playing = null; s() }   // 끊기 (finally 의 finish 는 건너뜀)
+    if (st.playing && stopCurrent) {                 // 끊기 (finally 의 finish 는 건너뜀)
+      const s = stopCurrent, old = st.playing;
+      st.playing = null; s(); settle(old, false);
+    }
     st.playing = ev;
     run(ev);
   }
 
   function stopAll() {
+    st.queue.forEach(q => settle(q, false));
     st.queue = [];
     cancelGoodbye();
-    if (st.playing && stopCurrent) { const s = stopCurrent; st.playing = null; s() }
+    if (st.playing && stopCurrent) { const s = stopCurrent, old = st.playing; st.playing = null; s(); settle(old, false) }
     caption(null);
   }
 
   /* 안내 하나 받기: {key, basket} → 문구를 붙여 규칙대로 */
-  function play(key, basket = null, extra = {}) {
-    if (!cfg || !cfg.enabled) return false;
+  function makeEv(key, basket = null, extra = {}) {
+    if (!cfg || !cfg.enabled) return null;
     const msg = cfg.messages[key];
     const text = Rules.text(msg, basket);
-    if (!text) { log("모르는 안내 · 칸 번호 없음:", key, basket); return false }
-    const ev = {key, basket: msg.basket ? basket : null, text, warning: !!msg.warning, at: Date.now(), ...extra};
+    if (!text) { log("모르는 안내 · 칸 번호 없음:", key, basket); return null }
+    return {key, basket: msg.basket ? basket : null, text, warning: !!msg.warning, at: Date.now(), ...extra};
+  }
+
+  function play(key, basket = null, extra = {}) {
+    const ev = makeEv(key, basket, extra);
+    if (!ev) { settle(extra, false); return false }
     const d = Rules.offer(st, ev, Date.now());
     st.queue = d.queue;
-    if (d.drop) { log("버림:", d.drop, key); return false }
+    if (d.drop) { log("버림:", d.drop, key); settle(ev, false); return false }
     if (d.play) start(d.play);
     return true;
   }
@@ -357,9 +388,16 @@
   root.KioskAnnounce = {
     Rules, play, stopAll, unlock,
     cancelGoodbye,                                  // kiosk.js: 새 QR · 번호를 확인하기 시작할 때
-    qrResult(ok, order, reason) {
+    /* QR 결과 안내. → Promise<boolean>: 소리로 끝까지 나오면 true (결과 화면을 그때까지 유지),
+       소리가 꺼졌거나 · 끊겼거나 · 못 냈으면 false (화면은 기본 시간에 닫힘). onDuration(초): mp3 길이를 알게 되면 */
+    qrResult(ok, order, reason, {onDuration} = {}) {
       const a = Rules.forQR(ok, order, reason);
-      return a ? play(a.key, a.basket) : false;
+      const audible = soundOn() && unlocked;
+      return new Promise(resolve => {
+        const extra = {then: a.then};
+        if (audible) Object.assign(extra, {whenDone: resolve, onDuration});
+        if (!play(a.key, a.basket, extra) || !audible) resolve(false);
+      });
     },
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();

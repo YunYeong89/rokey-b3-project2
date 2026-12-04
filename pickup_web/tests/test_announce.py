@@ -123,6 +123,15 @@ class MessagesTest(Base):
         self.assertEqual(info["messages"]["goodbye"], config.ANNOUNCE_DEFAULT_MESSAGES["goodbye"])   # 문자열 아님
         self.assertEqual(info["warnings"], set(config.ANNOUNCE_DEFAULT_WARNINGS))
 
+    def test_web_only_messages(self):
+        """웹 전용 문구: 수령 (칸 번호 없이) · 섞인 주문 · 실패 이유별 — 세진 파일과 상관없이 늘 있음, 경고 아님"""
+        for info in (A.load_messages(self.src), A.load_messages(self.dir / "없음.py")):
+            for k in ("pickup_any", "pickup_staff", "pickup_mixed", "qr_already_picked", "qr_expired",
+                      "qr_not_ready", "qr_too_many", "qr_network"):
+                self.assertIn(k, info["messages"])
+                self.assertNotIn("{basket}", info["messages"][k])
+                self.assertNotIn(k, info["warnings"])
+
     def test_real_sejin_file_if_present(self):
         if not config.ANNOUNCE_SOURCE.is_file():
             self.skipTest("세진 config 없음")
