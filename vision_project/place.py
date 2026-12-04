@@ -162,16 +162,20 @@ def push_leg(c, box, axis, table, finger, limit=None):
 
 
 def slot_object(c, box, points):
-    """바구니를 밀어 둘 칸 ROI(box + handoff_edge_margin_mm) -> (물체 bounding box [x0, y0, x1, y1] mm 또는 None,
-    ROI 안에 들어온 깊이 점 수). 바닥 위 occupied_height 넘는 점이 handoff_min_points 이상이면 물체."""
+    """바구니를 밀어 둘 칸 ROI(box + handoff_edge_margin_mm) -> dict(roi=[x0, y0, x1, y1], object=물체 bounding box
+    [x0, y0, x1, y1] 또는 None, points=ROI 깊이 점 수, high=바닥 위 occupied_height 넘는 점 수, height_mm=ROI 점의 바닥 위
+    높이 5 · 50 · 95 백분위) (mm). high가 handoff_min_points 이상이면 물체."""
     margin = setting(c, 'handoff_edge_margin_mm')
-    roi = (abs(points[:, 0]-box[0]) < box_extent(box, (1., 0.))+margin) & \
-        (abs(points[:, 1]-box[1]) < box_extent(box, (0., 1.))+margin)
+    ex, ey = box_extent(box, (1., 0.))+margin, box_extent(box, (0., 1.))+margin
+    roi = (abs(points[:, 0]-box[0]) < ex) & (abs(points[:, 1]-box[1]) < ey)
     high = roi & (points[:, 2] > c.center[2]+c.occupied_height)
-    if high.sum() < setting(c, 'handoff_min_points'):
-        return None, int(roi.sum())
-    xy = points[high, :2]
-    return np.round(np.r_[xy.min(0), xy.max(0)], 1).tolist(), int(roi.sum())
+    heights = np.percentile(points[roi, 2]-c.center[2], [5, 50, 95]).round(1).tolist() if roi.any() else None
+    found = None
+    if high.sum() >= setting(c, 'handoff_min_points'):
+        xy = points[high, :2]
+        found = np.round(np.r_[xy.min(0), xy.max(0)], 1).tolist()
+    return dict(roi=np.round([box[0]-ex, box[1]-ey, box[0]+ex, box[1]+ey], 1).tolist(), object=found,
+                points=int(roi.sum()), high=int(high.sum()), height_mm=heights)
 
 
 def load_config(extra=None):
@@ -1289,40 +1293,64 @@ class Place:
             if self.photo_abort.is_set():
                 raise RuntimeError('canceled before moving')
             self.robot.move(joints)
-        _, depth = self.fresh_frame()
-        points = [self.view_points(depth, self.robot.pose())]
+        bgr, depth = self.fresh_frame()
+        pose, k = self.robot.pose(), self.camera.intrinsics
+        look_view = bgr, self.geometry.base_camera(pose), (k['fx'], k['fy'], k['ppx'], k['ppy'])
+        points = [self.view_points(depth, pose)]
         if self.photo_view is not None and self.photo_view[0] is not None:  # 사진 자세(바구니 위)의 깊이도 함께 씀
             points.append(self.view_points(*self.photo_view))
         points = np.vstack(points)
-        reasons = []
+        # 모든 칸을 먼저 판정하고 시각화를 저장한 뒤 밂
+        slots, plans = [], {}
         for label, side in enumerate(self.photo_setting('handoff_slots'), 1):
+            slot = dict(label=label, side=side)
             legs = [push_leg(c, box, (0., {'left': 1., 'right': -1.}[side]), table, finger)]
             if not isinstance(legs[0], str):
                 legs.append(push_leg(c, legs[0]['box'], (1., 0.), table, finger))
             blocked = next((leg for leg in legs if isinstance(leg, str)), None)
-            seen = 0
             if blocked is None:
-                found, seen = slot_object(c, legs[1]['box'], points)
-                if found is not None:
-                    blocked = f'object {found} mm in the slot ({seen} depth points)'
+                slot.update(slot_object(c, legs[1]['box'], points), sideways_box=list(legs[0]['box']),
+                            final_box=list(legs[1]['box']))
+                if slot['object'] is not None:
+                    blocked = f"object {slot['object']} mm in the slot ({slot['high']} of {slot['points']} depth points)"
             if blocked is None and any(self.robot.ik_nearest(pose) is None for pose in legs[0]['poses']):
                 blocked = 'out of reach'
-            if blocked:
-                reasons.append(f'{label} {side}: {blocked}')
-                continue
+            slot['status'] = blocked or 'free'
+            slots.append(slot)
+            if blocked is None:
+                plans[label] = legs
+        chosen = next((slot for slot in slots if slot['status'] == 'free'), None)
+        if chosen is not None:
+            legs = plans[chosen['label']]
             needed = legs[1]['moved']
             while legs[1]['poses'] and any(self.robot.ik_nearest(pose) is None for pose in legs[1]['poses']):
                 legs[1] = push_leg(c, legs[0]['box'], (1., 0.), table, finger, legs[1]['moved']-20.)
-            for leg in legs:
-                if leg['poses']:
-                    self.push(leg['poses'], leg['opening'])
-                    self.robot.move(lift)  # 다음 구간 · 복귀는 HOME +150 mm에서
-            self.located = False  # 다음 주문은 새 바구니를 찾음
-            self.parked = (self.parked+[[round(float(v), 1) for v in legs[1]['box'][:2]]])[-4:]
-            return dict(slot=label, side=side, slot_depth_points=seen, sideways_mm=round(legs[0]['moved'], 1),
-                        forward_mm=round(legs[1]['moved'], 1), forward_short_mm=round(needed-legs[1]['moved'], 1),
-                        finger_mm=round(finger, 1), opening_mm=[round(leg['opening'], 1) for leg in legs])
-        raise ValueError('No free handoff slot: '+'; '.join(reasons))
+            chosen.update(final_box=list(legs[1]['box']), forward_short_mm=round(needed-legs[1]['moved'], 1))
+        self.record_handoff(box, points, slots, chosen, look_view)
+        if chosen is None:
+            raise ValueError('No free handoff slot: '+'; '.join(f"{s['label']} {s['side']}: {s['status']}"
+                                                                 for s in slots))
+        for leg in legs:
+            if leg['poses']:
+                self.push(leg['poses'], leg['opening'])
+                self.robot.move(lift)  # 다음 구간 · 복귀는 HOME +150 mm에서
+        self.located = False  # 다음 주문은 새 바구니를 찾음
+        self.parked = (self.parked+[[round(float(v), 1) for v in legs[1]['box'][:2]]])[-4:]
+        return dict(slot=chosen['label'], side=chosen['side'], slot_depth_points=chosen['points'],
+                    sideways_mm=round(legs[0]['moved'], 1), forward_mm=round(legs[1]['moved'], 1),
+                    forward_short_mm=chosen['forward_short_mm'], finger_mm=round(finger, 1),
+                    opening_mm=[round(leg['opening'], 1) for leg in legs])
+
+    def record_handoff(self, box, points, slots, chosen, view):
+        """진단 저장 실패가 바구니 옮기기를 막지 않게 분리합니다."""
+        try:
+            from vision_project.visualization import save_handoff_report
+            files = save_handoff_report(self.config, table_mm(self.config), box, points, slots,
+                                        None if chosen is None else chosen['label'], *view,
+                                        order_id=self.photo_order_id)
+            print(f'Handoff visualization: {files["summary"]}', flush=True)
+        except Exception as error:
+            print(f'Could not save handoff visualization: {error}', flush=True)
 
     def push(self, poses, opening):
         """밀 위치 x, y 위(안 물건 위 높이)로 TCP를 아래로 향해 move_joint -> RG2 opening mm 벌림 -> 약간 떨어진 자리에서

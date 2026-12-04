@@ -248,3 +248,120 @@ def save_place_report(config, request, bag, item, spot, mode, stage, plan=None, 
     return save_report(folder, f'{item.pid} / PLACE TARGET', f'{stage} | {mode} | planned geometry', lines,
                        cloud, np.empty((0, 3)), boxes, markers, points(path), metadata,
                        capture.get('bgr'), capture.get('base_camera'), capture.get('intrinsics'))
+
+
+def save_handoff_report(config, table, box, cloud, slots, chosen, bgr=None, camera=None, intrinsics=None,
+                        order_id=None, directory=None):
+    """바구니 옮기기 판정 -> images/handoff/<주문>/<시각>/summary.png · metadata.json · points.npz (mm).
+    왼쪽: 위에서 본 관측 점(회색 = 테이블 높이, 색 = 바닥 위 occupied_height 넘는 점, 높을수록 붉음), robot_table,
+    바구니 bounding box, 칸 ROI(초록 = 비어 있음, 빨강 = 물체, 노랑 = 다른 이유로 못 씀)와 물체 bounding box, 고른 칸의
+    옆 · 앞 밀기 경로와 놓을 자리(보라). 오른쪽: 고개 든 RGB에 칸 ROI · 물체 점 · 바구니를 겹친 그림과 판정 내용."""
+    from vision_project.grasp_recording import json_value, project
+    cloud = np.asarray(cloud, float).reshape(-1, 3)
+    floor, high = float(config.center[2]), float(config.center[2])+float(config.occupied_height)
+    x0, x1 = table[1][0]-900., table[1][0]+40.
+    y0, y1 = table[0][1]-40., table[1][1]+40.
+    top = np.full((int(x1-x0), int(y1-y0), 3), BACKGROUND, np.uint8)
+
+    def pixel(x, y):  # +x 위, +y 왼쪽: 로봇이 그림 아래에서 앞을 보는 방향
+        return int(round(y1-y)), int(round(x1-x))
+
+    # 모든 점을 바닥 위 높이로 칠함 (-20 mm 파랑 ~ 100 mm 빨강), 물체로 센 점(occupied_height 초과)은 굵게
+    u, v = np.rint(y1-cloud[:, 1]).astype(int), np.rint(x1-cloud[:, 0]).astype(int)
+    raised = cloud[:, 2] > high
+    heat = cv2.applyColorMap(np.clip((cloud[:, 2]-floor+20.)/120.*255., 0, 255).astype(np.uint8)[:, None],
+                             cv2.COLORMAP_TURBO)[:, 0]
+    for du, dv, chosen_points in ((0, 0, np.ones(len(cloud), bool)), (1, 0, raised), (0, 1, raised), (1, 1, raised)):
+        uu, vv = u+du, v+dv
+        ok = chosen_points & (uu >= 0) & (vv >= 0) & (uu < top.shape[1]) & (vv < top.shape[0])
+        top[vv[ok], uu[ok]] = heat[ok]
+
+    def outline(target, image, to_pixel, color, thickness=2):
+        a = np.radians(target[2])
+        axes = np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]])
+        corners = [np.asarray(target[:2], float)+su*axes[0]*target[3]/2+sv*axes[1]*target[4]/2
+                   for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        polygon = [to_pixel(*p) for p in corners]
+        if all(p is not None for p in polygon):
+            cv2.polylines(image, [np.array(polygon, np.int32)], True, color, thickness, cv2.LINE_AA)
+
+    free, taken, other = (106, 222, 139), (70, 70, 235), (60, 200, 240)
+    cv2.rectangle(top, pixel(table[1][0], table[1][1]), pixel(table[0][0], table[0][1]), TEXT, 1)
+    outline(box, top, pixel, BOX)
+    for slot in slots:
+        color = free if slot['status'] == 'free' else taken if slot.get('object') else other
+        if slot.get('roi'):
+            rx0, ry0, rx1, ry1 = slot['roi']
+            cv2.rectangle(top, pixel(rx1, ry1), pixel(rx0, ry0), color, 3 if slot['label'] == chosen else 1)
+            text(top, f"{slot['label']} {slot['side']}", (pixel(rx1, ry1)[0]+4, pixel(rx1, ry1)[1]+16), .5, color)
+            text(top, f"{slot.get('points', 0)} pts / {slot.get('high', 0)} high",
+                 (pixel(rx1, ry1)[0]+4, pixel(rx1, ry1)[1]+34), .4, color)
+        if slot.get('object'):
+            ox0, oy0, ox1, oy1 = slot['object']
+            cv2.rectangle(top, pixel(ox1, oy1), pixel(ox0, oy0), taken, 2)
+        if slot['label'] == chosen:
+            stops = [box[:2], slot['sideways_box'][:2], slot['final_box'][:2]]
+            for a, b in zip(stops, stops[1:]):
+                if np.hypot(*np.subtract(b, a)) > 1.:
+                    cv2.arrowedLine(top, pixel(*a), pixel(*b), TARGET, 2, cv2.LINE_AA, tipLength=.08)
+            outline(slot['final_box'], top, pixel, TARGET)
+    text(top, 'ROBOT', (top.shape[1]//2-28, top.shape[0]-10), .5, MUTED)
+
+    view = np.full((360, 640, 3), PANEL, np.uint8)
+    if bgr is not None and camera is not None and intrinsics is not None:
+        view = bgr.copy()
+        k = np.asarray(intrinsics, float)
+
+        def project_mm(x, y, z=floor):
+            p = project(np.array([[x, y, z]])/1000, camera, k)[0]
+            return None if not np.isfinite(p).all() else tuple(np.rint(np.clip(p, -1e5, 1e5)).astype(int))
+        for slot in slots:
+            if slot.get('roi'):
+                rx0, ry0, rx1, ry1 = slot['roi']
+                corners = [project_mm(x, y) for x, y in ((rx0, ry0), (rx1, ry0), (rx1, ry1), (rx0, ry1))]
+                color = free if slot['status'] == 'free' else taken if slot.get('object') else other
+                if all(p is not None for p in corners):
+                    cv2.polylines(view, [np.array(corners, np.int32)], True, color, 2, cv2.LINE_AA)
+        outline(box, view, project_mm, BOX)
+        dots = project(cloud[raised][::3]/1000, camera, k)
+        for p in dots[np.isfinite(dots).all(1)].astype(int):
+            if 0 <= p[0] < view.shape[1] and 0 <= p[1] < view.shape[0]:
+                view[p[1], p[0]] = taken
+    else:
+        text(view, 'RGB view unavailable', (24, 185), .5, MUTED)
+    view = cv2.resize(view, (640, round(view.shape[0]*640/view.shape[1])))
+
+    lines = [f'Chosen slot: {chosen if chosen is not None else "none"}',
+             f'Basket box: center {np.round(box[:2], 1).tolist()} mm, yaw {box[2]:.1f} deg, '
+             f'{box[3]:.0f} x {box[4]:.0f} mm',
+             f'Floor z {floor:.1f} mm, object above {high:.1f} mm (occupied_height), '
+             f'min points {getattr(config, "handoff_min_points", 40)}',
+             'Top view color: height above floor, -20 mm blue .. 100 mm red; thick dots = counted as object']
+    for slot in slots:
+        lines.append(f"{slot['label']} {slot['side']}: {slot['status']}"[:96])
+        if slot.get('roi'):
+            lines.append(f"   ROI {np.round(slot['roi'], 0).tolist()} mm, {slot['points']} pts, {slot['high']} high, "
+                         f"height p5/p50/p95 {slot['height_mm']} mm")
+    panel = np.full((max(300, 30+24*len(lines)), 640, 3), PANEL, np.uint8)
+    for i, line in enumerate(lines):
+        text(panel, line[:100], (12, 26+i*24), .42, TEXT if i else TARGET)
+    right = np.vstack([view, panel])
+    height = max(top.shape[0], right.shape[0])
+    canvas = np.full((height+50, top.shape[1]+right.shape[1]+30, 3), BACKGROUND, np.uint8)
+    text(canvas, 'BASKET HANDOFF / slot decision (top view: +x up, robot left = image left)', (10, 30), .6)
+    canvas[50:50+top.shape[0], 10:10+top.shape[1]] = top
+    canvas[50:50+right.shape[0], top.shape[1]+20:top.shape[1]+20+right.shape[1]] = right
+
+    root = Path(directory) if directory is not None else image_directory('handoff')
+    folder = root/slug(order_id)/f'{datetime.now(timezone.utc):%Y%m%dT%H%M%S_%fZ}_{uuid4().hex[:6]}'
+    folder.mkdir(parents=True, exist_ok=True)
+    files = {name: str((folder/f'{name}{suffix}').resolve()) for name, suffix in
+             (('summary', '.png'), ('metadata', '.json'), ('points', '.npz'))}
+    if not cv2.imwrite(files['summary'], canvas):
+        raise OSError(f'Could not save visualization: {files["summary"]}')
+    np.savez_compressed(files['points'], points_base_mm=cloud)
+    metadata = dict(order_id=order_id, chosen=chosen, basket_box_mm_deg=list(box), floor_mm=floor,
+                    object_above_mm=high, table_bounds_mm=table, slots=slots, files=files, frame='robot_base',
+                    units='mm', timestamp_utc=datetime.now(timezone.utc).isoformat())
+    Path(files['metadata']).write_text(json.dumps(json_value(metadata), indent=2, allow_nan=False), encoding='utf-8')
+    return files
