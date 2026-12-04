@@ -378,6 +378,7 @@ class DetectionPipeline:
 
     def fine(self, rgb, depth, intrinsics, pose, confidence=None):
         """confidence: SAM3 점수 기준을 이번 한 번만 바꿈 (기본 --sam3-confidence)"""
+        threshold = confidence  # 아래 confidence는 검출 점수 배열로 다시 쓰임
         if self.region is None:
             raise ValueError('Select and approach a scanned category before stage 2')
         corners = np.array(list(product(*zip(*self.region))))
@@ -394,7 +395,7 @@ class DetectionPipeline:
         if (high > low).all():
             crop = rgb[low[1]:high[1], low[0]:high[0]]
             if self.args.model == 'sam3':
-                raw = self.segmenter.detect(crop, [self.instruction], confidence)
+                raw = self.segmenter.detect(crop, [self.instruction], threshold)
                 cut, confidence = raw.masks, raw.scores
             else:
                 cut, _ = self.segmenter(crop)

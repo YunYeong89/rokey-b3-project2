@@ -1,5 +1,11 @@
 # Implementation log
 
+## 2026-12-04 — Fix: every category-view detection failed after 7d17266
+
+- Report: 'Worker order failed: only length-1 arrays can be converted to Python scalars'.
+- Cause: `DetectionPipeline.fine(confidence=None)` reused the name `confidence` for its score array (`confidence = np.empty(0)`) before calling `segmenter.detect(crop, prompts, confidence)`, so SAM3 got an empty array as the threshold and `float()` raised on every fine detection (inventory and pick).
+- Fix: the one-off threshold is kept as `threshold` before the score array is created. Not tested; not run on the robot.
+
 ## 2026-12-04 — Pick retry for products not segmented at the category view; cleaner fallback grasp box
 
 - Report: the inventory check finds pepero, the ordered pick fails with 'Requested object was not segmented at this observation pose' (category view).
