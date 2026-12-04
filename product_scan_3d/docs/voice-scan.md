@@ -66,13 +66,8 @@ python3 -m product_scan.voice_command --catalog config/products.toml --env-file 
 ```
 
 - `--text`: 마이크·스피커 대신 터미널(“멈춰”는 듣지 않음). `--once`: 한 번만.
-- OpenAI 키(`OPENAI_API_KEY` 또는 `--env-file`): 음성 인식(Whisper)과 새 상품명 판단. 키 없이 `--text`면 사전에 있는
-  이름만 알아듣는다.
-- 안내 음성은 **음성 주문(LLM_sam2)과 같은 목소리**다: edge-tts "선희"(`ko-KR-SunHiNeural`, 키 필요 없음, 문장을 처음 만들 때만
-  인터넷). edge-tts가 없거나 인터넷이 끊기면 로컬 espeak-ng 기계음으로 대신해 멈추지 않는다(`voice_io.TeamTTS`, LLM_sam2의
-  `voice/speaker.py`와 같은 설정). 만든 음성은 `--speech-cache`(기본 `data/voice/speech_cache`)에 저장하고, 시작할 때 정해진
-  문장을 모두 미리 만든다. 선희 목소리에는 `pip install edge-tts`와 `ffmpeg`이 필요하다(LLM_sam2 `requirements.txt`에도 있음).
-  둘 다 안 되면 문장을 화면에만 찍고 계속한다.
+- OpenAI 키(`OPENAI_API_KEY` 또는 `--env-file`): 음성 인식(Whisper), 안내 음성(TTS, `--speech-cache`에 저장),
+  새 상품명 판단. 키 없이 `--text`면 사전에 있는 이름만 알아듣는다.
 - `--mic-threshold`, `--wake-extra`는 독립 프로그램과 같다.
 
 ## 마이크 "자비스" 충돌 (LLM_sam2 음성 주문)
