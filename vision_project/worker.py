@@ -7,6 +7,9 @@ pick_and_place, 상품마다:
   place 노드 /place/prepare (봉투 촬영 -> 넣을 자리) -> SCAN_J에서 SAM3.1로 화면 전체 1차 검출 -> 고른 마스크의 정면 시점 ->
   2차 검출 없이 그 마스크를 다시 투영해 마스크 중심을 가로로 쥐는 정면 집기 -> HOME_J에서 TCP를 150 mm 올린 자세 ->
   place 노드 /place/item (넣기).
+  마지막 상품 뒤 (넣은 상품이 있고 취소가 아니면): place 노드 /place/photo (봉투 사진 -> 웹 /order_photo). 실패해도 주문은 끝냄.
+  사진이 --photo-timeout 안에 안 끝나면 /place/photo_cancel + move_stop -> place 응답과 컨트롤러 정지를 확인한 뒤에만
+  HOME_J로. --photo-stop-timeout 안에 확인 못 하면 움직이지 않고 holding처럼 멈춤 (supervisor reset 전까지 명령 거절).
   잘못 검출했거나 너비가 맞지 않아도 그대로 집습니다. 못 찾음 · 봉투 자리 없음 · 집기 동작 실패는 그 상품만 건너뛰고,
   그리퍼를 닫은 뒤 실패하면 holding으로 멈춥니다 (supervisor reset 전까지). 취소는 상품 사이에서만 받습니다.
 inventory_check: SCAN_J 상위 범주 -> 범주 시점 접근 -> SAM3.1 단독 정밀 검출로 개수.
@@ -54,7 +57,7 @@ class Worker(InventoryCheck, GraspDetector):
         super().__init__(args)
         self.direct = True  # Ordered picks keep the existing direct SAM3 flow; inventory uses scan() separately.
         self.PickPlace, self.InventoryAction = PickPlace, InventoryAction
-        self.PlaceItem, self.PreparePlace = PlaceItem, PreparePlace
+        self.PlaceItem, self.PreparePlace, self.RobotCommand = PlaceItem, PreparePlace, RobotCommand
         self.products = products(args.products)
         self.state, self.job, self.last_feedback = 'idle', None, None
         self.basket_localizing = False
@@ -68,6 +71,9 @@ class Worker(InventoryCheck, GraspDetector):
                          callback_group=ReentrantCallbackGroup(), **options)]
         self.prepare_client = self.node.create_client(PreparePlace, 'place/prepare', callback_group=self.callback_group)
         self.place_client = self.node.create_client(PlaceItem, 'place/item', callback_group=self.callback_group)
+        self.photo_client = self.node.create_client(RobotCommand, 'place/photo', callback_group=self.callback_group)
+        self.photo_cancel_client = self.node.create_client(RobotCommand, 'place/photo_cancel',
+                                                           callback_group=self.callback_group)
         self.node.create_service(RobotCommand, 'place/locate', self.locate_basket, callback_group=self.callback_group)
         print('Worker: actions /pick_and_place, /inventory_check (idle at HOME_J)', flush=True)
 
@@ -272,6 +278,10 @@ class Worker(InventoryCheck, GraspDetector):
         if self.state == 'order_next':
             job.cancel = job.cancel or job.handle.is_cancel_requested  # 취소는 상품 사이에서만
             if job.cancel or job.index >= len(ids):
+                if not job.cancel and job.picked and not self.take_photo(job):
+                    return bgr, self.complete(job, success=False, holding=True, message=(
+                        'bag photo motion did not stop after cancel: robot left where it stopped '
+                        '(gripper empty) - check the robot, then reset'))
                 return bgr, self.complete(job, success=not job.cancel, canceled=job.cancel,
                                           message='canceled' if job.cancel else 'order complete')
             pid = ids[job.index]
@@ -303,6 +313,69 @@ class Worker(InventoryCheck, GraspDetector):
             self.robot.move(HOME_J)
             return overlay, self.skip(job, status)
         return overlay, status
+
+    def take_photo(self, job):
+        """마지막 상품을 넣은 뒤 봉투 사진 (/place/photo). 부가 기능: 없거나 실패해도 주문은 그대로 끝냄.
+        반환: 다음 동작(complete의 HOME_J)을 해도 되면 True. 시간 초과면 place 동작을 취소하고, place 응답(더 움직이지
+        않음)과 컨트롤러 정지를 --photo-stop-timeout 안에 둘 다 확인해야 True — 아니면 False (worker는 움직이지 않음)"""
+        if self.args.photo_timeout <= 0:
+            return True
+        if not self.photo_client.service_is_ready():
+            print('Worker photo skipped: /place/photo unavailable', flush=True)
+            return True
+        oid = int(job.goal.order_id)
+        future = self.photo_client.call_async(self.RobotCommand.Request(command='photo', order_id=oid))
+        if self.wait_future(future, self.args.photo_timeout):
+            reply = future.result()
+            print(f'Worker photo: {reply.message if reply else "no reply"}', flush=True)
+            return True
+        print(f'Worker photo timed out after {self.args.photo_timeout:g} s: canceling the place motion', flush=True)
+        deadline = time.monotonic()+self.args.photo_stop_timeout
+        try:
+            if self.photo_cancel_client.service_is_ready():
+                reply = self.call(self.photo_cancel_client,
+                                  self.RobotCommand.Request(command='cancel', order_id=oid), 3.)
+                print(f'Worker photo cancel: {reply.message}', flush=True)
+            else:
+                print('Worker photo cancel: /place/photo_cancel unavailable', flush=True)
+        except Exception as error:
+            print(f'Worker photo cancel failed: {error}', flush=True)
+        try:
+            self.robot.stop_motion()  # place 노드가 응답하지 않아도 컨트롤러는 멈추게
+        except Exception as error:
+            print(f'Worker move_stop: {error}', flush=True)
+        if not self.wait_future(future, max(deadline-time.monotonic(), 0.)):
+            print('Worker photo: place node did not return after cancel; not moving', flush=True)
+            return False
+        stopped = self.wait_stopped(deadline)
+        print(f'Worker photo: canceled, robot {"stopped" if stopped else "NOT confirmed stopped; not moving"}',
+              flush=True)
+        return stopped
+
+    @staticmethod
+    def wait_future(future, timeout):
+        deadline = time.monotonic()+timeout
+        while not future.done():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(.02)
+        return True
+
+    def wait_stopped(self, deadline, interval=.5, tolerance=.1):
+        """컨트롤러 정지 확인: check_motion 0(정지)이 두 번 연속이고 그사이 관절 변화가 tolerance 도 이내"""
+        last = None
+        while time.monotonic() < deadline:
+            try:
+                idle = self.robot.call('motion/check_motion', self.robot.srv.CheckMotion.Request()).status == 0
+                joints = np.asarray(self.robot.joints(), float) if idle else None
+            except Exception as error:
+                print(f'Worker stop check: {error}', flush=True)
+                idle, joints = False, None
+            if idle and last is not None and float(np.max(abs(joints-last))) <= tolerance:
+                return True
+            last = joints
+            time.sleep(interval)
+        return False
 
     def start_item(self, prompt):
         self.far, self.plans, self.selected, self.plan_joints = None, [], None, None
@@ -409,6 +482,10 @@ def main():
     parser.set_defaults(normal=False, headless=True)
     parser.add_argument('--products', type=Path, default=package_resource('products.json'))
     parser.add_argument('--place-timeout', type=float, default=300., help='Seconds to wait for /place/item.')
+    parser.add_argument('--photo-timeout', type=float, default=60.,
+                        help='Seconds to wait for the bag photo after the last item (/place/photo); 0 = no photo.')
+    parser.add_argument('--photo-stop-timeout', type=float, default=10.,
+                        help='After a photo timeout: seconds to confirm the place node returned and the robot stopped.')
     args = parse_args(parser)
     if args.model != 'sam3':
         parser.error('worker needs --model sam3 (text-prompted SAM3.1 detection)')

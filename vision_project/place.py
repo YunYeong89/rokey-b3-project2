@@ -14,6 +14,13 @@ prepare (HOME_J, 빈 그리퍼): 봉투 촬영 자세에서 깊이 -> 높이 지
 item (HOME_J + 150 mm, 쥔 채): 자리 위 운반 높이(테두리 · 안 물건 위) -> 수직으로 내려 놓는 자세에서 RG2 열기 -> 위로 ->
   출발 자세 (HOME_J를 base Z로 150 mm 올린 자세, robot.home_lift). 자리 위까지의 운반과 복귀는 충돌 검사한 관절
   경로, 밀어 넣는 수직 구간은 검사하지 않음. 동작이 실패하면 그리퍼를 열지 않고 holding.
+photo (/place/photo, RobotCommand, worker가 마지막 상품을 넣은 뒤 한 번): 봉투 촬영 자세(view_joints)에서 컬러 1장 ->
+  봉투 부분만 자름 (봉투 사각형 투영, 실패하면 place.json center · size 기준 고정 크기. 화면 전체는 보내지 않음) ->
+  JPEG -> /order_photo (sensor_msgs/CompressedImage, header.frame_id = 주문 번호, 웹 손님 화면 '담긴 모습') -> HOME_J.
+  사진은 부가 기능: 실패해도 accepted=false와 이유만 돌려주고 주문은 그대로 끝남. 확인용 images/bag_photo_last.jpg.
+  설정은 PHOTO_DEFAULTS (place.json에 같은 이름이 있으면 그 값).
+photo_cancel (/place/photo_cancel, worker가 사진 시간 초과 때): 진행 중인 사진 동작에 move_stop, 이후 새 동작(HOME_J 복귀
+  포함)을 시작하지 않음. 멈춘 자리에서 옮기는 것은 worker가 정지를 확인한 뒤.
 """
 import argparse
 import json
@@ -21,7 +28,7 @@ import math
 import os
 from pathlib import Path
 import sys
-from threading import Lock
+from threading import Event, Lock
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -40,6 +47,13 @@ from vision_project.robot import (HOME_J, NORMAL_ACC, NORMAL_VELOCITY, CameraGeo
                                   pose_matrix, spin)
 
 USER_CONFIG = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_project'/'place.json'
+# 봉투 사진 (/place/photo) 기본값 — place.json (resource · $ROS_HOME · --config)에 같은 이름이 있으면 그 값을 씀
+PHOTO_DEFAULTS = dict(
+    photo=True,              # false: 사진 안 찍음
+    photo_margin_mm=30.,     # 봉투 사각형 둘레 여유 (mm)
+    photo_max_fraction=.8,   # 자른 사진은 영상 가로 · 세로의 이 비율 이하 (화면 전체는 보내지 않음)
+    photo_max_side=1280,     # JPEG 긴 변 (px)
+    photo_quality=80)        # JPEG 품질
 
 
 def load_config(extra=None):
@@ -585,7 +599,16 @@ class Place:
         self.placed, self.reserved, self.lock, self.located = [], None, Lock(), False
         self.node.create_service(PreparePlace, 'place/prepare', self.prepare, callback_group=group)
         self.node.create_service(PlaceItem, 'place/item', self.place, callback_group=group)
-        print(f'Place: /place/prepare, /place/item; bag center {self.config.center} size {self.config.size}', flush=True)
+        from rclpy.qos import QoSProfile, ReliabilityPolicy
+        from sensor_msgs.msg import CompressedImage
+        self.CompressedImage = CompressedImage
+        self.photo_publisher = self.node.create_publisher(
+            CompressedImage, 'order_photo', QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE))
+        self.photo_abort = Event()  # place/photo_cancel이 켬 (photo가 self.lock을 잡고 있어도 받음)
+        self.node.create_service(RobotCommand, 'place/photo', self.photo, callback_group=group)
+        self.node.create_service(RobotCommand, 'place/photo_cancel', self.cancel_photo, callback_group=group)
+        print(f'Place: /place/prepare, /place/item, /place/photo(_cancel); bag center {self.config.center} '
+              f'size {self.config.size}', flush=True)
         print('Place: basket detection/search waits for an order', flush=True)
 
     def search_basket(self):
@@ -1028,6 +1051,146 @@ class Place:
         except Exception as error:
             print(f'Could not save place visualization ({stage}): {error}', flush=True)
 
+    def photo_setting(self, key):
+        """사진 설정: place.json (resource · $ROS_HOME 덮어쓰기 · --config)에 있으면 그 값, 없으면 PHOTO_DEFAULTS"""
+        return getattr(self.config, key, PHOTO_DEFAULTS[key])
+
+    def photo(self, request, response):
+        """/place/photo: 마지막 상품을 넣은 뒤 봉투 사진 -> /order_photo -> HOME_J (accepted = 보냈는지, message = 결과)"""
+        with self.lock:
+            response.accepted, response.message = False, ''
+            try:
+                if not self.photo_setting('photo'):
+                    raise ValueError('photo disabled (place.json photo=false)')
+                if self.config.view_joints is None or self.config.center is None:
+                    raise ValueError('bag view/center unknown')
+                self.move_empty(self.config.view_joints, abort=self.photo_abort)
+                if self.camera is None:
+                    from vision_project.realsense import RosCamera
+                    self.camera = RosCamera()
+                after = self.node.get_clock().now().nanoseconds+int(self.config.settle*1e9)
+                deadline = time.monotonic()+10.
+                while True:  # settle 뒤의 새 프레임 한 장 (깊이 가운뎃값은 필요 없음)
+                    if self.photo_abort.is_set():
+                        raise RuntimeError('canceled')
+                    try:
+                        _, stamp, (bgr, _) = self.camera.read(timeout=1.)
+                        if stamp >= after:
+                            break
+                    except TimeoutError:
+                        pass
+                    if time.monotonic() > deadline:
+                        raise TimeoutError('No fresh RGB frame at the bag view pose')
+                crop, how = self.bag_crop(bgr, self.robot.pose(), self.camera.intrinsics)
+                jpeg = self.encode_photo(crop)
+                message = self.CompressedImage(format='jpeg', data=jpeg)
+                message.header.stamp = self.node.get_clock().now().to_msg()
+                message.header.frame_id = str(int(request.order_id))
+                self.photo_publisher.publish(message)
+                response.accepted = True
+                response.message = json.dumps(dict(order_id=int(request.order_id), crop=how, bytes=len(jpeg),
+                                                   size=[int(crop.shape[1]), int(crop.shape[0])],
+                                                   image=self.save_photo(jpeg)))
+            except Exception as error:
+                response.message = f'photo failed: {error}'
+            try:
+                if self.photo_abort.is_set():  # 취소됨: 멈춘 자리에 그대로 (worker가 정지를 확인하고 옮김)
+                    response.accepted = False
+                    response.message += '; canceled: staying where stopped'
+                else:
+                    self.move_empty(HOME_J, abort=self.photo_abort)
+            except Exception as error:
+                response.accepted = False
+                response.message += f'; robot error: HOME_J failed: {error}'
+            finally:
+                self.photo_abort.clear()
+            print(f'Photo: {response.message}', flush=True)
+        return response
+
+    def cancel_photo(self, request, response):
+        """/place/photo_cancel: 사진 동작 취소. self.lock을 잡지 않음 (photo가 잡고 있음). 플래그를 켜면 photo는 새 동작을
+        시작하지 않고, 지금 동작은 move_stop으로 멈춤 (move_path가 예외로 끝남). 정지 확인은 worker가 함"""
+        self.photo_abort.set()
+        response.accepted = True
+        try:
+            self.robot.stop_motion()
+            response.message = 'photo canceled; move_stop sent'
+        except Exception as error:  # 움직이지 않을 때는 컨트롤러가 거절할 수 있음
+            response.message = f'photo canceled; move_stop: {error}'
+        print(f'Photo: {response.message}', flush=True)
+        return response
+
+    def bag_crop(self, bgr, pose, k):
+        """봉투만 보이게 자르기 -> (BGR, 'box' | 'fixed'). 화면 전체는 보내지 않음 (어느 쪽이든 photo_max_fraction 이하).
+        box: 봉투 사각형(center · size · yaw, 바닥과 테두리 wall_height)의 꼭짓점 8개 + photo_margin_mm를 영상에 투영한 범위
+          (photo_max_fraction보다 크면 그 가운데 쪽만)
+        fixed (투영 실패 · 화면 밖): place.json center를 투영한 점 (그것도 안 되면 영상 가운데 — view_joints는 봉투
+          바로 위에서 내려다봄)을 중심으로, size 긴 변 + 여유를 basket_refine_height_mm 거리에서 본 고정 크기"""
+        c = self.config
+        h, w = bgr.shape[:2]
+        fx, fy, cx, cy = k['fx'], k['fy'], k['ppx'], k['ppy']
+        camera = np.linalg.inv(self.geometry.base_camera(pose))
+        limit = np.array([w, h], float)*float(self.photo_setting('photo_max_fraction'))
+
+        def pixel(point):
+            q = camera[:3, :3] @ (np.asarray(point, float)/1000)+camera[:3, 3]
+            if not np.all(np.isfinite(q)) or q[2] < .05:
+                raise ValueError('point behind the camera')
+            return np.array([q[0]/q[2]*fx+cx, q[1]/q[2]*fy+cy])
+        margin = float(self.photo_setting('photo_margin_mm'))
+        x, y, z = c.center
+        a = math.radians(c.yaw)
+        u, v = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
+        length, width = np.asarray(c.size, float)+2*margin
+        top = z+max(float(c.wall_height), 0.)
+        try:
+            corners = np.array([pixel([*(np.array([x, y])+su*u*length/2+sv*v*width/2), height])
+                                for su in (-1, 1) for sv in (-1, 1) for height in (z, top)])
+            low, high = np.maximum(corners.min(0), 0), np.minimum(corners.max(0), [w, h])
+            if (high-low).min() < 32:
+                raise ValueError(f'box {np.round(low).tolist()}..{np.round(high).tolist()} off-image')
+            middle, half = (low+high)/2, np.minimum((high-low)/2, limit/2)  # 너무 크면 봉투 가운데 쪽만
+            low, high = middle-half, middle+half
+            how = 'box'
+        except ValueError as error:
+            print(f'Photo: bag box projection failed ({error}); fixed-size crop around the taught center', flush=True)
+            try:
+                middle = pixel([x, y, z])
+                if not (0 <= middle[0] < w and 0 <= middle[1] < h):
+                    raise ValueError('center off-image')
+            except ValueError:
+                middle = np.array([w/2, h/2])
+            half = (max(c.size)/2+margin)*np.array([fx, fy])/float(c.basket_refine_height_mm)
+            half = np.minimum(half, limit/2)
+            middle = np.clip(middle, half, np.array([w, h])-half)
+            low, high = middle-half, middle+half
+            how = 'fixed'
+        (x0, y0), (x1, y1) = np.floor(low).astype(int), np.ceil(high).astype(int)
+        return bgr[y0:y1, x0:x1], how
+
+    def encode_photo(self, crop):
+        """긴 변 photo_max_side 이하, JPEG photo_quality (웹이 한 번 더 줄이고 EXIF 없이 다시 인코딩)"""
+        import cv2
+        h, w = crop.shape[:2]
+        scale = min(1., float(self.photo_setting('photo_max_side'))/max(h, w))
+        if scale < 1:
+            crop = cv2.resize(crop, (round(w*scale), round(h*scale)), interpolation=cv2.INTER_AREA)
+        ok, data = cv2.imencode('.jpg', crop, [cv2.IMWRITE_JPEG_QUALITY, int(self.photo_setting('photo_quality'))])
+        if not ok:
+            raise RuntimeError('JPEG encoding failed')
+        return data.tobytes()
+
+    @staticmethod
+    def save_photo(jpeg):
+        """확인용 images/bag_photo_last.jpg (basket_last.jpg 옆, git 제외). 실패해도 사진 전송에는 영향 없음"""
+        try:
+            path = Path(__file__).resolve().parents[1]/'images'/'bag_photo_last.jpg'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(jpeg)
+            return str(path)
+        except Exception:
+            return 'save failed'
+
     def reachable(self, bag, spot, item, held=None, start=None, mode='upright'):
         """Complete checked place/return plan; prepare evaluates it from HOME_J + 150 mm, where the worker carries
         the grasped item and item execution starts. Before the grasp, assume pads
@@ -1037,7 +1200,8 @@ class Place:
             held = assumed_held(item)
         return self.planner.plan(bag, spot, item, held, home_lift(self.planner.tf)[-1] if start is None else start, mode)
 
-    def move_empty(self, joints, bag=None):
+    def move_empty(self, joints, bag=None, abort=None):
+        """abort (threading.Event, 사진 취소): 경로 계획이 끝난 뒤에도 켜져 있으면 움직이지 않음"""
         scene = self.planner.scene(bag)
         scene.open(.11)
         start, goal = np.radians(self.robot.joints()), np.radians(joints)
@@ -1045,6 +1209,8 @@ class Place:
         path = self.planner.transit(scene, start, goal)
         if path is None or not self.planner.checked(scene, path):
             raise RuntimeError(f'No collision-free bag observation/home path: {self.planner.last_contact[:1]}')
+        if abort is not None and abort.is_set():
+            raise RuntimeError('canceled before moving')
         self.planner.execute(self.robot, path)
 
     @staticmethod
