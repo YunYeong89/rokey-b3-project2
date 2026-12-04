@@ -1,0 +1,48 @@
+{
+  "volume_m3": 0.00031583913226112913,
+  "height_m": 0.13455294717568886,
+  "height_upright_m": 0.1325654962754544,
+  "height_flipped_m": 0.13654039807592333,
+  "max_diameter_m": 0.055632578469985004,
+  "bottom_diameter_m": 0.0505889142161283,
+  "top_diameter_m": 0.05297605956015724,
+  "radius_difference_median_m": 0.0004371109764753009,
+  "radius_difference_p90_m": 0.002415131804411352,
+  "radius_bias_up_minus_down_m": -0.00020412577567954435,
+  "compared_fraction": 0.8805970149253731,
+  "interpolated_bins": 0,
+  "outline_estimated_bins": 3,
+  "roundness_upright_m": 0.0007793611892338657,
+  "roundness_flipped_m": 0.0011132903428485276,
+  "top_face": "flat",
+  "bottom_face": "noisy",
+  "top_recess_depth_m": 0.0,
+  "bottom_recess_depth_m": 0.0,
+  "recess_volume_m3": 0.0,
+  "problems": [
+    "height differs by 4.0 mm"
+  ],
+  "up": "data/can_up",
+  "down": "data/can_down",
+  "camera_correction_up": "config/camera_correction_can.json",
+  "camera_correction_down": "config/camera_correction_can.json",
+  "robot_removed": false,
+  "robot_padding_mm": null,
+  "method": "round",
+  "note": "Exterior solid of revolution, not the capacity. Errors shared by both scans (camera pose, depth scale) are not detected. Not for robot motion.",
+  "product_reference": {
+    "format": 1,
+    "id": "narangd_cider",
+    "name": "\ub098\ub791\ub4dc \uc0ac\uc774\ub2e4",
+    "family": "can",
+    "model": "cylinder",
+    "dimensions_mm": {
+      "diameter": 53.0,
+      "height": 134.0
+    },
+    "slack_mm": {},
+    "fit_tolerance_mm": 6.0,
+    "dimension_policy": "fixed",
+    "geometry_role": "ideal_reference"
+  }
+}

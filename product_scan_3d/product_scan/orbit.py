@@ -20,6 +20,8 @@ KEEP = 6  # poses kept per view and distance
 DETOUR = 1.0  # rad, price of a detour through home
 LARGE_STEP = 1.2  # rad, beyond it a move is only checked when it is wanted
 SKIP = 100.0  # rad, price of leaving a view out
+# Joint limits set on this robot's teach pendant (safety, global, normal), 2026-12-02.
+CONTROLLER_LIMIT_DEG = (360.0, 95.0, 135.0, 360.0, 135.0, 360.0)
 HOME_DEG = (0.0, -20.0, 90.0, 0.0, 110.0, 0.0)
 MIN_GAP_M = 0.002
 # The drive stops the robot when a joint leaves the planned line by more than this.
@@ -38,8 +40,9 @@ class OrbitSettings:
     views: int = 12
     look_at_height_m: float | None = None  # default: half of the product
     home_deg: tuple = HOME_DEG
-    # Narrower than the mechanical limits: spares cables, keeps the arm in front.
-    joint_limit_deg: tuple = (95.0, 95.0, 145.0, 90.0, 140.0, 180.0)
+    # Inside the controller's safety setting (CONTROLLER_LIMIT_DEG) by at least 2 deg.
+    # J1, J4 and J6 are narrower still: spares cables, keeps the arm in front.
+    joint_limit_deg: tuple = (95.0, 93.0, 133.0, 90.0, 133.0, 180.0)
     keep_wrist: bool = True  # J5 keeps the sign it has at home: no wrist flips
     table_clearance_m: float = 0.015
     object_clearance_m: float = 0.030

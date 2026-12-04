@@ -1,0 +1,59 @@
+{
+  "product_id": "coke_bc",
+  "unit": "mm",
+  "frame": "product: origin bottom centre, x front, y across, z up",
+  "cm": [
+    -0.0,
+    -0.0,
+    62.46
+  ],
+  "height": 124.28,
+  "size": [
+    67.52,
+    67.52,
+    124.28
+  ],
+  "grasp": "none",
+  "reason": "no stable front grasp near the CM",
+  "rejected_heights": {
+    "contact too deep for the fingers": 57,
+    "side too slanted or uneven under the pad": 10,
+    "pad not fully on the side": 10
+  },
+  "product_frame_in_mesh": {
+    "origin_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "x": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "y": [
+      0.0,
+      1.0,
+      0.0
+    ],
+    "z": [
+      0.0,
+      0.0,
+      1.0
+    ]
+  },
+  "assumption": "Uniform density, product upright at rest. Grip point is the pad centre. Shelf, neighbours and robot reach are not checked.",
+  "source": "results/coke_bc_20261203/merge/mesh.ply",
+  "gripper": {
+    "max_open_m": 0.11,
+    "min_open_m": 0.0,
+    "finger_reach_m": 0.05,
+    "pad_length_m": 0.0298,
+    "pad_width_m": 0.0202,
+    "open_margin_m": 0.005,
+    "palm_margin_m": 0.002,
+    "contact_gap_m": 0.003,
+    "floor_margin_m": 0.005,
+    "model": "rg2"
+  }
+}

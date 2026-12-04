@@ -39,10 +39,16 @@ M0609의 수동 교시와 RealSense를 이용해 상품을 여러 방향에서 �
 | `can` | 원통 | 지름 높이 | 실측값 고정 |
 | `box` | 직육면체 | 가로 깊이 높이 | 실측값 고정 |
 | `cup` | 원뿔대 | 윗지름 밑지름 높이 | 실측값 고정 |
-| `bag` | 둥근 상자 외피(p=4) | 가로 두께 높이 | `--slack-mm` 범위 안에서 추정 |
+| `bag` | 베개형 봉지(위아래 봉합) | 봉합선 폭 두께 높이 | `--slack-mm` 범위 안에서 추정 |
 
 나랑드 사이다는 제공받은 지름 **53 mm**, 높이 **134 mm**로 등록돼 있다. 다른 실제 상품의 치수는
 추측해서 넣지 않았다. 과자 봉지 모델은 변형 가능한 외형 근사이며 주름·접힘·재질을 복원하지 않는다.
+
+봉지(`product_scan/pillow.py`)는 필름 관을 위아래에서 납작하게 봉합한 모양이다. 위아래 봉합 날개는 두께 2 mm,
+폭은 입력한 가로(봉합선 폭)와 같다. 가운데는 입력한 두께까지 부풀고, 단면은 타원이다. 필름 둘레(가로 × 2)는
+모든 높이에서 같다고 보므로 두껍게 부푼 가운데는 봉합선보다 좁아진다(예: 가로 120, 두께 50이면 가운데 폭 약 99 mm).
+`--seal-mm`(기본 10 mm)은 위아래 봉합 날개의 길이다. 두께 + 변동 범위는 (가로 − 변동 범위) × 0.6 이하여야 한다
+(둥근 관이 되는 한계가 0.64). 기울어진 봉지, 한쪽으로 쏠린 내용물, 주름은 표현하지 않는다.
 캔의 오목함·따개, 컵라면 뚜껑 돌출 같은 세부 형상도 이 모드에서는 생략한다.
 
 ### 1. 설치·장비 기동
@@ -67,10 +73,11 @@ product-scan products show narangd_cider
 product-scan products add my_box --name "실측한 상자" --family box --dimensions-mm 80 55 120
 product-scan products add my_cup --name "실측한 컵라면" --family cup --dimensions-mm 100 70 110
 product-scan products add my_bag --name "실측한 과자 봉지" --family bag \
-  --dimensions-mm 120 50 180 --slack-mm 15 10 20
+  --dimensions-mm 120 50 180 --slack-mm 15 10 20 --seal-mm 10
 ```
 
 봉지 예시의 허용 범위는 가로 120±15, 두께 50±10, 높이 180±20 mm다. 봉지는 세 변동 범위를 모두 입력해야 한다.
+봉지의 가로는 가장 넓은 봉합선 폭, 두께는 가운데 가장 부푼 곳, 높이는 봉합선 끝에서 끝까지를 잰다.
 동일 ID의 중복 등록은 거부한다. 치수 갱신은 TOML의 해당 항목을 편집한다.
 `--catalog 다른경로/products.toml`로 별도 사전을 사용할 수 있다.
 
@@ -308,6 +315,8 @@ python3 -m pytest -q
 | `product-scan` | 촬영(capture), 확인(preview), 병합(merge), 등록(register), 내보내기(export) |
 | `product-scan-view` | 저장된 촬영을 표시하고 PLY로 저장 (`./view_scan.py`와 같음) |
 | `product-scan-correct` | 저장된 촬영의 테이블로 카메라 TF 임시 보정을 추정 |
+| `python -m product_scan.view_registration` | 시점끼리 겹치는 표면으로 카메라 장착 보정을 추정 ([시점 정합](view-registration.md)) |
+| `python -m product_scan.hand_eye` | hand-eye 결과(`T_gripper2camera.npy`)로 모든 촬영에 쓰는 카메라 보정을 만듦 ([hand-eye](hand-eye.md)) |
 
 치수를 재기 전에 모양과 크기를 확인한다. 테이블을 제거하고 표면을 정리한 뒤 크기를 계산한다.
 
@@ -323,6 +332,8 @@ product-scan-correct --session data/scan_a --validate data/scan_b --output confi
 ```
 
 만든 파일은 `--camera-correction`으로 지정하며, 검증한 촬영에만 적용된다.
+
+상품 표면까지 쓰는 [시점 정합](view-registration.md)은 같은 형식의 파일을 만들고, test04에서 시점 간 표면 차이를 더 줄였다.
 
 ### 한계
 
@@ -427,6 +438,9 @@ product-scan merge --method round --config config/my_product.toml \
 - 결과: `mesh.ply`(닫힌 외형), `cloud.ply`, `profile.csv`(높이별 반지름), `summary.json`(치수와 일치도).
 - 두 스캔의 반지름·높이가 다르거나, 뒤집지 않았거나, 둥글지 않거나, 측면이 부족하면 거부한다.
 - 두 세션의 설정이 다르면 `--config-down`을 쓴다. `--allow-mismatch`는 원인 확인용이며 문제를 기록한다.
+- `--assume-flipped`: 실제로 뒤집어 찍었는데 "뒤집지 않은 것 같다"로 거부될 때만 쓴다. 두 스캔 모두 테이블 가까운
+  쪽 벽이 같은 방향으로 틀어지면(예: 주변 반사) 이렇게 보인다. 각 스캔은 자기 테이블에서 먼 쪽을 더 믿고 평균하므로
+  이런 공통 오차는 대부분 상쇄된다. 확인 사실은 `summary.json`의 `problems`에 남는다. 반지름 검사는 그대로다.
 
 한계: 외형 부피이며 용량이 아니다. 카메라 TF·깊이 배율처럼 **두 스캔에 공통인 오차는 찾지 못한다.**
 치수를 아는 둥근 물체로 먼저 확인한다. 로봇 이동과 등록(register)에는 사용하지 않는다.

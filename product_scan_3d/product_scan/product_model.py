@@ -1,7 +1,8 @@
 """Measured-reference geometry fitted to observations, without altering raw scans.
 
-Rigid dimensions come from the catalog. Flexible bags are bounded rounded-box
-envelopes, not a claim to recover their material surface. All exported artifacts
+Rigid dimensions come from the catalog. Flexible bags are pillow-shaped film tubes
+(product_scan.pillow) whose size is estimated within the catalog slack; they are an
+idealised shape, not a claim to recover the material surface. All exported artifacts
 carry the product reference and observation agreement separately.
 """
 
@@ -14,6 +15,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
+from . import pillow
 from .catalog import FAMILIES
 from .reconstruction import convex_geometry, Model, ply_bytes
 from .surface_merge import load_observed, _centre_xy
@@ -27,7 +29,9 @@ def size_xyz(family, dims):
     return np.asarray(dims)
 
 
-def support_height(family, dims, rotation):
+def support_height(family, dims, rotation, seal=None):
+    if family == 'bag':
+        return pillow.support_height(dims, rotation, _seal(seal))
     z = rotation[2]
     if family == 'can':
         return dims[0] / 2 * np.linalg.norm(z[:2]) + dims[1] / 2 * abs(z[2])
@@ -36,13 +40,15 @@ def support_height(family, dims, rotation):
         radial = np.linalg.norm(z[:2])
         return -min(-height / 2 * z[2] - bottom / 2 * radial,
                     height / 2 * z[2] - top / 2 * radial)
-    if family == 'box':
-        return float(np.abs(z) @ (dims / 2))
-    return float(np.sum(np.abs(z * dims / 2) ** (4 / 3)) ** (3 / 4))
+    return float(np.abs(z) @ (dims / 2))  # box
 
 
-def project_local(points, family, dims):
-    """Project to the reference boundary (bag: radial envelope projection)."""
+def _seal(seal):
+    return pillow.DEFAULT_SEAL_M if seal is None else seal
+
+
+def project_local(points, family, dims, seal=None):
+    """Project to the reference boundary; points on it stay where they are."""
     if family == 'box':
         half = dims / 2
         q = np.clip(points, -half, half)
@@ -52,10 +58,7 @@ def project_local(points, family, dims):
         q[rows, axis] = np.where(points[rows, axis] >= 0, half[axis], -half[axis])
         return q
     if family == 'bag':
-        value = np.sum((np.abs(points) / (dims / 2)) ** 4, axis=1) ** .25
-        q = points / np.maximum(value[:, None], 1e-12)
-        q[value < 1e-12] = [dims[0] / 2, 0, 0]
-        return q
+        return pillow.project(points, dims, _seal(seal))
     radial = np.linalg.norm(points[:, :2], axis=1)
     direction = points[:, :2] / np.maximum(radial[:, None], 1e-12)
     direction[radial < 1e-12] = [1, 0]
@@ -79,28 +82,30 @@ def project_local(points, family, dims):
     return np.c_[direction * result[:, :1], result[:, 1]]
 
 
-def residual_local(points, family, dims):
+def residual_local(points, family, dims, seal=None):
     if family == 'box':
         q = np.abs(points) - dims / 2
         return np.linalg.norm(np.maximum(q, 0), axis=1) + np.minimum(q.max(axis=1), 0)
     if family == 'bag':
-        projected = project_local(points, family, dims)
-        inside = np.sum((np.abs(points) / (dims / 2)) ** 4, axis=1) < 1
+        return pillow.signed_distance(points, dims, _seal(seal))
+    if family == 'can':
+        top, bottom, height = dims[0], dims[0], dims[1]
     else:
-        if family == 'can':
-            top, bottom, height = dims[0], dims[0], dims[1]
-        else:
-            top, bottom, height = dims
-        radius = bottom / 2 + (top - bottom) / 2 * (points[:, 2] / height + .5)
-        inside = ((np.abs(points[:, 2]) <= height / 2)
-                  & (np.linalg.norm(points[:, :2], axis=1) <= radius))
-        projected = project_local(points, family, dims)
+        top, bottom, height = dims
+    radius = bottom / 2 + (top - bottom) / 2 * (points[:, 2] / height + .5)
+    inside = ((np.abs(points[:, 2]) <= height / 2)
+              & (np.linalg.norm(points[:, :2], axis=1) <= radius))
+    projected = project_local(points, family, dims)
     distance = np.linalg.norm(points - projected, axis=1)
     return np.where(inside, -distance, distance)
 
 
-def geometry(family, dims):
-    """Canonical, centred, closed convex proxy; details deliberately omitted."""
+def geometry(family, dims, seal=None):
+    """Canonical, centred, closed proxy; details deliberately omitted."""
+    if family == 'bag':
+        v, f = pillow.mesh(dims, _seal(seal))
+        volume, centre = pillow.volume_centroid(v, f)
+        return v, f, centre, volume
     if family in ('can', 'cup'):
         if family == 'can':
             top, bottom, height = dims[0], dims[0], dims[1]
@@ -109,19 +114,8 @@ def geometry(family, dims):
         angle = np.arange(128) * 2 * np.pi / 128
         vertices = np.vstack([np.c_[r * np.cos(angle), r * np.sin(angle), np.full(128, z)]
                               for r, z in ((bottom / 2, -height / 2), (top / 2, height / 2))])
-    elif family == 'box':
-        vertices = np.array(list(combinations((-1., 1.), repeat=3))) * dims / 2
     else:
-        latitude = np.linspace(-np.pi / 2, np.pi / 2, 33)
-        longitude = np.arange(64) * 2 * np.pi / 64
-        lat, lon = np.meshgrid(latitude, longitude, indexing='ij')
-        def power(x):
-            x = np.where(np.abs(x) < 1e-12, 0, x)
-            return np.sign(x) * np.sqrt(np.abs(x))
-        vertices = np.c_[(power(np.cos(lat)) * power(np.cos(lon))).ravel(),
-                         (power(np.cos(lat)) * power(np.sin(lon))).ravel(),
-                         power(np.sin(lat)).ravel()] * dims / 2
-        vertices = np.unique(np.round(vertices, 12), axis=0)
+        vertices = np.array(list(combinations((-1., 1.), repeat=3))) * dims / 2
     v, f, _, centre, volume = convex_geometry(vertices)
     return v, f, centre, volume
 
@@ -146,12 +140,13 @@ def fit_reference(points, product, support_z, voxel, inverted=False, *, image_vi
     if len(points) < 100 or not np.isfinite(points).all():
         raise ValueError('Not enough finite observations for a product reference')
     family, nominal = product.family, product.dimensions_m
+    seal = product.seal_m
     images = image_views or []
     silhouette_images = []
     if images:
         from .image_fusion import silhouette_views, silhouette_residual
         silhouette_images = silhouette_views(images)
-    nominal_vertices = geometry(family, nominal)[0] if silhouette_images else None
+    nominal_vertices = geometry(family, nominal, seal)[0] if silhouette_images else None
     rng = np.random.default_rng(63)
     sample = points[rng.choice(len(points), min(3500, len(points)), replace=False)]
     silhouette_weight = np.sqrt(len(sample) / (64 * len(silhouette_images))) if silhouette_images else 0.
@@ -171,38 +166,52 @@ def fit_reference(points, product, support_z, voxel, inverted=False, *, image_vi
     rotational = 2 if family in ('can', 'cup') else 3
     flexible = family == 'bag'
     slack = np.array([product.slack_mm[k] for k in FAMILIES[family][1]]) / 1000 if flexible else None
-    best = None
     upright_sign = -1 if inverted else 1
-    for seed in seeds:
-        initial = np.r_[centre, np.zeros(rotational), nominal if flexible else []]
-        lower = np.r_[points[:, :2].min(axis=0) - .02, np.full(rotational, -.35), nominal - slack if flexible else []]
-        upper = np.r_[points[:, :2].max(axis=0) + .02, np.full(rotational, .35), nominal + slack if flexible else []]
+    initial = np.r_[centre, np.zeros(rotational), nominal if flexible else []]
+    lower = np.r_[points[:, :2].min(axis=0) - .02, np.full(rotational, -.35), nominal - slack if flexible else []]
+    upper = np.r_[points[:, :2].max(axis=0) + .02, np.full(rotational, .35), nominal + slack if flexible else []]
+
+    def solve(seed, start, budget):
         def decode(x):
             angle = np.r_[x[2:4], 0.] if rotational == 2 else x[2:5]
             r = Rotation.from_rotvec(angle).as_matrix() @ seed
             dims = x[-3:] if flexible else nominal
-            c = np.r_[x[:2], support_z + support_height(family, dims, r)]
+            c = np.r_[x[:2], support_z + support_height(family, dims, r, seal)]
             return r, c, dims
         def residual(x):
             r, c, dims = decode(x)
-            value = residual_local((sample - c) @ r, family, dims)
+            value = residual_local((sample - c) @ r, family, dims, seal)
             if silhouette_images:
                 vertices = nominal_vertices * (dims / nominal) if flexible else nominal_vertices
                 value = np.r_[value, silhouette_weight * silhouette_residual(vertices @ r.T + c, silhouette_images)]
             if flexible:
                 value = np.r_[value, (dims - nominal) / slack * voxel]
             return value
-        solved = least_squares(residual, initial, bounds=(lower, upper),
+        solved = least_squares(residual, start, bounds=(lower, upper),
                                loss='soft_l1', f_scale=max(.0005, voxel / 2),
-                               x_scale='jac', max_nfev=100)
+                               x_scale='jac', max_nfev=budget)
         score = float(np.mean(np.minimum(np.abs(residual(solved.x)), .02)))
+        return seed, score, solved, decode
+
+    # A bag's distance is slower to evaluate: a short fit from every start, then finish
+    # the best few and the best one with the expected up direction.
+    tried = [solve(seed, initial, 12 if flexible else 100) for seed in seeds]
+    if flexible:
+        ranked = sorted(tried, key=lambda row: row[1])
+        keep = ranked[:3]
+        expected = [row for row in ranked if upright_sign * row[3](row[2].x)[0][2, 2] > .5]
+        if expected and not any(row is expected[0] for row in keep):
+            keep.append(expected[0])
+        tried = [solve(seed, solved.x, 100) for seed, _, solved, _ in keep]
+    best = None
+    for seed, score, solved, decode in tried:
         if (best is None or score < best[0] - voxel * .01
                 or (abs(score - best[0]) <= voxel * .01
                     and upright_sign * decode(solved.x)[0][2, 2] > upright_sign * best[2][0][2, 2])):
             best = (score, solved, decode(solved.x))
     _, solved, (r, c, dims) = best
     local = (points - c) @ r
-    projected_local = project_local(local, family, dims)
+    projected_local = project_local(local, family, dims, seal)
     residual = np.linalg.norm(local - projected_local, axis=1)
     tolerance = product.fit_tolerance_mm / 1000
     within = float(np.mean(residual <= tolerance))
@@ -214,7 +223,7 @@ def fit_reference(points, product, support_z, voxel, inverted=False, *, image_vi
     at_limit = bool(flexible and np.any(np.abs(dims - nominal) >= slack * .99))
     accepted = accepted and not at_limit
     tf = np.eye(4); tf[:3, :3] = r; tf[:3, 3] = c
-    v, f, centroid, volume = geometry(family, dims)
+    v, f, centroid, volume = geometry(family, dims, seal)
     quality = {'status': 'reference_consistent' if accepted else 'review_required',
                'dimensions_source': 'catalog_fixed' if not flexible else 'catalog_bounded_fit',
                'reference_dimensions_mm': dict(product.dimensions_mm),
@@ -284,7 +293,7 @@ def build_reference(sessions, settings, product, corrections=None, remove_robot=
             up.quality['status'] = 'review_required'
             up.quality['deformation_warning'] = 'Bag shape changed between sessions; a single rigid alignment is only an envelope estimate'
     local = (combined - up.base_from_model[:3, 3]) @ up.base_from_model[:3, :3]
-    model_points = project_local(local, product.family, up.dimensions) @ up.base_from_model[:3, :3].T + up.base_from_model[:3, 3]
+    model_points = project_local(local, product.family, up.dimensions, product.seal_m) @ up.base_from_model[:3, :3].T + up.base_from_model[:3, 3]
     combined_error = np.linalg.norm(combined - model_points, axis=1)
     combined_within = float(np.mean(combined_error <= product.fit_tolerance_mm / 1000))
     combined_p90 = float(np.quantile(combined_error, .9) * 1000)
@@ -295,7 +304,7 @@ def build_reference(sessions, settings, product, corrections=None, remove_robot=
                'scan_settings': [asdict(s) for s in settings],
                'camera_corrections': [None if c is None else {
                    'matrix': c.matrix.tolist(), 'camera_frame': c.camera_frame,
-                   'validated_files': sorted(c.files)} for c in corrections],
+                   'validated_files': 'any (hand-eye)' if c.files is None else sorted(c.files)} for c in corrections],
                'table_removed': True, 'robot_removed': remove_robot,
                'robot_padding_m': robot_padding_m,
                'status': ('reference_consistent' if all(f.quality['status'] == 'reference_consistent' for f in fits)

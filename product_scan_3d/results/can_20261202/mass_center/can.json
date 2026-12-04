@@ -1,0 +1,29 @@
+{
+  "mesh": "results/can_20261202/merge/mesh.ply",
+  "model": "solid",
+  "centre_of_mass_m": [
+    2.1522197345994917e-19,
+    -1.012716075957385e-19,
+    0.06737283500393657
+  ],
+  "height_above_bottom_m": 0.06737283500393657,
+  "height_ratio": 0.500716160486151,
+  "offset_from_box_centre_m": [
+    2.1522197345994917e-19,
+    -1.012716075957385e-19,
+    9.636150393656229e-05
+  ],
+  "volume_m3": 0.0003158391319139017,
+  "size_m": [
+    0.0556325784,
+    0.0556325784,
+    0.134552947
+  ],
+  "up": [
+    0.0,
+    0.0,
+    1.0
+  ],
+  "notes": [],
+  "assumption": "Uniform density inside the exterior mesh. The real contents, air and packaging are unknown."
+}

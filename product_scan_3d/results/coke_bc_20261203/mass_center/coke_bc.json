@@ -1,0 +1,29 @@
+{
+  "mesh": "results/coke_bc_20261203/merge/mesh.ply",
+  "model": "solid",
+  "centre_of_mass_m": [
+    -1.5946538941152798e-20,
+    -3.191536480900847e-19,
+    0.062461129314652135
+  ],
+  "height_above_bottom_m": 0.062461129314652135,
+  "height_ratio": 0.5025741033738594,
+  "offset_from_box_centre_m": [
+    -1.5946538941152798e-20,
+    -3.191536480900847e-19,
+    0.0003199158146521344
+  ],
+  "volume_m3": 0.0004068943746213195,
+  "size_m": [
+    0.0675161906,
+    0.0675161906,
+    0.124282427
+  ],
+  "up": [
+    0.0,
+    0.0,
+    1.0
+  ],
+  "notes": [],
+  "assumption": "Uniform density inside the exterior mesh. The real contents, air and packaging are unknown."
+}

@@ -33,8 +33,12 @@ class DriveSettings:
     acceleration: float = 10.0
     start_tolerance_deg: float = 0.5
     start_timeout_s: float = 3.0
+    # Pause at every view before capturing: the arm and camera mount stop swaying.
+    settle_s: float = 1.0
 
     def __post_init__(self):
+        if not 0 <= self.settle_s <= 10:  # also rejects NaN
+            raise ValueError("settle time must be between 0 and 10 s")
         if self.mode not in MAX_VELOCITY:
             raise ValueError("mode must be virtual or real")
         if not 0 < self.velocity <= MAX_VELOCITY[self.mode]:
@@ -118,6 +122,7 @@ class Drive:
         limit = 2 * (distance / s.velocity + s.velocity / s.acceleration) + 5
         began = self.clock()
         moved = False
+        alarm = self._alarm()
         try:
             self.robot.move(target, s.velocity, s.acceleration)
             while True:
@@ -152,7 +157,22 @@ class Drive:
                     f"{exc or type(exc).__name__}. STOP COMMAND FAILED "
                     f"({stop_error}): use the emergency stop"
                 ) from exc
+            # The controller often explains a refused or stopped move in an alarm.
+            if isinstance(exc, DriveError):
+                latest = self._alarm()
+                if latest is not None and latest != alarm:
+                    raise DriveError(f"{exc}. Controller alarm: {latest}") from exc
             raise
+
+    def _alarm(self):
+        """Text of the controller's last alarm, or None if it cannot be read."""
+        read = getattr(self.robot, "last_alarm", None)
+        if read is None:
+            return None
+        try:
+            return read()
+        except Exception:
+            return None
 
     def _settled(self, joints):
         self.sleep(0.2)
@@ -179,8 +199,11 @@ class Drive:
             log(text)
             self.move(step["joints_deg"], previous)
             previous = step["joints_deg"]
-            if view is not None and capture is not None and not capture(view):
-                missed.append(step["view"])
+            if view is not None and capture is not None:
+                if self.settings.settle_s > 0:
+                    self.sleep(self.settings.settle_s)
+                if not capture(view):
+                    missed.append(step["view"])
         return missed
 
 
@@ -279,3 +302,8 @@ class DoosanRobot:
 
     def stop(self):
         self.call("MoveStop", "motion/move_stop", stop_mode=SOFT_STOP)
+
+    def last_alarm(self):
+        alarm = self.call("GetLastAlarm", "system/get_last_alarm").log_alarm
+        text = " ".join(p.strip() for p in alarm.param if p.strip())
+        return f"level {alarm.level}, group {alarm.group}, index {alarm.index}: {text}"

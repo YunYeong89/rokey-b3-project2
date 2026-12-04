@@ -45,6 +45,9 @@ def parser():
                              help="Override the saved robot removal margin, 0..50 mm")
     merge.add_argument("--allow-mismatch", action="store_true",
                        help="Inspect scans that disagree; the problems stay in summary.json")
+    merge.add_argument("--assume-flipped", action="store_true",
+                       help="round only: the second session was really turned over; "
+                            "skip the flip check (recorded in summary.json)")
     for command in (capture, preview, register):
         command.add_argument("--config", required=True)
         command.add_argument("--session", required=True)
@@ -69,6 +72,8 @@ def parser():
             p.add_argument('--dimensions-mm', nargs='+', type=float, required=True,
                            help='can: D H; box/bag: W D H; cup: top-D bottom-D H')
             p.add_argument('--slack-mm', nargs=3, type=float, help='bag only: width/depth/height variation')
+            p.add_argument('--seal-mm', type=float,
+                           help='bag only: length of the flat seal fin at each end (default 10)')
             p.add_argument('--fit-tolerance-mm', type=float, default=6.0)
     # Preview only: a temporary correction must not reach the product database.
     preview.add_argument("--camera-correction")
@@ -99,7 +104,8 @@ def run_merge(args, scan, product=None):
     if args.method == 'model':
         if product is None:
             raise ValueError('--method model needs --product or a saved product reference')
-        if args.allow_mismatch or args.down_yaw_deg is not None or args.yaw_free:
+        if (args.allow_mismatch or args.assume_flipped or args.down_yaw_deg is not None
+                or args.yaw_free):
             raise ValueError('Catalog models align through their reference geometry; omit yaw/mismatch options')
         from .product_model import build_reference, export_reference
         result = build_reference([Path(args.up), Path(args.down)], [scan, down_scan or scan], product,
@@ -117,13 +123,15 @@ def run_merge(args, scan, product=None):
         if args.down_yaw_deg is not None or args.yaw_free:
             raise ValueError("--down-yaw-deg and --yaw-free require --method surface")
         model = merge_sessions(Path(args.up), Path(args.down), scan, *corrections,
-                               allow_mismatch=args.allow_mismatch, **options)
+                               allow_mismatch=args.allow_mismatch,
+                               assume_flipped=args.assume_flipped, **options)
         note = ("Exterior solid of revolution, not the capacity. Errors shared by both "
                 "scans (camera pose, depth scale) are not detected. Not for robot motion.")
     else:
         from .surface_merge import merge_surface_sessions
-        if args.allow_mismatch:
-            raise ValueError("--allow-mismatch is only for --method round; surface alignment must pass validation")
+        if args.allow_mismatch or args.assume_flipped:
+            raise ValueError("--allow-mismatch and --assume-flipped are only for --method round; "
+                             "surface alignment must pass validation")
         model = merge_surface_sessions(Path(args.up), Path(args.down), scan, *corrections,
                                        down_yaw_deg=args.down_yaw_deg, yaw_free=args.yaw_free, **options)
         note = ("Observed surface reconstruction; no rotational-symmetry or convex-hull assumption. "
@@ -175,7 +183,8 @@ def main(argv=None):
                     raise ValueError(f'{args.family}: --dimensions-mm order is {keys}')
                 value = Product(args.product_id, args.name, args.family,
                                 dict(zip(keys, args.dimensions_mm)),
-                                dict(zip(keys, args.slack_mm)) if args.slack_mm else {}, args.fit_tolerance_mm)
+                                dict(zip(keys, args.slack_mm)) if args.slack_mm else {}, args.fit_tolerance_mm,
+                                args.seal_mm)
                 add_product(args.catalog, value)
                 print(f'Added {value.id}: {value.dimensions_mm} mm')
             else:

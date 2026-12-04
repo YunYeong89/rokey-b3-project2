@@ -1,0 +1,76 @@
+{
+  "product_id": "narangd_cider",
+  "unit": "mm",
+  "frame": "product: origin bottom centre, x front, y across, z up",
+  "cm": [
+    0.0,
+    -0.0,
+    65.76
+  ],
+  "height": 132.13,
+  "size": [
+    55.25,
+    55.25,
+    132.13
+  ],
+  "grasp": "front_horizontal",
+  "grip_point": [
+    0.0,
+    0.0,
+    70.76
+  ],
+  "grip_height": 70.76,
+  "offset_from_cm": 5.0,
+  "side_of_cm": "above",
+  "grip_width": 54.93,
+  "opening": 64.96,
+  "insertion": 42.38,
+  "unevenness": 1.32,
+  "approach": [
+    -1,
+    0,
+    0
+  ],
+  "closing_axis": [
+    0,
+    1,
+    0
+  ],
+  "reason": "front grasp found above the CM",
+  "product_frame_in_mesh": {
+    "origin_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "x": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "y": [
+      0.0,
+      1.0,
+      0.0
+    ],
+    "z": [
+      0.0,
+      0.0,
+      1.0
+    ]
+  },
+  "assumption": "Uniform density, product upright at rest. Grip point is the pad centre. Shelf, neighbours and robot reach are not checked.",
+  "source": "results/test04/round_merge_unverified/mesh.ply",
+  "gripper": {
+    "max_open_m": 0.11,
+    "min_open_m": 0.0,
+    "finger_reach_m": 0.05,
+    "pad_length_m": 0.0298,
+    "pad_width_m": 0.0202,
+    "open_margin_m": 0.005,
+    "palm_margin_m": 0.002,
+    "contact_gap_m": 0.003,
+    "floor_margin_m": 0.005,
+    "model": "rg2"
+  }
+}

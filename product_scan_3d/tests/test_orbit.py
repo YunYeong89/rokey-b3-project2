@@ -1,3 +1,4 @@
+import sys
 import json
 
 import numpy as np
@@ -784,3 +785,261 @@ def test_effort_counts_total_travel_not_only_the_largest_joint():
     one = planner.effort(zero, np.array([1.0, 0, 0, 0, 0, 0]))
     two = planner.effort(zero, np.array([1.0, 0, 0, 0, 0, 1.0]))
     assert 0 < one < two
+
+
+# --- controller limits and alarms ------------------------------------------
+
+
+def test_default_limits_stay_inside_the_controller_setting():
+    planned = np.array(orbit.OrbitSettings().joint_limit_deg)
+    assert (planned <= np.array(orbit.CONTROLLER_LIMIT_DEG) - 2.0).all()
+    assert (np.abs(orbit.HOME_DEG) <= planned).all()
+
+
+class AlarmRobot(FakeRobot):
+    """Accepts the move but raises a controller alarm and never moves."""
+
+    def __init__(self, start, **faults):
+        super().__init__(start, frozen=True, **faults)
+        self.alarm = "level 2, group 2, index 100: old alarm"
+
+    def move(self, *args):
+        super().move(*args)
+        self.alarm = "level 2, group 2, index 1207: JNT(5) POS LIMIT ERROR"
+
+    def last_alarm(self):
+        return self.alarm
+
+
+def test_a_refused_move_shows_the_new_controller_alarm(model, plan):
+    robot, clock = AlarmRobot(np.array(orbit.HOME_DEG) + 3), Clock()
+    made = Drive(robot, model, plan, DriveSettings(), clock, clock.sleep)
+    with pytest.raises(DriveError, match="did not start.*JNT\\(5\\) POS LIMIT"):
+        made.run(log=lambda t: 0)
+    assert robot.stopped == 1
+
+
+def test_an_old_alarm_is_not_reported_as_the_cause(model, plan):
+    robot, clock = AlarmRobot(np.array(orbit.HOME_DEG) + 3), Clock()
+    robot.move = lambda *a: FakeRobot.move(robot, *a)  # no new alarm
+    made = Drive(robot, model, plan, DriveSettings(), clock, clock.sleep)
+    with pytest.raises(DriveError) as caught:
+        made.run(log=lambda t: 0)
+    assert "did not start" in str(caught.value) and "alarm" not in str(caught.value)
+
+
+def test_an_unreadable_alarm_keeps_the_original_error(model, plan):
+    robot, clock = AlarmRobot(np.array(orbit.HOME_DEG) + 3), Clock()
+
+    def broken():
+        raise DriveError("no answer")
+
+    robot.last_alarm = broken
+    made = Drive(robot, model, plan, DriveSettings(), clock, clock.sleep)
+    with pytest.raises(DriveError, match="did not start"):
+        made.run(log=lambda t: 0)
+    assert robot.stopped == 1
+
+
+CATALOG = """format = 1
+[products.box1]
+name = "box"
+family = "box"
+[products.box1.dimensions_mm]
+width = 88.0
+depth = 24.0
+height = 163.0
+[products.can1]
+name = "can"
+family = "can"
+[products.can1.dimensions_mm]
+diameter = 53.0
+height = 134.0
+[products.cup1]
+name = "cup"
+family = "cup"
+[products.cup1.dimensions_mm]
+top_diameter = 80.0
+bottom_diameter = 60.0
+height = 100.0
+[products.bag1]
+name = "bag"
+family = "bag"
+[products.bag1.dimensions_mm]
+width = 120.0
+depth = 50.0
+height = 180.0
+[products.bag1.slack_mm]
+width = 15.0
+depth = 10.0
+height = 20.0
+"""
+
+
+@pytest.fixture
+def plan_args(tmp_path, monkeypatch):
+    """Plan with the given options; returns the settings the planner received."""
+    (tmp_path / "products.toml").write_text(CATALOG)
+    seen = {}
+
+    def planner(model, settings, log):
+        seen["settings"] = settings
+        raise KeyboardInterrupt  # stop before the slow planning
+
+    monkeypatch.setattr(orbit, "ArmModel", lambda path: None)
+    monkeypatch.setattr(orbit, "make_plan", planner)
+
+    def call(*extra):
+        argv = ["plan", "--urdf", "u", "--output", str(tmp_path / "p.json")]
+        argv += ["--catalog", str(tmp_path / "products.toml"), *extra]
+        code = orbit_cli.main(argv)
+        return code, seen.pop("settings", None)
+
+    return call
+
+
+@pytest.mark.parametrize(
+    "extra, diameter, height",
+    [
+        (["--width-mm", "88", "--depth-mm", "24", "--height-mm", "163"], 91.21, 163),
+        (["--diameter-mm", "53", "--height-mm", "134"], 53, 134),
+        (["--product", "box1"], 91.21, 163),
+        (["--product", "can1"], 53, 134),
+        (["--product", "cup1"], 80, 100),
+        (["--product", "bag1"], 147.73, 200),  # the largest the bag may be
+    ],
+)
+def test_plan_size_from_box_sides_or_catalog(
+    plan_args, capsys, extra, diameter, height
+):
+    code, settings = plan_args(*extra)
+    assert code == 130
+    assert settings.product_diameter_m * 1e3 == pytest.approx(diameter, abs=0.01)
+    assert settings.product_height_m * 1e3 == pytest.approx(height)
+    assert f"diameter {diameter:.1f} mm" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        ([], "Give --product"),
+        (["--height-mm", "100"], "Give --product"),
+        (["--diameter-mm", "50", "--width-mm", "50", "--depth-mm", "9"], "Give"),
+        (["--width-mm", "88", "--height-mm", "163"], "go together"),
+        (["--depth-mm", "24", "--height-mm", "163"], "go together"),
+        (["--diameter-mm", "53"], "--height-mm is needed"),
+        (["--width-mm", "88", "--depth-mm", "0", "--height-mm", "1"], "positive"),
+        (["--diameter-mm", "nan", "--height-mm", "1"], "positive"),
+        (["--product", "box1", "--height-mm", "150"], "omit the mm options"),
+        (["--product", "box1", "--width-mm", "80"], "omit the mm options"),
+        (["--product", "nothing"], "Unknown product"),
+    ],
+)
+def test_plan_size_is_unambiguous(plan_args, capsys, extra, message):
+    code, settings = plan_args(*extra)
+    assert code == 1 and settings is None
+    assert message in capsys.readouterr().err
+
+
+# --- first capture older than the first TF -------------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+
+from product_scan import orbit_capture  # noqa: E402
+from product_scan.orbit_capture import CloudBeforeTf, RosCamera  # noqa: E402
+
+
+def camera_with(outcomes):
+    """A RosCamera whose captures give these results in turn; records 'after'."""
+    camera, asked = RosCamera.__new__(RosCamera), []
+
+    def once(after):
+        asked.append(after)
+        result = outcomes.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    camera._sample_once = once
+    return camera, asked
+
+
+def test_capture_older_than_the_first_tf_is_skipped_for_a_newer_one():
+    camera, asked = camera_with([CloudBeforeTf("too early", 150), "sample"])
+    assert camera.sample_after(100) == "sample"
+    assert asked == [100, 150]  # the next capture must be newer than the skipped one
+
+
+def test_skipping_stops_after_a_few_captures():
+    early = [CloudBeforeTf("too early", 100 + i) for i in range(5)]
+    camera, asked = camera_with(early)
+    with pytest.raises(ValueError, match="older than the TF"):
+        camera.sample_after(100)
+    assert len(asked) == orbit_capture.TF_START_RETRIES
+
+
+def test_other_capture_errors_are_not_retried():
+    camera, asked = camera_with([ValueError("No fresh cloud"), "sample"])
+    with pytest.raises(ValueError, match="No fresh cloud"):
+        camera.sample_after(100)
+    assert asked == [100]
+
+
+@pytest.fixture
+def fake_tf(monkeypatch):
+    class TransformException(Exception):
+        pass
+
+    class ExtrapolationException(TransformException):
+        pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "tf2_ros",
+        SimpleNamespace(
+            TransformException=TransformException,
+            ExtrapolationException=ExtrapolationException,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules, "rclpy.duration", SimpleNamespace(Duration=lambda **kw: None)
+    )
+
+    def camera(error):
+        def lookup(*args, **kwargs):
+            raise error
+
+        cam = RosCamera.__new__(RosCamera)
+        cam.settings = SimpleNamespace(base_frame="base_link")
+        cam.buffer = SimpleNamespace(lookup_transform=lookup)
+        return cam
+
+    return SimpleNamespace(
+        camera=camera,
+        Extrapolation=ExtrapolationException,
+        Transform=TransformException,
+    )
+
+
+STAMP = SimpleNamespace(nanoseconds=1234)
+
+
+def test_tf_into_the_past_means_the_capture_came_too_early(fake_tf):
+    error = fake_tf.Extrapolation("Lookup would require extrapolation into the past.")
+    with pytest.raises(CloudBeforeTf) as caught:
+        fake_tf.camera(error)._lookup("camera_depth_optical_frame", STAMP)
+    assert caught.value.stamp_ns == 1234
+
+
+@pytest.mark.parametrize(
+    "message, kind",
+    [
+        ("Lookup would require extrapolation into the future.", "Extrapolation"),
+        ('"camera_link" passed to lookupTransform does not exist', "Transform"),
+    ],
+)
+def test_other_tf_errors_stay_errors(fake_tf, message, kind):
+    error = getattr(fake_tf, kind)(message)
+    with pytest.raises(ValueError, match="No TF for") as caught:
+        fake_tf.camera(error)._lookup("camera_depth_optical_frame", STAMP)
+    assert not isinstance(caught.value, CloudBeforeTf)

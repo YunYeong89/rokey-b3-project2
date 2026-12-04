@@ -7,6 +7,8 @@ import argparse
 from pathlib import Path
 import sys
 
+import numpy as np
+
 from . import orbit
 from .orbit_drive import Drive, DriveError, DriveSettings
 
@@ -23,13 +25,19 @@ def parser():
         "--urdf", required=True, help="Expanded URDF with gripper, camera"
     )
     plan.add_argument("--output", required=True, help="New plan file (.json)")
-    plan.add_argument(
-        "--diameter-mm",
-        type=float,
-        required=True,
-        help="Product diameter (diagonal if it is not round)",
+    size = plan.add_argument_group(
+        "product size",
+        "Give --product, or --diameter-mm, or --width-mm with --depth-mm; "
+        "the last two also need --height-mm",
     )
-    plan.add_argument("--height-mm", type=float, required=True)
+    size.add_argument("--product", help="Product ID; its catalog measurements are used")
+    size.add_argument(
+        "--catalog", default="config/products.toml", help="Catalog for --product"
+    )
+    size.add_argument("--diameter-mm", type=float, help="Round product diameter")
+    size.add_argument("--width-mm", type=float, help="Box: wide side")
+    size.add_argument("--depth-mm", type=float, help="Box: narrow side")
+    size.add_argument("--height-mm", type=float)
     plan.add_argument("--centre-mm", type=numbers, default=(400.0, 0.0))
     plan.add_argument("--table-z-mm", type=float, default=0.0)
     plan.add_argument(
@@ -83,13 +91,67 @@ def parser():
     return result
 
 
+def catalog_size_mm(product):
+    """Diameter of an upright cylinder around the product, and its height."""
+    d = dict(product.dimensions_mm)
+    for key, value in product.slack_mm.items():  # a bag may be this much larger
+        d[key] += value
+    if product.family == "can":
+        return d["diameter"], d["height"]
+    if product.family == "cup":
+        return max(d["top_diameter"], d["bottom_diameter"]), d["height"]
+    return float(np.hypot(d["width"], d["depth"])), d["height"]
+
+
+def planning_size_mm(args):
+    """Diameter and height for the plan, and how they were obtained."""
+    if args.product:
+        if any(
+            v is not None
+            for v in (args.diameter_mm, args.width_mm, args.depth_mm, args.height_mm)
+        ):
+            raise ValueError("--product already gives the size; omit the mm options")
+        from .catalog import read_catalog
+
+        catalog = read_catalog(args.catalog)
+        if args.product not in catalog:
+            raise ValueError(f"Unknown product {args.product} in {args.catalog}")
+        product = catalog[args.product]
+        diameter, height = catalog_size_mm(product)
+        source = f"{product.family} {args.product} from {args.catalog}"
+    else:
+        if (args.width_mm is None) != (args.depth_mm is None):
+            raise ValueError("--width-mm and --depth-mm go together")
+        if (args.diameter_mm is None) == (args.width_mm is None):
+            raise ValueError(
+                "Give --product, or --diameter-mm, or --width-mm with --depth-mm"
+            )
+        if args.height_mm is None:
+            raise ValueError("--height-mm is needed without --product")
+        values = [args.height_mm, args.diameter_mm, args.width_mm, args.depth_mm]
+        if any(v is not None and not (np.isfinite(v) and v > 0) for v in values):
+            raise ValueError("Product sizes must be positive millimetres")
+        height = args.height_mm
+        if args.diameter_mm is not None:
+            diameter, source = args.diameter_mm, "given diameter"
+        else:
+            diameter = float(np.hypot(args.width_mm, args.depth_mm))
+            source = f"diagonal of {args.width_mm:g} x {args.depth_mm:g} mm"
+    return diameter, height, source
+
+
 def plan_command(args):
     if Path(args.output).exists():
         raise ValueError(f"Output already exists: {args.output}")
+    diameter, height, source = planning_size_mm(args)
+    print(
+        f"Product for planning: diameter {diameter:.1f} mm ({source}), "
+        f"height {height:g} mm"
+    )
     settings = orbit.OrbitSettings(
         centre_xy=tuple(v / 1e3 for v in args.centre_mm),
-        product_diameter_m=args.diameter_mm / 1e3,
-        product_height_m=args.height_mm / 1e3,
+        product_diameter_m=diameter / 1e3,
+        product_height_m=height / 1e3,
         table_z_m=args.table_z_mm / 1e3,
         distances_m=tuple(v / 1e3 for v in args.distances_mm),
         elevations_deg=args.elevations,

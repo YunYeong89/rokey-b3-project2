@@ -1,0 +1,44 @@
+{
+  "scan": {
+    "topic": "/camera/camera/depth/color/points",
+    "base_frame": "base_link",
+    "camera_frame": "",
+    "roi_min_m": [
+      0.3,
+      -0.15,
+      0.002
+    ],
+    "roi_max_m": [
+      0.6,
+      0.15,
+      0.35
+    ],
+    "front_yaw_deg": 0.0,
+    "support_z_m": 0,
+    "expected_size_m": [
+      0.053,
+      0.053,
+      0.134
+    ],
+    "size_tolerance_m": 0.006,
+    "voxel_m": 0.002,
+    "min_points_per_view": 100,
+    "min_views": 5
+  },
+  "format": 1,
+  "product": {
+    "format": 1,
+    "id": "narangd_cider",
+    "name": "나랑드 사이다",
+    "family": "can",
+    "model": "cylinder",
+    "dimensions_mm": {
+      "diameter": 53.0,
+      "height": 134.0
+    },
+    "slack_mm": {},
+    "fit_tolerance_mm": 6.0,
+    "dimension_policy": "fixed",
+    "geometry_role": "ideal_reference"
+  }
+}
