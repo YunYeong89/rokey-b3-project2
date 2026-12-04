@@ -548,6 +548,11 @@ class RosSupervisor:
         self.node.destroy_node()
 
 
+def fixed_lines():
+    """Agreed lines without blanks to fill (the others are made when said)."""
+    return [text for text in SAY.values() if "{" not in text]
+
+
 def no_language_model(system, user):
     raise ValueError("Not in the catalog, and no OpenAI key to understand a new name")
 
@@ -582,6 +587,8 @@ def main(argv=None):
             print("No OpenAI key: only names already in the catalog are understood")
         voice = TextVoice() if args.text else OpenAIVoice(
             key, Path(args.speech_cache), threshold=args.mic_threshold)
+        if hasattr(voice, "prepare"):  # make every fixed line now, not at the first answer
+            voice.prepare(fixed_lines())
         ros = RosSupervisor()
         talk = VoiceCommand(voice, naming.OpenAIChat(key) if key else no_language_model,
                             ros.link, args.catalog, wake_extra=args.wake_extra)

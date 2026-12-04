@@ -446,3 +446,90 @@ def test_no_to_the_plan_moves_nothing_and_ends(catalog):
     assert voice.said[-1] == SAY["cancelled"]
     assert [p["side"] for c, p in robot.commands if c == "scan"] == ["observe", "up"]
     assert robot.commands[-1][0] == "scan_end"
+
+
+# ------------------------------------------------------------------ the team's TTS
+def tone_wav(path, rate=24000):
+    import wave
+
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes((1000 * np.sin(np.arange(rate // 10) / 3)).astype(np.int16).tobytes())
+
+
+def engine(name, made, fails_to_start=False, fails=False):
+    class Engine:
+        settings = "s"
+
+        def __init__(self):
+            if fails_to_start:
+                raise ImportError(f"no {name}")
+
+        def synth(self, text, path):
+            if fails:
+                raise RuntimeError("offline")
+            made.append((name, text))
+            tone_wav(path)
+
+    Engine.name = name
+    return Engine
+
+
+def test_team_tts_uses_edge_first_and_caches(tmp_path):
+    from product_scan.voice_io import TeamTTS
+
+    made = []
+    tts = TeamTTS(tmp_path, (engine("edge", made), engine("espeak", made)), log=lambda t: None)
+    first = tts.path("물품을 정자세로 놓아주세요.")
+    assert first.name.startswith("edge_") and tts.wav("물품을 정자세로 놓아주세요.")[:4] == b"RIFF"
+    assert made == [("edge", "물품을 정자세로 놓아주세요.")]  # the second time from the cache
+
+
+@pytest.mark.parametrize("edge", [dict(fails_to_start=True), dict(fails=True)])
+def test_team_tts_falls_back_to_espeak(tmp_path, edge):
+    from product_scan.voice_io import TeamTTS
+
+    made = []
+    tts = TeamTTS(tmp_path, (engine("edge", made, **edge), engine("espeak", made)), log=lambda t: None)
+    assert tts.path("스캔 완료되었습니다.").name.startswith("espeak_")
+    assert made == [("espeak", "스캔 완료되었습니다.")]
+    assert not list(tmp_path.glob("edge_*"))  # no half-made file is kept
+
+
+def test_no_engine_keeps_the_robot_talking_in_text(tmp_path, capsys):
+    from product_scan.voice_io import OpenAIVoice, TeamTTS
+
+    voice = OpenAIVoice.__new__(OpenAIVoice)
+    voice.tts = TeamTTS(tmp_path, (engine("edge", [], fails=True),), log=lambda t: None)
+    voice.say("스캔 완료되었습니다.")
+    out = capsys.readouterr().out
+    assert "[robot] 스캔 완료되었습니다." in out and "speech failed" in out
+
+
+def test_fixed_lines_are_the_agreed_lines_without_blanks():
+    lines = voice_command.fixed_lines()
+    for line in ("물품을 정자세로 놓아주세요.", "경로 계산 중입니다.", "정자세 스캔 진행하겠습니다.",
+                 "뒤집은 자세로 놓아주세요.", "뒤집은 형상 스캔 진행하겠습니다.", "스캔 완료되었습니다.",
+                 "point cloud와 mesh가 형성 되었습니다.", "제품 명칭이 뭔가요?"):
+        assert line in lines
+    assert not any("{" in line for line in lines)
+
+
+def test_espeak_makes_korean_speech(tmp_path):
+    import ctypes.util
+    import wave
+
+    from product_scan.voice_io import EspeakTTS
+
+    try:
+        engine = EspeakTTS()
+    except OSError:
+        pytest.skip("libespeak-ng is not installed")
+    path = tmp_path / "line.wav"
+    engine.synth("물품을 정자세로 놓아주세요.", path)
+    with wave.open(str(path)) as w:
+        assert w.getsampwidth() == 2 and w.getnchannels() == 1
+        assert w.getnframes() / w.getframerate() > 0.5
+    assert EspeakTTS.readable("1번 장바구니") == "일 번, 장바구니"
