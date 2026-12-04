@@ -7,8 +7,10 @@ DRL_Tutorial(rokey_study.ipynb), Calibration_Tutorial(verify.py, onrobot.py) 실
 """
 import math
 import time
+from contextlib import nullcontext
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 import config
 
@@ -30,8 +32,26 @@ class PlaceFailed(MotionError):
         self.at_ready, self.stop_error = at_ready, stop_error
 
 
+class HumanIntrusion(Exception):
+    """손 감지로 멈춤 (logic/safety.SafetyGate). MotionError 가 아님 — place_in_basket 의 except MotionError 에
+    잡혀 PlaceFailed 로 바뀌지 않게. phase: 멈춘 때의 동작 단계 (DoosanArm.set_phase) — 물러날 곳 · 쥐고 있는지 · 남은 길"""
+
+    def __init__(self, reason, phase):
+        super().__init__(f"손 감지로 정지 ({reason}) — 단계 {phase.get('name')}")
+        self.reason, self.phase = reason, dict(phase)
+
+
+# 상품이 카메라 최소 거리 안에 들어오는 단계 — 렌즈 가림(lens_blocked)으로는 멈추지 않음
+CLOSE_PHASES = ("enter", "lift", "pull_out", "descend")
+
+
 def _fmt(pose):
     return "[" + ", ".join(f"{v:.1f}" for v in pose) + "]"
+
+
+def tool_z(pose):
+    """posx 의 도구 z 축 (그리퍼가 향한 방향 ≈ 손목 카메라 광축) — base 좌표 단위 벡터"""
+    return Rotation.from_euler("ZYZ", pose[3:6], degrees=True).as_matrix()[:, 2]
 
 
 def _offset(pose, vector, dist):
@@ -72,6 +92,13 @@ class ModbusGripper:
         self.rg.close_gripper(force_val=force)
         self._wait()
         return bool(self.rg.get_status()[1]) if self.check_grip else True   # 물체가 잡혔는지
+
+    def is_holding(self):
+        """물체를 쥐고 있는지 (RG2 grip detected) — 못 재면 None"""
+        try:
+            return bool(self.rg.get_status()[1]) if self.check_grip else None
+        except Exception:
+            return None
 
     def release(self):
         print("    [gripper] release (modbus)")
@@ -134,6 +161,12 @@ class RosGripper:
 # ==================================================================== 로봇팔
 class DoosanArm:
     guard = None                   # 단단한 상자 벽 검사 (logic/box_walls.BoxGuard) — 있으면 움직이기 전에 경로를 봄
+    safety = None                  # 손 감지 정지 문 (logic/safety.SafetyGate) — 있으면 이동 전후에 확인 (robot_server --hand-guard)
+    # 지금 동작 단계 — 손 감지로 멈추면 이것으로 물러날 곳 · 이어서 할 일을 정함
+    #   name: transit / approach / enter / lift / pull_out / descend / released
+    #   escape: "stay"(제자리) / "back_off"(도구 −z 로 RETREAT_DIST) / 자세 [x..rz] (그 자세로 직선)
+    #   holding: 상품을 쥐고 있음, released: 방금 놓았음, rest: 쥔 채 멈췄을 때 마저 갈 직선 경로 (선반에서 빼기)
+    phase = {"name": "transit", "escape": "stay", "holding": False, "released": False, "rest": []}
 
     def __init__(self, gripper="modbus", check_grip=True):
         """gripper: 'modbus'(실습 방식, 실제 RG2) / 'ros'(/onrobot/sendCommand, RViz 가상·실제 그리퍼)"""
@@ -156,6 +189,56 @@ class DoosanArm:
         self.dr = dr
         self.gripper = ModbusGripper(check_grip) if gripper == "modbus" else RosGripper(self.node, rclpy)
 
+    # ---------------------------------------------------------------- 손 감지 (logic/safety.py)
+    def set_phase(self, name, escape="stay", holding=None, released=False, rest=None):
+        holding = self.phase.get("holding", False) if holding is None else bool(holding)
+        self.phase = {"name": name, "escape": escape if isinstance(escape, str) else [float(v) for v in escape],
+                      "holding": holding, "released": released, "rest": [list(p) for p in (rest or [])]}
+        if self.safety is not None:
+            self.safety.allow_blocked = name not in CLOSE_PHASES
+
+    def _check_safety(self):
+        """손 감지 문이 켜져 있으면 HumanIntrusion (이동 명령을 보내기 전 · 이동이 끝난 뒤에 부름)"""
+        if self.safety is not None and self.safety.tripped():
+            raise HumanIntrusion(self.safety.reason, self.phase)
+
+    def is_holding(self, assumed):
+        """지금 상품을 쥐고 있는지 — 그리퍼가 잴 수 있으면 그 값, 아니면 assumed (ROS 그리퍼는 못 잼)"""
+        probe = getattr(self.gripper, "is_holding", None)
+        got = probe() if probe else None
+        return assumed if got is None else got
+
+    def retreat(self, phase=None):
+        """멈춘 뒤 물러나기 — 그리퍼는 그대로 (쥔 채). 도구 방향도 그대로 → 손목 카메라가 손이 있던 곳을 계속 봄.
+        phase.escape: stay → 안 움직임 / back_off → 도구 −z 로 RETREAT_DIST (팔이 안 닿으면 안 움직임) / 자세 → 그 자세로 직선.
+        → 물러났는지. 움직이다 실패하면 MotionError (그 자리에 멈춤)"""
+        phase = phase or self.phase
+        esc = phase.get("escape", "stay")
+        if esc == "stay":
+            print(f"    [arm] 물러나지 않고 제자리 ({phase.get('name')} 단계)")
+            return False
+        now = self.current_posx()
+        if esc == "back_off":
+            target = _offset(now, -tool_z(now), config.RETREAT_DIST)
+            if self.ik_nearest(target) is None:
+                print("    [arm] 뒤로 물러날 자리가 팔이 닿지 않아 제자리")
+                return False
+        else:
+            target = list(esc)
+        print(f"    [arm] 천천히 물러남 → {_fmt(target)} ({phase.get('name')} 단계"
+              + (", 쥔 채)" if phase.get("holding") else ")"))
+        with self.safety.bypassed() if self.safety is not None else nullcontext():
+            self.movel(target, slow=True)
+        return True
+
+    def finish_rest(self, phase):
+        """쥔 채 멈췄던 남은 길(선반에서 들어 올리기 · 빼기)을 마저 간다"""
+        rest = [list(p) for p in phase.get("rest") or []]
+        for k, p in enumerate(rest):
+            self.set_phase(phase["name"] if k == 0 else "pull_out", escape=rest[-1], holding=True, rest=rest[k:])
+            self.movel(p, slow=True)
+        self.set_phase("transit", holding=True)
+
     # ---------------------------------------------------------------- 기본 동작
     def current_posx(self):
         return [float(v) for v in self.dr.get_current_posx()[0]]
@@ -175,8 +258,10 @@ class DoosanArm:
     def movej(self, joints, slow=False):
         vel, acc = (config.FRAGILE_VELOCITY, config.FRAGILE_ACC) if slow else (config.VELOCITY, config.ACC)
         for q in self._route(joints):
+            self._check_safety()
             ret = self.dr.movej(list(q), vel=vel, acc=acc)
             self.dr.mwait()
+            self._check_safety()                            # move_stop 으로 끊겼으면 여기서 (ret 이 무엇이든)
             if ret != 0:
                 raise MotionError(f"movej 실패 (ret={ret}) 목표 {list(q)}")
 
@@ -185,15 +270,19 @@ class DoosanArm:
         if self.guard is not None:
             self.guard.check_line(self.current_posx(), pose, self._hand_width())
         vel, acc = (config.FRAGILE_VELOCITY, config.FRAGILE_ACC) if slow else (config.VELOCITY, config.ACC)
+        self._check_safety()
         ret = self.dr.movel(list(pose), vel=vel, acc=acc)
         self.dr.mwait()
+        self._check_safety()                                # move_stop 으로 끊겼으면 '못 미침' 오류가 아니라 손 감지
         if ret != 0:
             raise MotionError(f"movel 실패 (ret={ret}) 목표 {_fmt(pose)}")
         current = self.current_posx()
         error = max(abs(c - p) for c, p in zip(current[:3], pose[:3]))
         if POS_TOLERANCE < error < 10.0:                    # 팔을 많이 뻗은 자리에서 조금 못 미침 → 한 번 더
+            self._check_safety()
             self.dr.movel(list(pose), vel=vel, acc=acc)
             self.dr.mwait()
+            self._check_safety()
             current = self.current_posx()
             error = max(abs(c - p) for c, p in zip(current[:3], pose[:3]))
         if error > POS_TOLERANCE:
@@ -247,8 +336,10 @@ class DoosanArm:
     # ---------------------------------------------------------------- 공개 동작
     def home(self):
         print(f"    [arm] movej 대기 자세 {config.JREADY}")
+        self.set_phase("transit")
         self.movej(config.JREADY)
         self.gripper.release()
+        self.set_phase("transit", holding=False)
 
     def pick(self, pose, approach_dir, fragile=False, approach_dist=None, lift=0.0, joint_approach=False, open_width=None):
         """그리퍼 방향(approach_dir) 반대쪽 approach_dist 에서 다가가 pose 에서 잡고 다시 물러난다. 못 잡으면 False.
@@ -262,17 +353,31 @@ class DoosanArm:
             self.gripper.open_to(open_width)
         else:
             self.gripper.release()
-        (self.movejx if joint_approach else self.movel)(back)
+        if joint_approach:
+            self.set_phase("transit", holding=False)
+            self.movejx(back)
+        else:
+            self.set_phase("approach", escape="back_off", holding=False)
+            self.movel(back)
+        self.set_phase("enter", escape=back, holding=False)          # 선반 안으로 — 멈추면 들어온 길로 back 까지
         self.movel(pose, slow=fragile)
+        self._check_safety()                                          # 쥐기 전에 (쥐는 동안은 끊지 않음)
         grabbed = self.gripper.grip(config.FRAGILE_GRIPPER_FORCE if fragile else config.GRIPPER_FORCE)
         if not grabbed:
             self.gripper.release()
+            self.set_phase("approach", escape=back, holding=False)
             self.movel(back, slow=fragile)
             return False
-        if lift:
-            self.movel(_offset(pose, (0, 0, 1), lift), slow=fragile)
-            back = _offset(back, (0, 0, 1), lift)
-        self.movel(back, slow=fragile)
+        up = _offset(pose, (0, 0, 1), lift) if lift else None
+        out = _offset(back, (0, 0, 1), lift) if lift else back
+        # 쥐고 들어 올리는 중엔 제자리 (뒤로 빼면 선반 위 상품을 끌어 떨어뜨림), 빼는 중엔 빼던 곳까지
+        self.set_phase("lift", escape="stay", holding=True, rest=[p for p in (up, out) if p is not None])
+        self._check_safety()
+        if up is not None:
+            self.movel(up, slow=fragile)
+        self.set_phase("pull_out", escape=out, holding=True, rest=[out])
+        self.movel(out, slow=fragile)
+        self.set_phase("transit", holding=True)
         return grabbed
 
     def place(self, pose, slow=False, above_z=None, joint_approach=False, via_z=None, release_width=None):
@@ -283,6 +388,7 @@ class DoosanArm:
         via_z: 관절 보간으로는 이 높이의 '자리 바로 위' 까지만 가고, 거기서 수직으로 내려옴
                (관절 보간은 중간 경로가 낮게 휘어 봉투 벽을 뚫고 지나갈 수 있음 — 시뮬 확인)"""
         print(f"    [arm] 봉투에 넣기 {_fmt(pose)}")
+        self.set_phase("transit")
         above = _offset(pose, (0, 0, 1), config.BASKET_APPROACH)
         if above_z is not None:
             above[2] = max(float(above_z), float(pose[2]))
@@ -299,17 +405,23 @@ class DoosanArm:
                 self.movel(now[:2] + [via[2]] + now[3:], slow=slow)
             self.movejx(via, slow=slow)
             if via[2] > above[2]:
+                self.set_phase("descend", escape=via)
                 self.movel(above, slow=slow)
         else:
+            self.set_phase("approach", escape="back_off")
             self.movel(above, slow=slow)
+        self.set_phase("descend", escape=above)                 # 봉투 안으로 — 멈추면 수직으로 above 까지
         self.movel(pose, slow=slow)
+        self._check_safety()                                    # 놓기 전에
         if release_width is None:
             self.gripper.release()
         else:
             self.gripper.open_to(release_width)
         if self.guard is not None:                              # 놓았음 → 이제 빈 손 (벌린 폭)으로 검사
             self.guard.held = self.guard.width = None
+        self.set_phase("released", escape=above, holding=False, released=True)
         self.movel(above)
+        self.set_phase("transit", holding=False)
 
     def retreat_holding(self, safe_z, slow=False):
         """놓기에 실패했을 때: 그리퍼는 열지 않고, 지금 자리에서 safe_z 까지 수직 직선으로 올린 뒤 대기 자세(JREADY).

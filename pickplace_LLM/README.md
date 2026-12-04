@@ -59,7 +59,7 @@ pickplace_LLM/
         ├── products.json         상품 목록 (웹 pickup_web 것의 복사본 + 로봇용 packing 속성, 11절)
         └── gallery/<상품 id>/    (3절에서 만듦) DINOv3 참조 사진
 ```
-그 밖: `pickplace_sam2/` 의 `bag_check.py`(봉투 인식 확인, 13절) · `box_check.py`(상자 벽 점검, 14절) · `vision/bag.py` · `tests/`, `sim/`(RViz 시뮬레이션 — [sim/README.md](sim/README.md))
+그 밖: `pickplace_sam2/` 의 `bag_check.py`(봉투 인식 확인, 13절) · `box_check.py`(상자 벽 점검, 14절) · `hand_guard_node.py` · `hand_check.py`(손 감지, 15절) · `vision/bag.py` · `tests/`, `sim/`(RViz 시뮬레이션 — [sim/README.md](sim/README.md))
 
 ---
 
@@ -467,3 +467,76 @@ python3 -m pytest tests -q                     # 가상 봉투 시험
 | 가상 시험 (벽 · 시작 거부 · 두산 API 흉내) | `python3 -m pytest tests -q` |
 | 로봇 메시로 벽까지 거리 재기 | `python3 ../sim/check_real.py` (상자 자리: `BOX=500,6,90`) |
 | 손 크기 표 다시 만들기 | `python3 ../sim/make_hand_profile.py` |
+
+---
+
+## 15. 손 감지 — 손목 카메라 앞에 손이 들어오면 알림 (`hand_guard_node.py`, `hand_check.py`)
+
+손목 RealSense 영상에서 **손 스켈레톤(MediaPipe 21점)** 을 찾고, 관절점 깊이로 카메라에서 얼마나 가까운지 재서
+`/safety/hand` (String JSON) 로 알립니다. `robot_server.py --hand-guard` 가 이것을 받아 **멈추고 → 물러나고 → 손이 나가면 이어서** 담습니다 (아래 15-1).
+⚠️ 편의 기능이지 안전 기능이 아닙니다 — 카메라 화면 밖(팔꿈치 · 옆)은 못 봅니다.
+
+**설치 (한 번)** — 시스템 pip 는 막혀 있으므로 저장소의 `.venv`(시스템 패키지 공유, rclpy 도 씀)에
+```bash
+cd ~/robot_projects/rokey-b3-project2
+.venv/bin/python -m pip install --no-deps mediapipe==1.3.0 "absl-py~=2.3"
+.venv/bin/python -c "import numpy, cv2, mediapipe; print(numpy.__version__, cv2.__version__, mediapipe.__version__)"
+# mediapipe 1.x 에는 mp.solutions 가 없어 모델 파일이 필요 (약 7.5MB)
+wget -O pickplace_LLM/pickplace_sam2/data/hand_landmarker.task \
+  https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
+```
+`--no-deps` 인 이유: 그냥 설치하면 numpy 가 2.x 로 올라가고(ROS · 이 프로젝트는 `numpy<2`) `opencv-contrib-python` 이
+기존 `opencv-python` 과 같은 `cv2` 폴더를 덮어씁니다. mediapipe 의 나머지 의존성(flatbuffers · sounddevice · certifi · matplotlib)은 이미 있음.
+실행은 `.venv/bin/python` 으로 (또는 `source .venv/bin/activate` 뒤 `python3`).
+
+**값 맞추기 → 실행**
+```bash
+cd pickplace_sam2
+python3 hand_check.py                    # 화면: 스켈레톤 · 거리 · STOP/OK.  s 저장 / p JSON / q 끝
+python3 hand_check.py --dir data/hand_check   # 저장한 사진으로 다시 판정 (값 바꾼 뒤 비교)
+python3 hand_guard_node.py               # 노드 (robot_server 와 따로 띄움)
+ros2 topic echo /safety/hand
+```
+
+| 판정 | 조건 (`config.py` 11절) |
+|---|---|
+| 손 있음 | 관절점 깊이 하위 20% < `HAND_NEAR_MM`(500) 이고 진짜 손 (인쇄물 아님) |
+| 너무 가까움 | 스켈레톤은 잡혔는데 깊이 잡힌 점 < `HAND_MIN_VALID` (카메라 최소 거리 안) → 있음 |
+| 인쇄된 손 | 배경보다 `HAND_GAP_MM` 이상 떠 있지 않고, 관절점 깊이 폭 < `HAND_SPREAD_MM` → 무시 (`HAND_IGNORE_FLAT`) |
+| 렌즈 가림 | 가운데 깊이 없음 ≥ 60% 이고 어둡거나 무늬 없음 → 있음 (`blocked`) |
+| 카메라 끊김 | 사진이 `HAND_STALE_SEC` 넘게 안 옴 → 있음 (`camera_stale`) |
+| 디바운스 | `HAND_ENTER_FRAMES` 연속 → 있음 / `HAND_EXIT_FRAMES` 연속 없음 → 해제. `clear_sec` = 마지막으로 잡힌 뒤 초 |
+
+메시지: `{present, reason, clear_sec, nearest_mm, blocked, blocked_frac, depth_ok, fps, hands: [{near_mm, gap_mm, spread_mm, counted, why}]}`.
+로봇 쪽은 `present` 면 멈추고, `present` 가 꺼진 뒤 `clear_sec ≥ HAND_CLEAR_SEC`(3초) 이면 재개, 토픽이 끊겨도 멈춤으로 씁니다.
+테스트: `python3 -m pytest tests/test_hand_guard.py -q` (가짜 스켈레톤, 카메라 · MediaPipe 불필요)
+
+### 15-1. 로봇: 멈춤 → 물러남 → 이어서 (`robot_server.py --hand-guard`)
+
+```bash
+python3 hand_guard_node.py                                   # 손 감지 (또는 카메라 없이: python3 tools/fake_hand.py — Enter 로 손 넣기/빼기)
+python3 robot_server.py --gripper ros --fixed-shelf --hand-guard
+python3 robot_server.py --sim --hand-guard                   # 가상 팔 (RViz) + tools/fake_hand.py
+```
+- `--hand-guard` 가 없으면 지금과 똑같이 동작합니다. 켜면 `/safety/hand` 가 `HAND_STALE_SEC` 넘게 안 와도 멈춥니다 (노드를 안 띄우면 움직이지 않음).
+- **멈추기**: 손이 잡히는 순간 컨트롤러 `move_stop`(`config.MOVE_STOP_SERVICE`, `STOP_MODE`)을 바로 부르고, 다음 이동 명령도 보내지 않습니다 (`logic/safety.py`).
+- **물러나기** — 그리퍼는 절대 열지 않고, 도구 방향 그대로 (손목 카메라가 손이 있던 곳을 계속 봄), 천천히:
+
+| 멈춘 단계 (`DoosanArm.phase`) | 물러나는 곳 |
+|---|---|
+| 선반 안으로 들어가는 중 (`enter`) | 들어온 길로 선반 앞 (`back`) |
+| 쥐고 들어 올리는 중 (`lift`) | 제자리 (뒤로 빼면 상품을 끌어 떨어뜨림) |
+| 쥐고 선반에서 빼는 중 (`pull_out`) | 빼던 곳까지 |
+| 봉투 안으로 내려가는 중 / 놓고 올라오는 중 (`descend` / `released`) | 수직으로 봉투 위 |
+| 빈 공간 직선 이동 (`approach`) | 도구 −z 로 `RETREAT_DIST` (팔이 안 닿으면 제자리) |
+| 관절 이동 (`transit`) | 제자리 |
+
+- **이어서**: 손이 `HAND_CLEAR_SEC`(3초) 동안 안 보이면 멈춘 단계부터 — 안 쥐었으면 다시 집기, 쥐었으면 마저 빼고 놓기,
+  놓다 멈췄으면 같은 자리에 다시 놓기, 놓은 뒤면 다음 상품. 쥐었던 상품이 그리퍼에서 빠졌으면 그 상품은 건너뛰고(직원 확인) 다음 상품.
+  상품 하나에서 `MAX_PAUSES_PER_ITEM` 번 넘게 멈추면 (안 쥐었을 때) 그 상품은 건너뜁니다.
+- 웹 `/order_status`: `paused` (`reason`: hand / lens_blocked / camera_stale / guard_stale / clear_time) → `resuming` → `picking`.
+- 이어서 하기는 **고정 매대 · 가상 경로**(`SimBackend.pack`)에 붙어 있습니다. 카메라 경로(`run_nearest`) · 봉투에서 빼기에서 멈추면
+  물러나 기다린 뒤 그 일은 멈추고 오류로 알립니다 (쥐고 있으면 놓기 실패처럼 직원 대기).
+- 테스트: `python3 -m pytest tests/test_pause_resume.py -q` — 동작 단계마다 끊어도 끊지 않은 것과 결과(봉투 자리 · 그리퍼 연 횟수)가 같은지
+- ⚠️ 실제 팔에서 아직 확인 안 한 것: `move_stop` 이 블로킹 `movel` 을 바로 끊는지 (가상 bringup 에뮬레이터에서 먼저 확인), ROS 그리퍼는 쥐었는지 못 재서 단계 기록을 믿음.
+

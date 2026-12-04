@@ -347,6 +347,40 @@ RETURN_STEP = (0.0, -130.0)        # 다음 자리까지 (x, y) mm — 한 줄�
 RETURN_SLOTS = 3                   # 자리 수 (다 차면 더 꺼내지 않고 알려 줌)
 
 
+# ==================================================================== 11. 손 감지 (hand_guard — 손목 카메라 앞에 손이 들어오면 멈춤)
+# hand_guard_node.py 가 손목 RealSense 를 계속 보며 손 스켈레톤(MediaPipe 21점)을 찾고 /safety/hand 로 알린다.
+# ⚠️ 편의 기능이지 안전 기능이 아님 — 카메라 화면 밖(팔꿈치 · 옆)은 못 봄. 실제 보호는 로봇 충돌 감지 몫.
+# 값 맞추기: python3 hand_check.py (화면에 스켈레톤 · 거리 · 판정이 나옴)
+HAND_MODEL_FILE = os.path.join(DATA_DIR, "hand_landmarker.task")   # MediaPipe 손 모델 (README 15절 받는 법) — 없으면 옛 mp.solutions
+HAND_TOPIC = "/safety/hand"        # 판정 결과 (std_msgs/String JSON)
+HAND_MAX_HANDS = 2
+HAND_MIN_SCORE = 0.5               # 손 검출 확신도 (낮추면 더 잘 잡지만 오탐 ↑)
+HAND_NEAR_MM = 500.0               # 손(관절점 깊이 하위 20%)이 카메라에서 이보다 가까우면 '들어옴' — 속도를 올리면 늘리기
+HAND_MIN_VALID = 5                 # 깊이가 잡힌 관절점이 이보다 적으면 '깊이 없음' = 카메라 최소 거리보다 가까움 → 들어옴으로 봄
+CAMERA_MIN_RANGE_MM = 280.0        # 이 카메라가 깊이를 재는 최소 거리 (D435 ≈ 280 / D405 ≈ 70) — 보고용
+# 상품 포장에 인쇄된 손 거르기: 진짜 손은 뒤(둘레) 물체보다 카메라 쪽으로 떠 있거나, 손 자체가 입체적임
+HAND_IGNORE_FLAT = True            # False → 평평한(인쇄물 같은) 손도 들어옴으로 봄 (오탐 ↑, 놓침 ↓)
+HAND_GAP_MM = 15.0                 # 손 둘레(배경) 깊이 − 손 깊이 가 이 이상이면 떠 있는 진짜 손
+HAND_SPREAD_MM = 25.0              # 관절점 깊이 폭(90%−10%) 이 이 이상이면 입체적인 진짜 손
+# 무시할 화면 영역 (RG2 손가락이 보이는 곳 등) — 정규화 좌표 다각형 목록 [[(x, y), ...], ...] (0~1, hand_check 화면에 그려짐)
+HAND_IGNORE_REGIONS = []
+# 렌즈 가림 (손이 렌즈를 덮으면 스켈레톤이 안 잡힘): 가운데 영역의 깊이 없음 비율 + 어둡거나 무늬 없음
+HAND_BLOCK_INVALID_FRAC = 0.6      # 가운데 영역에서 깊이 0 인 비율이 이 이상이고
+HAND_BLOCK_DARK = 40.0             #   밝기 평균이 이보다 어둡거나
+HAND_BLOCK_TEXTURE = 15.0          #   무늬(라플라시안 표준편차)가 이보다 적으면 → 가림
+# 디바운스 (프레임 수는 카메라 30fps 기준)
+HAND_ENTER_FRAMES = 3              # 연속 이만큼 잡혀야 '있음' (≈ 0.1초)
+HAND_EXIT_FRAMES = 5               # 연속 이만큼 안 잡혀야 '없음' (재개는 로봇 쪽에서 clear_sec ≥ HAND_CLEAR_SEC 로 따로)
+HAND_CLEAR_SEC = 3.0               # 손이 이만큼 계속 안 보여야 다시 움직임 (로봇 쪽 SafetyGate 가 씀)
+HAND_STALE_SEC = 0.3               # 카메라 사진이 이만큼 안 오면 '있음' (카메라 · 노드가 멈춤 = 못 보는 중)
+HAND_SYNC_SEC = 0.1                # 컬러와 깊이 사진 시각 차가 이보다 크면 깊이를 안 씀 (→ 손이 잡히면 가까움으로 봄)
+# 로봇 쪽 (robot_server --hand-guard): 손이 들어오면 멈추고 → 물러나고 → 손이 HAND_CLEAR_SEC 동안 안 보이면 멈춘 단계부터 다시
+RETREAT_DIST = 150.0               # 빈 공간에서 멈췄을 때 도구 −z (카메라 반대쪽) 로 물러나는 거리 mm (물러나기는 FRAGILE 속도)
+MAX_PAUSES_PER_ITEM = 3            # 상품 하나에서 이보다 많이 멈추면 (쥐고 있지 않을 때) 그 상품은 건너뜀
+STOP_MODE = 1                      # move_stop 방식: 0 DR_QSTOP_STO / 1 DR_QSTOP (정지 후 서보 유지 → 바로 이어서 움직임) / 2 DR_SSTOP
+MOVE_STOP_SERVICE = f"/{ROBOT_ID}/dsr_controller2/motion/move_stop"   # 컨트롤러의 정지 서비스 (DSR_ROBOT2 에는 함수가 없음)
+
+
 # ==================================================================== 내부에서 쓰는 함수 (고칠 필요 없음)
 def products_file():
     return LOCAL_PRODUCTS_FILE
