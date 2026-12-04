@@ -11,10 +11,10 @@ ARG DOOSAN_REPO=https://github.com/doosan-robotics/doosan-robot2.git
 ARG DOOSAN_BRANCH=jazzy
 ENV DEBIAN_FRONTEND=noninteractive PIP_BREAK_SYSTEM_PACKAGES=1 PIP_NO_CACHE_DIR=1
 
-# cv_bridge, dsr_common2 빌드(poco), OpenCV 창(X11)
+# cv_bridge, dsr_common2 빌드(poco), OpenCV 창(X11), MediaPipe 로딩(EGL/GLES)
 RUN apt-get update && apt-get install -y --no-install-recommends \
       git python3-pip libpoco-dev libyaml-cpp-dev ros-jazzy-cv-bridge ros-jazzy-rmw-zenoh-cpp \
-      libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxkbcommon-x11-0 libfontconfig1 \
+      libgl1 libegl1 libgles2 libglib2.0-0 libsm6 libxext6 libxrender1 libxkbcommon-x11-0 libfontconfig1 \
  && rm -rf /var/lib/apt/lists/*
 
 # torch: amd64는 CUDA 휠(드라이버만 있으면 됨, --gpus all), arm64(Mac Docker)는 CPU 휠.
