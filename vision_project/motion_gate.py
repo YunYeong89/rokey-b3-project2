@@ -34,8 +34,11 @@ class MotionGate:
             self.timer = node.create_timer(.1, self.publish, callback_group=group)
 
     def refresh(self, now):
+        phase_pending = (self.role == 'worker' and self.phase in ('pick', 'place') and
+                         (self.status.get('worker_phase') != self.phase or
+                          self.status.get('worker_order_id') != self.order_id))
         blocked = bool(self.enabled and (now-self.received > .5 or
-                       not self.status.get('control_enabled') or self.status.get('block_motion', True)))
+                       not self.status.get('control_enabled') or self.status.get('block_motion', True) or phase_pending))
         if blocked != self.blocked:
             if blocked:
                 self.since = now
@@ -103,6 +106,7 @@ class MotionGate:
     def set_phase(self, phase, order_id=None):
         with self.condition:
             self.phase, self.order_id = phase, order_id
+            self.refresh(time.monotonic())
         if self.enabled:
             self.publish()
 

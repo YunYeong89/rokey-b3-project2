@@ -30,7 +30,9 @@ mediapipe가 별도로 필요합니다. 모델은 model/hand_skeleton/download_w
       controller TCP 축의 보수적인 물체 상자입니다. 해제 시 {"held": false}를 발행합니다.
       이 입력이 없으면 쥔 상품의 형상은 감시에 포함되지 않습니다.
 
-150 mm 이내에서 pause, 200 mm 밖의 손 또는 손 미검출 상태가 1초 동안 유지되면 재개/집기 재검출합니다.
+pick에서는 150 mm 이내에서 pause, 200 mm 밖의 손 또는 손 미검출 상태가 1초 동안 유지되면 재개/집기 재검출합니다.
+현재 주문의 place 단계에서는 손 검출·거리·손 깊이 및 손 감시 입력 상태로 pause하지 않습니다.
+바구니 준비·담기·주문 사진·마지막 HOME 복귀도 place에 포함하며, 통신 이상과 컨트롤러 오류는 계속 처리합니다.
 손 미검출도 정상적인 RGB-D·추론·관절 입력이 연속으로 유지될 때만 인정합니다.
 손이 검출됐지만 깊이를 잃었거나 입력이 끊기면 자동 재개하지 않습니다.
 일시정지 거리는 요청 기준이며 제동거리 보장이 아닙니다. 안전 인증 비상정지 회로의 대체가 아닙니다.
@@ -407,8 +409,10 @@ class Emergency(Node):
                        now-reading.updated <= self.args.watchdog and now-self.joints_at <= self.args.watchdog)
             integration = (now-self.ack_at <= self.args.integration_timeout and
                            self.ack.get('protocol') == 1 and self.ack.get('ready') is True)
+            place_mode = bool(active and integration and self.ack.get('worker_phase') == 'place' and
+                              self.ack.get('worker_order_id') == job.get('order_id'))
             services = bool(self.motion_clients) and all(client.service_is_ready() for client in self.motion_clients.values())
-            ready = healthy and supervisor_fresh and (not self.args.control or (integration and services))
+            ready = (healthy or place_mode) and supervisor_fresh and (not self.args.control or (integration and services))
             self.armed_once = self.armed_once or (self.args.control and ready)
             near = reading.distance is not None and reading.distance <= self.args.stop_mm/1000
             for hand, distance in reading.hands.items():
@@ -435,7 +439,7 @@ class Emergency(Node):
                 proximity_state = 'HAND_LOST_NEAR_ROBOT' if not reading.hands else 'RETREAT_REQUIRED'
             else:
                 proximity_state = 'CLEAR' if clear_stable else 'CLEAR_PENDING'
-            if self.args.log_only and healthy and near and not self.last_near:
+            if self.args.log_only and not place_mode and healthy and near and not self.last_near:
                 self.get_logger().info(
                     f'[LOG ONLY] Would pause: hand distance={reading.distance*1000:.1f} mm, '
                     f'closest={reading.closest_body or "none"}; robot commands disabled')
@@ -447,7 +451,7 @@ class Emergency(Node):
                      self.ack.get('gates_closed') is True and self.ack.get('timers_frozen') is True)
             same_job = supervisor_fresh and active and job_key == self.pause_job
             allowed_state = self.supervisor.get('state') in ('busy', 'pausing', 'paused_safety', 'resuming')
-            resume_clear = bool(same_job and allowed_state and clear_stable and gates and services)
+            resume_clear = bool(same_job and allowed_state and (clear_stable or place_mode) and gates and services)
             safe_to_resume = bool(resume_clear and stopped)
             if self.pause_id and reading.hands:
                 self.hand_interrupted = True
@@ -457,10 +461,10 @@ class Emergency(Node):
             if self.state != 'fault':
                 if self.pause_id and supervisor_fresh and (not same_job or not allowed_state):
                     self.fault('Supervisor job/state changed while paused; automatic resume is forbidden')
-                elif self.state == 'resuming' and (not healthy or near):
+                elif self.state == 'resuming' and not place_mode and (not healthy or near):
                     self.fault('Hand returned or perception failed while resume was pending')
             self.poll(safe_to_resume, resume_clear, restart_pick)
-            hazard = near or not healthy or not supervisor_fresh or not integration
+            hazard = ((not place_mode and (near or not healthy)) or not supervisor_fresh or not integration)
             if self.state != 'fault' and self.args.control and self.armed_once:
                 if active and hazard and self.pause_id is None:
                     self.pause_id, self.pause_job, self.pause_started = uuid4().hex, job_key, now
@@ -499,7 +503,8 @@ class Emergency(Node):
                     self.fault('Robot did not stop after pause cleanup')
             if not self.pause_id and self.state != 'fault':
                 self.state = 'monitoring' if not self.args.control else ('running' if ready else 'not_armed')
-                self.reason = reading.reason if healthy else 'RGB-D, depth, inference or joint states unavailable'
+                self.reason = ('Place phase: hand-triggered pauses disabled' if place_mode else
+                               reading.reason if healthy else 'RGB-D, depth, inference or joint states unavailable')
                 if self.args.control and not integration:
                     self.reason = 'Supervisor motion gates/timeouts are not acknowledged; control is not armed'
             elapsed = now-self.pause_started if self.pause_started is not None else 0.
@@ -507,7 +512,9 @@ class Emergency(Node):
                         control_enabled=self.args.control, log_only=self.args.log_only,
                         sensor_ready=bool(healthy), proximity_state=proximity_state,
                         ready=bool(ready and self.state != 'fault'),
-                        order_id=job.get('order_id'), would_pause=bool(active and (near or not healthy)),
+                        worker_phase=self.ack.get('worker_phase', 'unknown'),
+                        worker_order_id=self.ack.get('worker_order_id'), hand_stop_enabled=not place_mode,
+                        order_id=job.get('order_id'), would_pause=bool(active and not place_mode and (near or not healthy)),
                         block_motion=bool(self.args.control and (self.pause_id or self.state == 'fault' or (active and not ready))),
                         pause_id=self.pause_id, pause_elapsed_s=elapsed, paused_total_s=self.paused_total+elapsed,
                         pause_cause=self.pause_cause,

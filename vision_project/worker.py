@@ -305,7 +305,7 @@ class Worker(InventoryCheck, GraspDetector):
             if pid not in self.products:
                 return bgr, self.skip(job, 'not a robot product')
             self.feedback(job, 'preparing_place')
-            self.robot.gate.set_phase('place')
+            self.robot.gate.set_phase('place', int(job.goal.order_id))
             print(f'Pick {pid}: preparing basket space before category detection', flush=True)
             reply = self.call(self.prepare_client, self.PreparePlace.Request(
                 order_id=job.goal.order_id, product_id=pid, new_bag=job.goal.new_bag and not job.prepared),
@@ -337,6 +337,7 @@ class Worker(InventoryCheck, GraspDetector):
         """마지막 상품을 넣은 뒤 봉투 사진 (/place/photo). 서비스 없음·촬영 실패는 HOME 복귀가 확인되면 주문을 끝냄.
         반환: 다음 동작(complete의 HOME_J)을 해도 되면 True. 시간 초과면 place 동작을 취소하고, place 응답(더 움직이지
         않음)과 컨트롤러 정지를 --photo-stop-timeout 안에 둘 다 확인해야 True — 아니면 False (worker는 움직이지 않음)"""
+        self.robot.gate.set_phase('place', int(job.goal.order_id))
         if self.args.photo_timeout <= 0:
             return True
         if not self.photo_client.service_is_ready():
@@ -435,7 +436,7 @@ class Worker(InventoryCheck, GraspDetector):
         self.settle_after_motion('fine' if self.direct else 'scan')
 
     def place(self, job, pid):
-        self.robot.gate.set_phase('place')
+        self.robot.gate.set_phase('place', int(job.goal.order_id))
         self.feedback(job, 'placing')
         self.robot.move(np.degrees(home_lift(self.engine.tf)[-1]))  # carry start: HOME_J + 150 mm, not HOME_J
         request = self.held(job, pid)
@@ -499,7 +500,9 @@ class Worker(InventoryCheck, GraspDetector):
             total=len(ids), picked=list(job.picked)))
 
     def complete(self, job, **result):
-        self.robot.gate.set_phase('idle')
+        # place 뒤 마지막 HOME 복귀까지 같은 단계로 유지합니다. 다음 상품은 start_item이 pick으로 전환합니다.
+        if self.robot.gate.phase != 'place':
+            self.robot.gate.set_phase('idle')
         holding = result.get('holding', False)
         if job.kind == 'order':
             result = dict(result, picked=job.picked, skipped=[p for p, _ in job.skipped],

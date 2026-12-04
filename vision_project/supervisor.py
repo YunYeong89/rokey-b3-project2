@@ -94,6 +94,7 @@ class Supervisor:
                         gates_closed=closed, timers_frozen=closed,
                         motion_active=(any(gate['motion_active'] for gate, _ in participants) if motion_known else None),
                         worker_phase=worker.get('phase', 'unknown'),
+                        worker_order_id=worker.get('order_id'),
                         pick_restart_pause_id=worker.get('pick_restart_pause_id'),
                         pick_restart_order_id=worker.get('order_id'))
         self.emergency_ack.publish(String(data=json.dumps(data)))
