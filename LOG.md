@@ -1,5 +1,21 @@
 # Implementation log
 
+## 2026-12-04 — Forward handoff push reaches the slot; longer photo timeout
+
+- Report: the basket was pushed sideways but not forward into the slot ROI, and the handoff ended with 'TCP stopped 112.8 mm from [550.0, -11.9, 311.9]', canceled: true.
+- Forward push: at the far end of the push (TCP about 680 mm out, 30 mm above the floor) the arm is almost straight, so the straight lift to the carry height had no IK (model check, basket at (447, -52), left/right slots: lift failed from z 280 down to 140, J3 under 15 deg at 120). push_path rejected the leg and handoff shortened it 20 mm at a time (feasible only at 233 of 353 mm in that check); in the real run the forward leg never ran.
+- `push_path`: retreat and lift are tried 20 mm farther back along the push axis at the push height (up to `handoff_max_retreat_mm` 250) until the lift has a safe path. Same check: the full 353 mm forward push now plans for both slots, lifting at x 537 (about 120 mm farther back). Shortening is left only as the last resort.
+- Cancel: `canceled: true` means the worker's --photo-timeout (180 s) ran out during the handoff (photo, look, sideways push, return) at the former slow speeds; the controller stop left the TCP 112.8 mm short of the transit target at the carry height (z 311.9 = floor + 280). Planning itself takes about 0.1 s per leg. Default --photo-timeout 180 -> 300 s; the handoff speeds were raised separately (2.0 / 1.0).
+- Not run on the robot.
+
+## 2026-12-04 — Handoff push motions faster again
+
+- User: faster still. `handoff_speed` 1.4 -> 2.0 (60 deg/s, 80 deg/s^2, the same as --observe-speed 2) and `handoff_push_speed` 0.7 -> 1.0 (30 deg/s, 20 deg/s^2, about 150 mm/s, the normal place profile). Not tested; not run on the robot.
+
+## 2026-12-04 — Handoff push motions twice as fast
+
+- User: the push into the slot moved too slowly; at least twice as fast. `handoff_speed` 0.7 -> 1.4 (transits to the push start and back: 42 deg/s, 39 deg/s^2) and `handoff_push_speed` 0.35 -> 0.7 (descend / push / retreat / lift: 21 deg/s, 9.8 deg/s^2, about 100 mm/s). Time scale: twice the speed, four times the acceleration. Not tested (user request); not run on the robot.
+
 ## 2026-12-04 — No full J1 turn into the photo / handoff view
 
 - Report: on the way to the handoff view J1 turned a full revolution. (The 'No fresh RGB-D frame' handoff error in the same run was a dead camera cable; no code change.)

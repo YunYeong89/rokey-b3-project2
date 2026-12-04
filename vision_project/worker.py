@@ -489,9 +489,9 @@ def main():
     parser.set_defaults(normal=False, headless=True)
     parser.add_argument('--products', type=Path, default=package_resource('products.json'))
     parser.add_argument('--place-timeout', type=float, default=300., help='Seconds to wait for /place/item.')
-    parser.add_argument('--photo-timeout', type=float, default=180.,
-                        help='Seconds to wait for the bag photo and basket handoff after the last item (/place/photo); '
-                             '0 = no photo.')
+    parser.add_argument('--photo-timeout', type=float, default=300.,
+                        help='Seconds to wait for the bag photo and basket handoff (two pushes) after the last item '
+                             '(/place/photo); 0 = no photo.')
     parser.add_argument('--photo-stop-timeout', type=float, default=10.,
                         help='After a photo timeout: seconds to confirm the place node returned and the robot stopped.')
     args = parse_args(parser)

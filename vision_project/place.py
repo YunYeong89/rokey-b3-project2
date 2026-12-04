@@ -76,11 +76,12 @@ PHOTO_DEFAULTS = dict(
     handoff_open_mm=100.,         # 미는 동안 RG2 최대 벌림 (두 손가락으로 면을 밀어 회전 방지)
     handoff_corner_mm=40.,        # 벌린 손가락을 상자 모서리에서 이만큼 안쪽에 둠 (모서리를 누르지 않음)
     handoff_max_yaw_deg=15.,      # 바구니 면이 미는 방향과 이보다 더 틀어지면 밀지 않음
-    handoff_speed=.7,             # 밀기 시작 위 · HOME +150 mm 사이 이동 (시간 배율: 30 deg/s x s, 20 deg/s^2 x s^2)
-    handoff_push_speed=.35,       # 내림 · 밀기 · 물러남 · 올림 직선 구간 (같은 배율, 약 50 mm/s)
+    handoff_speed=2.,             # 밀기 시작 위 · HOME +150 mm 사이 이동 (시간 배율: 30 deg/s x s, 20 deg/s^2 x s^2)
+    handoff_push_speed=1.,        # 내림 · 밀기 · 물러남 · 올림 직선 구간 (같은 배율, 약 150 mm/s)
     handoff_limit_margin_deg=10.,  # 밀기 경로의 관절각이 펜던트 제한에서 이만큼 안쪽
     handoff_min_bend_deg=15.,     # 팔꿈치(J3) · 손목(J5)이 이보다 펴지면 (특이점 근처) 그 해를 쓰지 않음
     handoff_max_step_deg=3.,      # 직선 구간 5 mm마다 관절 변화 한도 (넘으면 특이점 근처)
+    handoff_max_retreat_mm=250.,  # 민 끝에서 팔이 닿지 않아 못 들어 올리면 미는 높이로 이만큼까지 더 물러난 뒤 올림
     handoff_min_points=40)        # 칸 ROI 안 바닥 위 점이 이 이상이면 물체 (깊이 2 px 간격)
 
 
@@ -649,8 +650,10 @@ class PlacePlanner:
         """바구니 밀기 한 구간을 관절 공간에서: 밀기 시작 위(TCP 아래) 자세의 모델 IK 중 start에 가까운 해 (관절 한 바퀴
         차이까지 고름, 손목 뒤집힘 없음) -> 그 해에서 나머지 자세까지 직선을 5 mm IK 걸음으로 이음. 관절이 펜던트 제한에서
         handoff_limit_margin_deg 안쪽을 벗어나거나, |J3| · |J5|가 handoff_min_bend_deg보다 작거나 (특이점), 5 mm에
-        handoff_max_step_deg 넘게 도는 해는 버림. -> (위 자세 관절, [직선 구간 관절 경로]) 중 관절 이동 합이 가장 작은 것,
-        없으면 None (rad). 직선 구간은 손가락이 바구니를 미는 것이므로 충돌 검사하지 않음."""
+        handoff_max_step_deg 넘게 도는 해는 버림. 민 끝(테이블 먼 쪽)은 팔이 거의 펴져 그 자리에서 들어 올릴 수 없으므로,
+        물러남 · 올림은 미는 높이로 20 mm씩 더 물러나 (handoff_max_retreat_mm까지) 올릴 수 있는 곳에서 올림.
+        -> (위 자세 관절, [직선 구간 관절 경로]) 중 관절 이동 합이 가장 작은 것, 없으면 None (rad). 직선 구간은 손가락이
+        바구니를 미는 것이므로 충돌 검사하지 않음."""
         margin = math.radians(setting(self.c, 'handoff_limit_margin_deg'))
         bend = math.radians(setting(self.c, 'handoff_min_bend_deg'))
         step = math.radians(setting(self.c, 'handoff_max_step_deg'))
@@ -658,22 +661,31 @@ class PlacePlanner:
         def safe(path):
             return path is not None and ((path >= self.tf.lo+margin) & (path <= self.tf.hi-margin)).all() \
                 and (abs(path[:, [2, 4]]) >= bend).all() and (len(path) < 2 or abs(np.diff(path, axis=0)).max() <= step)
+        def chain(q, targets):
+            segments = []
+            for pose in targets:
+                path = self.line(segments[-1][-1] if segments else q, pose)
+                if not safe(path):
+                    return None
+                segments.append(path)
+            return segments
+        axis = np.subtract(poses[2][:2], poses[1][:2])
+        axis = axis/max(np.linalg.norm(axis), 1e-9)
         camera = pose_matrix(*poses[0])
         camera[:3, 3] /= 1000
         best = None
         for q in self.solutions(camera @ self.geometry.gripper_camera, start):
-            if not safe(q[None]):
+            if not safe(q[None]) or (push := chain(q, poses[1:3])) is None:
                 continue
-            segments = []
-            for pose in poses[1:]:
-                path = self.line(segments[-1][-1] if segments else q, pose)
-                if not safe(path):
+            for back in np.arange(0., setting(self.c, 'handoff_max_retreat_mm')+1., 20.):
+                shift = np.r_[-back*axis, 0., 0., 0., 0.]
+                tail = chain(push[-1][-1], [np.add(pose, shift).tolist() for pose in poses[3:]])
+                if tail is not None:
+                    segments = push+tail
+                    cost = float(abs(q-start).sum()+sum(abs(np.diff(path, axis=0)).sum() for path in segments))
+                    if best is None or cost < best[0]:
+                        best = cost, q, segments
                     break
-                segments.append(path)
-            else:
-                cost = float(abs(q-start).sum()+sum(abs(np.diff(path, axis=0)).sum() for path in segments))
-                if best is None or cost < best[0]:
-                    best = cost, q, segments
         return None if best is None else best[1:]
 
     def checked(self, scene, path, carrying=False, placed=False):
