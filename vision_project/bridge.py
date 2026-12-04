@@ -74,6 +74,11 @@ class Bridge:
         elif command in ('inventory', 'new_bag'):
             self.push(dict(command=command, order_id=oid, payload=payload,
                            product_ids=[str(p) for p in payload.get('product_ids', [])]))
+        elif command == 'scan':  # 상품 3D 스캔: {"product_id", "side": "observe" | "up" | "down", "observation"}
+            self.push(dict(command=command, order_id=oid, payload=payload,
+                           product_ids=[str(payload.get('product_id', ''))], side=str(payload.get('side', '')),
+                           observation=str(payload.get('observation', '')),
+                           approved_plan=str(payload.get('approved_plan', ''))))
         else:
             response.accepted, response.message = False, f'{command} is not supported'
             if 'req_id' in payload:
@@ -117,6 +122,9 @@ class Bridge:
                 return
             job, self.sending = self.queue[0], True
         payload = dict(product_ids=job['product_ids'], new_bag=job.get('new_bag', False))
+        if job['command'] == 'scan':
+            payload.update(product_id=job['product_ids'][0], side=job['side'], observation=job['observation'],
+                           approved_plan=job['approved_plan'])
         self.forward(job['command'], job['order_id'], payload, lambda reply: self.sent(job, reply))
 
     def sent(self, job, reply):
