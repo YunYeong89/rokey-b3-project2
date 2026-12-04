@@ -532,9 +532,14 @@ def create_parser():
     parser.add_argument('--region-rear', type=float, default=.15)
     parser.add_argument('--sam3-checkpoint', type=Path, default=MODEL_DIR/'sam3/checkpoints/sam3.1_multiplex.pt')
     parser.add_argument('--sam3-confidence', type=float, default=.5)
+    parser.add_argument('--pick-detect-frames', type=int, default=5,
+                        help='Ordered pick: fresh frames tried at the category view and at the frontal view before '
+                             'the product counts as not segmented (the inventory check is unchanged).')
+    parser.add_argument('--pick-detect-interval', type=float, default=.3,
+                        help='Ordered pick: seconds between those detection frames.')
     parser.add_argument('--pick-retry-confidence', type=float, default=.3,
-                        help='Ordered pick: SAM3 score threshold of the one retry when the product is not segmented at '
-                             'the category view (other product prompts compete like the inventory check).')
+                        help='Ordered pick: SAM3 score threshold of the one retry after the last category-view frame '
+                             'without the product (other product prompts compete like the inventory check).')
     parser.add_argument('--scan', '--classify', dest='scan', action='store_true',
                         help='Robot detection node: home -> local scan pose -> category approach -> stage 2.')
     parser.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')

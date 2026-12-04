@@ -95,6 +95,7 @@ class GraspDetector(ObjectDetector):
     def settle_after_motion(self, state):
         self.fresh_after_ns = self.node.get_clock().now().nanoseconds+int(self.args.settle*1e9)
         self.state = state
+        self.detect_tries = 0  # 새 시점: 집기 검출 시도 횟수를 다시 셈
 
     def record_grasp(self, context, error=None):
         try:
@@ -197,18 +198,40 @@ class GraspDetector(ObjectDetector):
                                           instruction=self.pipeline.instruction, planning_attempted=False,
                                           product_id=getattr(self, 'record_product_id', None),
                                           order_id=getattr(self, 'record_order_id', None))
-                if refining and getattr(self, 'focus_view', None) is not None:
-                    from vision_project.perception import DetectionResult, boxes_of
-                    anchor = self.focus_view
-                    points = self.view_points(anchor)
-                    mask = (self.pipeline.reproject(points, depth, intrinsics, pose) if self.direct else
-                            self.pipeline.track_target(rgb, depth, intrinsics, pose, points)[0])
-                    result = DetectionResult(mask[None], boxes_of(mask[None]), np.zeros(1, int),
-                        [self.target_label], np.array([np.median(depth[mask & (depth > 0)])]), np.ones(1), 'fine')
-                else:
-                    result = (self.pipeline.single if self.direct else self.pipeline.fine)(rgb, depth, intrinsics, pose)
-                    if not refining and not self.direct and not len(result.masks):
+                failure = None
+                try:
+                    if refining and getattr(self, 'focus_view', None) is not None:
+                        from vision_project.perception import DetectionResult, boxes_of
+                        anchor = self.focus_view
+                        points = self.view_points(anchor)
+                        mask = (self.pipeline.reproject(points, depth, intrinsics, pose) if self.direct else
+                                self.pipeline.track_target(rgb, depth, intrinsics, pose, points)[0])
+                        result = DetectionResult(mask[None], boxes_of(mask[None]), np.zeros(1, int),
+                            [self.target_label], np.array([np.median(depth[mask & (depth > 0)])]), np.ones(1), 'fine')
+                    else:
+                        result = (self.pipeline.single if self.direct else self.pipeline.fine)(rgb, depth, intrinsics, pose)
+                    if not len(result.masks):
+                        failure = 'Requested object was not segmented at this observation pose'
+                except ValueError as error:
+                    if self.engine is None or not str(error).startswith('Orbit target'):
+                        raise
+                    failure = str(error)
+                if failure is not None and self.engine is not None:
+                    # 집기: 한 장으로 판단하지 않고 --pick-detect-frames 장까지 새 프레임으로 다시 찾음
+                    tries = max(1, int(getattr(self.args, 'pick_detect_frames', 5)))
+                    self.detect_tries = getattr(self, 'detect_tries', 0)+1
+                    stage = 'frontal' if refining else 'category'
+                    if self.detect_tries < tries:
+                        self.fresh_after_ns = self.source.stamp_ns+int(
+                            getattr(self.args, 'pick_detect_interval', .3)*1e9)
+                        print(f'Pick {stage} detection {self.detect_tries}/{tries}: {failure}; next frame', flush=True)
+                        return bgr, f'Pick {stage} detection {self.detect_tries}/{tries} failed; waiting for the next frame'
+                    if not refining and not self.direct:
                         result = self.retry_fine(rgb, depth, intrinsics, pose)
+                        failure = None if len(result.masks) else failure
+                    if failure is not None:
+                        raise ValueError(f'{failure} ({tries} frames)')
+                self.detect_tries = 0
                 if record_context is not None:
                     record_context['result'] = result
                 payload = self.pipeline.payload(result, depth, intrinsics, pose)

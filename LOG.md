@@ -1,5 +1,11 @@
 # Implementation log
 
+## 2026-12-04 — Pick detection decides over five frames
+
+- User: 'not segmented' keeps happening; the pick (only, not the inventory check) should take up to five shots at the first (category view) and second (frontal view) detection before deciding.
+- `GraspDetector.process` (engine present = pick/grasp): when the category-view SAM3 fine detection finds no mask, or the frontal re-detection (`track_target`) cannot match the target ('Orbit target ...'), it waits `--pick-detect-interval` (0.3 s, camera clock) for the next frame and detects again, up to `--pick-detect-frames` (5). The counter resets with every motion (`settle_after_motion`) and after a success. Only after the last category-view frame fails does the low-threshold competing retry (`retry_fine`, 0.3) run; then the error names the frame count. Log: 'Pick category|frontal detection k/5: ...; next frame'.
+- Inventory check unchanged. Not tested; not run on the robot.
+
 ## 2026-12-04 — Fix: every category-view detection failed after 7d17266
 
 - Report: 'Worker order failed: only length-1 arrays can be converted to Python scalars'.
