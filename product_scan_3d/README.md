@@ -10,6 +10,7 @@ M0609 + RealSense D435로 상품을 여러 방향에서 촬영해 Point Cloud와
 |---|---|---|
 | 자동 교시(궤도 스캔) | `product_scan/orbit*.py` | [docs/orbit-scan.md](docs/orbit-scan.md) |
 | supervisor용 스캔 액션 서버, 스캔 뒤 자동 처리 | `scan_node.py`, `scan_job.py`, `scan_process.py`, `interfaces/` | [docs/supervisor-integration.md](docs/supervisor-integration.md) |
+| 음성 스캔(supervisor 명령만 보냄): 관찰·상품명 확인·잰 위치 둘레 계획 | `voice_command.py`, `zone.py`, `naming.py`, `voice_io.py`, `wake_match.py` | [docs/voice-scan.md](docs/voice-scan.md) |
 | 수동 교시 촬영 | `capture.py`, `session.py` | [docs/scan-and-mesh.md](docs/scan-and-mesh.md) |
 | Point Cloud (테이블·로봇 제거, 정합) | `table.py`, `robot_filter.py`, `reconstruction.py`, `planar.py`, `surface.py`, `viewer.py` | 같은 문서 |
 | Mesh (병합) | `surface_merge.py`(관측 표면), `merge.py`(회전체), `product_model.py`(실측 기준 모델) | 같은 문서 |

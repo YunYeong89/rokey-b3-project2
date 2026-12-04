@@ -33,8 +33,12 @@ class DriveSettings:
     acceleration: float = 10.0
     start_tolerance_deg: float = 0.5
     start_timeout_s: float = 3.0
+    # Pause at every view before capturing: the arm and camera mount stop swaying.
+    settle_s: float = 1.0
 
     def __post_init__(self):
+        if not 0 <= self.settle_s <= 10:  # also rejects NaN
+            raise ValueError("settle time must be between 0 and 10 s")
         if self.mode not in MAX_VELOCITY:
             raise ValueError("mode must be virtual or real")
         if not 0 < self.velocity <= MAX_VELOCITY[self.mode]:
@@ -195,8 +199,11 @@ class Drive:
             log(text)
             self.move(step["joints_deg"], previous)
             previous = step["joints_deg"]
-            if view is not None and capture is not None and not capture(view):
-                missed.append(step["view"])
+            if view is not None and capture is not None:
+                if self.settings.settle_s > 0:
+                    self.sleep(self.settings.settle_s)
+                if not capture(view):
+                    missed.append(step["view"])
         return missed
 
 

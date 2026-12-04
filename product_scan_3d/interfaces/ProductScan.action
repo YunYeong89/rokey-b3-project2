@@ -1,7 +1,11 @@
-# supervisor → product_scan: 상품 주위를 돌며 촬영 (HOME_J에서 시작하고 끝남)
-# 상품은 계획의 위치(기본 BASE X 400, Y 0 mm)에 놓는다. up을 먼저, 상품을 뒤집은 뒤 down.
-string product_id     # 스캔 노드 설정(products)에 계획이 있는 상품
-string side           # up: 세워 놓음 | down: 뒤집어 놓음
+# supervisor → product_scan: 로봇 작업 하나. 모두 HOME_J에서 시작하고 HOME_J에서 끝난다.
+#   observe : 관찰 자세에서 스캔 영역을 한 장 찍어 물건 하나를 찾는다 (product_id 필요 없음)
+#   up/down + observation : 관찰한 물건 둘레로 궤도를 계획(down은 10 mm 안이면 up 계획을 다시 씀)하고 촬영
+#   up/down, observation 없음 : 상품의 미리 만든·승인한 계획 (상품은 계획 위치, 기본 X 400 Y 0 mm)
+# up을 먼저, 상품을 뒤집은 뒤 down. down이 성공하면 병합·무게중심·그립 포인트를 뒤에서 계산한다.
+string product_id     # 상품 id (고정 계획: 설정의 products / 관찰 계획: 카탈로그 id)
+string side           # observe | up | down
+string observation    # observe 결과의 id ('' = 고정 계획)
 ---
 bool success
 bool at_home          # false: HOME_J가 아닌 곳에서 멈춤. 사람이 확인하기 전까지 로봇을 움직이지 않는다
@@ -11,7 +15,21 @@ int32 planned
 string[] missed       # 못 찍은 시점 "고도/방위"
 bool processing       # true: down 이후 병합·무게중심·그립 포인트를 뒤에서 계산 중 (/product_scan/status)
 string message
+string plan_id        # 쓴 궤도 계획의 id
+bool plan_reused      # down이 up의 계획을 다시 씀
+# observe 결과
+string observation    # 찾은 물건의 id (up/down 목표에 넘긴다). '': 찾지 못함
+string zone_problem   # '' | empty | several | edge | cut | too_tall | no_table | camera
+string speech         # 문제를 사람에게 말할 문장 (예: "스캔 영역에 물건이 여러 개 있어요. 하나만 놓아 주세요.")
+float64 centre_x_m    # BASE 좌표, 바닥 사각형의 중심
+float64 centre_y_m
+float64 height_m
+float64 diameter_m    # 바닥을 감싸는 원기둥 지름
+float64 width_m       # 바닥을 감싸는 가장 작은 사각형의 긴 변
+float64 depth_m       # 짧은 변
+float64 yaw_deg       # 긴 변의 방향 (BASE X 기준)
+string shape          # round | rect (위에서 본 모양)
 ---
-string state          # to_start | scanning | to_home
+string state          # to_observe | observing | planning | to_start | scanning | to_home
 int32 done
 int32 total

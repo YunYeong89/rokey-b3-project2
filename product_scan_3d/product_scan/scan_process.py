@@ -3,6 +3,11 @@
 Needs no robot. Every step writes into <run>/processed/ and its outcome into
 <run>/processed/summary.json; a failed step stops the steps that need its output.
 The results are for review: they are not used for robot motion here.
+
+A run planned around a measured object has its own capture settings per side
+(<run>/scan_up.toml, scan_down.toml: ROI recentred on the object). A product whose
+catalog dimensions came from the camera (`estimated`) is not fitted to its catalog
+model: a box or bag is merged from the observed surface instead.
 """
 
 import contextlib
@@ -39,6 +44,13 @@ def axes(summary):
     return rotation[:, 2].tolist(), rotation[:, 1].tolist()
 
 
+def run_configs(run, settings):
+    """Capture settings of the up and down sessions of a run."""
+    up, down = Path(run) / "scan_up.toml", Path(run) / "scan_down.toml"
+    config_up = up if up.is_file() else Path(settings.scan_config)
+    return config_up, down if down.is_file() else config_up
+
+
 def process_run(run, product_id, settings, log=print):
     from .catalog import read_catalog
 
@@ -63,6 +75,7 @@ def process_run(run, product_id, settings, log=print):
     try:
         product = read_catalog(settings.catalog)[product_id]
         up, down = run / "up", run / "down"
+        config_up, config_down = run_configs(run, settings)
 
         # 1. one camera mounting correction from both sessions
         correction = out / "camera_correction.json"
@@ -92,7 +105,8 @@ def process_run(run, product_id, settings, log=print):
         argv = [
             "merge",
             "--config",
-            settings.scan_config,
+            config_up,
+            *(["--config-down", config_down] if config_down != config_up else []),
             "--catalog",
             settings.catalog,
             "--up",
@@ -106,6 +120,8 @@ def process_run(run, product_id, settings, log=print):
             argv += ["--method", "round", "--allow-mismatch"]
             if settings.assume_flipped:
                 argv.append("--assume-flipped")
+        elif product.family in MODEL and product.estimated:
+            argv += ["--method", "surface"]
         elif product.family in MODEL:
             argv += ["--product", product_id]
         else:
@@ -132,7 +148,9 @@ def process_run(run, product_id, settings, log=print):
         if merge_summary.get("status") == "review_required":
             problems.append("merge: the model does not match the observations well")
         upward, front = (
-            ([0, 0, 1], [1, 0, 0]) if product.family in ROUND else axes(merge_summary)
+            axes(merge_summary)
+            if product.family not in ROUND and "base_from_model" in merge_summary
+            else ([0, 0, 1], [1, 0, 0])
         )
 
         # 3. centre of mass, 4. grip points (front horizontal, top vertical)
@@ -154,7 +172,7 @@ def process_run(run, product_id, settings, log=print):
                     "--id",
                     product_id,
                     "--config",
-                    settings.scan_config,
+                    config_up,
                     "--catalog",
                     settings.catalog,
                     "--front",

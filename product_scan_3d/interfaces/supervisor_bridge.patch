@@ -1,44 +1,48 @@
 diff --git a/vision_project/bridge.py b/vision_project/bridge.py
-index 5b1f041..b7e76f1 100644
+index 4ff30c9..a035296 100644
 --- a/vision_project/bridge.py
 +++ b/vision_project/bridge.py
-@@ -71,6 +71,9 @@ class Bridge:
+@@ -74,6 +74,10 @@ class Bridge:
          elif command in ('inventory', 'new_bag'):
              self.push(dict(command=command, order_id=oid, payload=payload,
                             product_ids=[str(p) for p in payload.get('product_ids', [])]))
-+        elif command == 'scan':  # 상품 3D 스캔: {"product_id", "side": "up" | "down"}
++        elif command == 'scan':  # 상품 3D 스캔: {"product_id", "side": "observe" | "up" | "down", "observation"}
 +            self.push(dict(command=command, order_id=oid, payload=payload,
-+                           product_ids=[str(payload.get('product_id', ''))], side=str(payload.get('side', ''))))
++                           product_ids=[str(payload.get('product_id', ''))], side=str(payload.get('side', '')),
++                           observation=str(payload.get('observation', ''))))
          else:
              response.accepted, response.message = False, f'{command} is not supported'
              if 'req_id' in payload:
-@@ -114,6 +117,8 @@ class Bridge:
+@@ -117,6 +121,8 @@ class Bridge:
                  return
              job, self.sending = self.queue[0], True
          payload = dict(product_ids=job['product_ids'], new_bag=job.get('new_bag', False))
 +        if job['command'] == 'scan':
-+            payload.update(product_id=job['product_ids'][0], side=job['side'])
++            payload.update(product_id=job['product_ids'][0], side=job['side'], observation=job['observation'])
          self.forward(job['command'], job['order_id'], payload, lambda reply: self.sent(job, reply))
  
      def sent(self, job, reply):
 diff --git a/vision_project/supervisor.py b/vision_project/supervisor.py
-index 64a137e..b329bc0 100644
+index 64a137e..b562525 100644
 --- a/vision_project/supervisor.py
 +++ b/vision_project/supervisor.py
-@@ -5,6 +5,8 @@ state: starting(tool/TCP 설정 · HOME_J · 액션 서버 대기) -> idle -> bu
+@@ -5,6 +5,10 @@ state: starting(tool/TCP 설정 · HOME_J · 액션 서버 대기) -> idle -> bu
  /supervisor/command (RobotCommand): order {"product_ids", "new_bag"} -> /pick_and_place, inventory {"product_ids"} ->
  /inventory_check, new_bag (다음 주문은 봉투 기록을 비우고 시작), status,
  reset (holding/error에서: 직원이 상품을 받친 상태로 RG2를 다 연 뒤 HOME_J -> idle).
-+scan {"product_id", "side": "up" | "down"} -> /product_scan (product_scan_3d 스캔 노드, 없으면 거절).
-+  스캔이 HOME_J 밖에서 멈추면(at_home false) 움직이지 않고 error로 둔다.
++scan {"product_id", "side": "observe" | "up" | "down", "observation"} -> /product_scan (product_scan_3d 스캔 노드,
++  없으면 거절). 스캔이 HOME_J 밖에서 멈추면(at_home false) 움직이지 않고 error로 둔다.
++  observe가 물건을 찾으면 scan_hold: 영역에 물건이 있으므로 scan_end까지 scan 말고 다른 작업(order 등)은 거절한다.
++cancel (진행 중인 scan만 취소: 스캔 노드가 HOME_J로 돌아온다), scan_end (scan_hold를 푼다: 영역을 비웠을 때).
  /robot_state (std_msgs/String JSON): state, job, event(started | feedback | result), feedback, result — 1초마다도 냄.
  """
  import argparse
-@@ -34,6 +36,14 @@ class Supervisor:
+@@ -34,6 +38,15 @@ class Supervisor:
          self.publisher = self.node.create_publisher(String, 'robot_state', 10)
          self.actions = dict(order=ActionClient(self.node, PickPlace, 'pick_and_place', callback_group=group),
                              inventory=ActionClient(self.node, InventoryCheck, 'inventory_check', callback_group=group))
 +        self.optional, self.ProductScan = set(), None
++        self.scan_hold, self.goal_handle = False, None  # 스캔 영역에 물건이 있음, 진행 중인 목표
 +        try:  # rokey_interfaces에 ProductScan이 있을 때만 scan 명령을 받는다
 +            from rokey_interfaces.action import ProductScan
 +            self.ProductScan = ProductScan
@@ -49,7 +53,7 @@ index 64a137e..b329bc0 100644
          self.node.create_service(RobotCommand, 'supervisor/command', self.command, callback_group=group)
          self.node.create_timer(1., lambda: self.publish(), callback_group=group)
          self.executor = spin(self.node)
-@@ -49,7 +59,7 @@ class Supervisor:
+@@ -49,7 +62,7 @@ class Supervisor:
                  self.open_gripper()
              self.robot.move(HOME_J)
              for name, client in self.actions.items():
@@ -58,10 +62,44 @@ index 64a137e..b329bc0 100644
                      print(f'Supervisor: waiting for the worker {name} action', flush=True)
              self.set_state('idle', 'ready at HOME_J')
          except Exception as error:
-@@ -82,12 +92,17 @@ class Supervisor:
+@@ -62,7 +75,8 @@ class Supervisor:
+ 
+     def publish(self, event=None, **data):
+         self.publisher.publish(String(data=json.dumps(
+-            dict(state=self.state, message=self.message, job=self.job, new_bag=self.new_bag, event=event, **data),
++            dict(state=self.state, message=self.message, job=self.job, new_bag=self.new_bag, event=event,
++                 scan_hold=self.scan_hold, **data),
+             ensure_ascii=False)))
+ 
+     def command(self, request, response):
+@@ -70,7 +84,8 @@ class Supervisor:
+         response.accepted, response.message = True, command
+         with self.lock:
+             if command == 'status':
+-                response.message = json.dumps(dict(state=self.state, message=self.message, job=self.job))
++                response.message = json.dumps(dict(state=self.state, message=self.message, job=self.job,
++                                                   scan_hold=self.scan_hold))
+             elif command == 'new_bag':
+                 self.new_bag = True
+             elif command == 'reset':
+@@ -79,18 +94,37 @@ class Supervisor:
+                 else:
+                     self.state = 'starting'
+                     Thread(target=self.start, args=(True,), daemon=True).start()
++            elif command == 'cancel':  # 스캔만: 다른 작업은 중간에 멈추면 상품을 쥔 채일 수 있다
++                if not (self.job and self.job['kind'] == 'scan' and self.goal_handle is not None):
++                    response.accepted, response.message = False, 'no scan to cancel'
++                else:
++                    self.goal_handle.cancel_goal_async()
++            elif command == 'scan_end':
++                self.scan_hold = False
++                self.publish()
              elif command in self.actions:
                  if self.state != 'idle':
                      response.accepted, response.message = False, f'busy: robot {self.state}'
++                elif self.scan_hold and command != 'scan':
++                    response.accepted, response.message = False, ('scan in progress: an object stands in the scan '
++                                                                  'zone (scan_end when it is cleared)')
 +                elif command in self.optional and not self.actions[command].server_is_ready():
 +                    response.accepted, response.message = False, f'{command}: its node is not running'
                  else:
@@ -72,14 +110,32 @@ index 64a137e..b329bc0 100644
                          self.new_bag = False
 +                    elif command == 'scan':
 +                        ids = [str(payload.get('product_id') or (ids[0] if ids else ''))]
-+                        goal = self.ProductScan.Goal(product_id=ids[0], side=str(payload.get('side', '')))
++                        goal = self.ProductScan.Goal(product_id=ids[0], side=str(payload.get('side', '')),
++                                                     observation=str(payload.get('observation', '')))
                      else:
                          goal = self.InventoryCheck.Goal(product_ids=ids)
                      self.job = dict(kind=command, order_id=request.order_id, product_ids=ids)
-@@ -117,6 +132,9 @@ class Supervisor:
++                    if command == 'scan':
++                        self.job['side'] = goal.side
+                     self.state = 'busy'
+                     self.actions[command].send_goal_async(goal, feedback_callback=self.feedback).add_done_callback(
+                         self.goal_response)
+@@ -103,6 +137,7 @@ class Supervisor:
+         handle = future.result()
+         if handle is None or not handle.accepted:
+             return self.finish(dict(success=False, message='worker rejected the goal'), holding=False)
++        self.goal_handle = handle
+         handle.get_result_async().add_done_callback(lambda result: self.finish(self.fields(result.result().result)))
+ 
+     def feedback(self, message):
+@@ -116,7 +151,12 @@ class Supervisor:
+     def finish(self, result, holding=None):
          holding = bool(result.get('holding')) if holding is None else holding
          self.publish('result', result=result)
-         job, self.job = self.job, None
+-        job, self.job = self.job, None
++        job, self.job, self.goal_handle = self.job, None, None
++        if job and job['kind'] == 'scan' and job.get('side') == 'observe' and result.get('success'):
++            self.scan_hold = True  # 물건이 영역에 있다: scan_end까지 다른 작업 거절
 +        if job and job['kind'] == 'scan' and result.get('at_home') is False:  # 스캔 경로 밖: 충돌 검사 없이 움직이지 않음
 +            return self.set_state('error', f'scan stopped away from HOME_J: {result.get("message", "")}. '
 +                                           'Look at the robot, bring it to HOME_J with the pendant, then reset')

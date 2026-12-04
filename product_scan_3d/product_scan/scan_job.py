@@ -1,8 +1,18 @@
-"""One automatic scan job for a supervisor: HOME_J -> orbit with captures -> HOME_J.
+"""Robot jobs for a supervisor, each from HOME_J back to HOME_J.
+
+- `ScanJob.observe`: to the observation pose (camera above the scan zone), one
+  picture, find the single object in the zone, back to HOME_J. The object is saved
+  as an observation (id) for the scan.
+- `ScanJob.run(product, side)`: orbit around the product with captures, using the
+  product's pre-made, pre-approved plan (product at the plan's place, X 400 Y 0).
+- `ScanJob.run(product, side, observation=id)`: plan around the measured object
+  first (the flipped `down` scan reuses the upright plan when the object stands
+  within 10 mm of it), then the same orbit.
 
 A supervisor keeps the robot at HOME_J between jobs and sends one job at a time.
-`ScanJob.run` keeps that contract: it starts only at HOME_J and, when it can,
-ends there. Every move is checked against the plan's product and table first.
+Every job starts only at HOME_J and, when it can, ends there. Every move is checked
+against an obstacle first: the plan's product, the measured object, or (while
+nothing is known) a tallest object anywhere in the zone.
 
 After a failure the robot stays where it stopped (`at_home` False): nobody
 should move it again before a person has looked.
@@ -10,9 +20,12 @@ should move it again before a person has looked.
 Importing this module needs no ROS.
 """
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
+import json
 from pathlib import Path
+import re
+import secrets
 import time
 import tomllib
 
@@ -26,12 +39,76 @@ SUPERVISOR_HOME_DEG = (0.0, 0.0, 90.0, 0.0, 90.0, 90.0)
 AT_HOME_DEG = 1.0
 SIDES = ("up", "down")
 
+# Observation pose of the voice scan: camera 600 mm above the zone centre.
+OBSERVE_DEG = (-2.2, 7.8, 48.8, 0.0, 123.5, 87.8)
+ZONE_MIN_M = (0.275, -0.225)
+ZONE_MAX_M = (0.575, 0.225)
+MAX_HEIGHT_M = 0.20
+# Planning cylinder around a measured object (voice scan): room for the error of
+# the camera estimate and for the object landing a little off after the flip, so
+# one plan serves both scans.
+ESTIMATE_MARGIN_M = 0.020
+REUSE_SHIFT_M = 0.010
+HEIGHT_MARGIN_M = 0.015
+FLIP_HEIGHT_WARN_M = 0.015
+MIN_VIEWS = 5
+OBSERVATION_ID = re.compile(r"obs-\d{8}-\d{6}-[0-9a-f]{4}")
+# HOME_J lifted straight up (the pick-and-place HOME_LIFT is 150 mm as well).
+LIFT_M = 0.15
+LIFT_STEP_M = 0.05
+LIFT_DRIFT_M = 0.005
+NOTHING_M = 1e-3
+
+
+def table_only(support_z_m=0.0):
+    """The table, with a 1 mm stub as the product (Obstacles needs one)."""
+    from .orbit_robot import Obstacles
+
+    return Obstacles((0.4, 0.0), NOTHING_M, NOTHING_M, float(support_z_m))
+
 
 @dataclass(frozen=True)
 class ProductPlan:
     plan: Path
     # Real mode: the operator approves this exact plan file (its id) in the config.
     approved_id: str = ""
+
+
+@dataclass(frozen=True)
+class ObserveSettings:
+    """Where the object is put down and from where it is seen ([observe] table)."""
+
+    joints_deg: tuple = OBSERVE_DEG
+    zone_min_m: tuple = ZONE_MIN_M
+    zone_max_m: tuple = ZONE_MAX_M
+    max_height_m: float = MAX_HEIGHT_M
+    # A scan is refused for an older observation: the object may have been moved.
+    max_age_s: float = 900.0
+    # Virtual mode only: a saved view-*.npz is "seen" instead of the camera
+    # (the virtual arm does not move the camera).
+    replay_view: Path | None = None
+
+    def __post_init__(self):
+        q = np.asarray(self.joints_deg, float)
+        if q.shape != (6,) or not np.isfinite(q).all():
+            raise ValueError("observe joints_deg: give six joint angles in degrees")
+        limits = np.asarray(orbit.OrbitSettings().joint_limit_deg)
+        if (np.abs(q) > limits).any():
+            raise ValueError(
+                f"observe joints_deg {q.tolist()} is outside the joint limits {limits.tolist()}"
+            )
+        if q[4] * orbit.HOME_DEG[4] <= 0:
+            raise ValueError("observe joints_deg would flip the wrist (J5 sign)")
+        lo = np.asarray(self.zone_min_m, float)
+        hi = np.asarray(self.zone_max_m, float)
+        if lo.shape != (2,) or hi.shape != (2,) or not np.isfinite([*lo, *hi]).all():
+            raise ValueError("observe zone_min_m/zone_max_m: give X, Y in metres")
+        if (hi <= lo).any():
+            raise ValueError("observe zone: min must be below max")
+        if not 0.02 <= self.max_height_m <= 0.40:
+            raise ValueError("observe max_height_m must be between 0.02 and 0.40 m")
+        if not 0 < self.max_age_s <= 3600:
+            raise ValueError("observe max_age_s must be between 0 and 3600 s")
 
 
 @dataclass(frozen=True)
@@ -51,17 +128,27 @@ class JobSettings:
     # The flipped scan is checked to really be flipped. Only switch this off for
     # a place where that check is known to fail (see results/coke_bc_20261203).
     assume_flipped: bool = False
+    # Pause at every view (and at the observation pose) before the picture.
+    settle_s: float = 1.0
+    # Wait after announcing the orbit (feedback to_start) before the first move,
+    # so that a voice front-end can say so before the arm moves.
+    announce_s: float = 3.0
+    observe: ObserveSettings | None = None
 
     def __post_init__(self):
-        DriveSettings(self.mode, self.velocity, self.acceleration)  # checks limits
+        DriveSettings(self.mode, self.velocity, self.acceleration, settle_s=self.settle_s)
         if len(self.home_deg) != 6:
             raise ValueError("home_deg needs six joints")
+        if not 0 <= self.announce_s <= 30:
+            raise ValueError("announce_s must be between 0 and 30 s")
         if self.mode == "real":
             for product, entry in self.plans.items():
                 if not entry.approved_id:
                     raise ValueError(
                         f"Real mode: approve the plan of {product} with approved_id"
                     )
+            if self.observe is not None and self.observe.replay_view is not None:
+                raise ValueError("observe replay_view is only for virtual mode")
 
 
 def load_job_settings(path):
@@ -86,6 +173,17 @@ def load_job_settings(path):
         data[key] = place(data[key])
     if "home_deg" in data:
         data["home_deg"] = tuple(float(v) for v in data["home_deg"])
+    if "observe" in data:
+        table = dict(data["observe"])
+        unknown = set(table) - set(ObserveSettings.__dataclass_fields__)
+        if unknown:
+            raise ValueError(f"{path}: unknown [observe] settings {sorted(unknown)}")
+        for key in ("joints_deg", "zone_min_m", "zone_max_m"):
+            if key in table:
+                table[key] = tuple(float(v) for v in table[key])
+        if table.get("replay_view"):
+            table["replay_view"] = place(table["replay_view"])
+        data["observe"] = ObserveSettings(**table)
     unknown = set(data) - set(JobSettings.__dataclass_fields__) - {"plans"}
     if unknown:
         raise ValueError(f"{path}: unknown settings {sorted(unknown)}")
@@ -105,7 +203,8 @@ def stamp():
 
 
 def run_folder(output, product, side):
-    """up: a new run folder. down: the latest run of this product with only an up scan."""
+    """Fixed plans. up: a new run folder. down: the latest run of this product with
+    only an up scan."""
     base = Path(output) / product
     if side == "up":
         folder = base / f"run-{stamp()}"
@@ -113,14 +212,70 @@ def run_folder(output, product, side):
             raise JobRefused(f"{folder} already exists; wait a second")
         return folder
     runs = sorted(p for p in base.glob("run-*") if (p / "up").is_dir())
+    if runs and (runs[-1] / "measured_up.json").exists():
+        raise JobRefused(
+            f"The latest upright scan of {product} was measured: send down with an observation"
+        )
     if not runs or (runs[-1] / "down").exists():
         raise JobRefused(f"Scan {product} upright first (side up), then flipped")
     return runs[-1]
 
 
+def measured_run_folder(output, product, side):
+    """Plans around a measured object. The run keeps its plans and records even when
+    nothing is captured (virtual), so that `down` can reuse the upright plan."""
+    base = Path(output) / product
+    if side == "up":
+        folder = base / f"run-{stamp()}"
+        if folder.exists():
+            raise JobRefused(f"{folder} already exists; wait a second")
+        return folder
+    runs = sorted(p for p in base.glob("run-*") if (p / "measured_up.json").is_file())
+    if not runs or (runs[-1] / "measured_down.json").exists():
+        raise JobRefused(
+            f"Scan {product} upright first (observe, side up), then flipped"
+        )
+    return runs[-1]
+
+
+# --------------------------------------------------------------- obstacles
+def zone_obstacle(observe, height_m, support_z_m=0.0):
+    """An object of the given height anywhere in the zone: the circle around the zone."""
+    from .orbit_robot import Obstacles
+
+    lo, hi = np.asarray(observe.zone_min_m, float), np.asarray(observe.zone_max_m, float)
+    return Obstacles(
+        tuple(((lo + hi) / 2).tolist()),
+        float(np.hypot(*(hi - lo))),
+        float(height_m),
+        float(support_z_m),
+    )
+
+
+def object_obstacle(found, support_z_m=0.0):
+    """The measured object with the same margins as its orbit plan."""
+    from .orbit_robot import Obstacles
+
+    return Obstacles(
+        tuple(found.centre_xy),
+        found.diameter_m + 2 * ESTIMATE_MARGIN_M,
+        found.height_m + HEIGHT_MARGIN_M,
+        float(support_z_m),
+    )
+
+
+def found_from(data):
+    from .zone import Found
+
+    values = dict(data)
+    values["centre_xy"] = tuple(float(v) for v in values["centre_xy"])
+    return Found(**values)
+
+
 class ScanJob:
     """`robot` is a DoosanRobot-like object; `open_camera(scan)` returns a camera
     with sample_after/now/close (orbit_capture.RosCamera), or None when not capturing.
+    `make_plan(model, settings, log)` plans around a measured object (orbit.make_plan).
     """
 
     def __init__(
@@ -132,10 +287,38 @@ class ScanJob:
         log=print,
         clock=time.monotonic,
         sleep=time.sleep,
+        make_plan=None,
+        wall=time.time,
     ):
         self.settings, self.robot, self.model = settings, robot, model
         self.open_camera, self.log = open_camera, log
-        self.clock, self.sleep = clock, sleep
+        self.clock, self.sleep, self.wall = clock, sleep, wall
+        self.make_plan = make_plan or orbit.make_plan
+
+    # ------------------------------------------------------------ shared
+    def drive_for(self, plan):
+        return Drive(
+            self.robot,
+            self.model,
+            plan,
+            DriveSettings(
+                self.settings.mode,
+                self.settings.velocity,
+                self.settings.acceleration,
+                settle_s=self.settings.settle_s,
+            ),
+            self.clock,
+            self.sleep,
+        )
+
+    def check_ready(self, drive):
+        """Refuse (nothing moved) unless the controller is fine and the arm at HOME_J."""
+        try:
+            drive.check_controller()
+        except DriveError as exc:
+            raise JobRefused(str(exc)) from exc
+        if not self.at_home():
+            raise JobRefused("The robot is not at HOME_J")
 
     def plan_for(self, product):
         if product not in self.settings.plans:
@@ -154,16 +337,17 @@ class ScanJob:
 
     def at_home(self):
         joints = np.asarray(self.robot.joints(), float)
-        return np.abs(joints - self.settings.home_deg).max() <= AT_HOME_DEG
+        # A plain bool: the ROS result message refuses numpy.bool_.
+        return bool(np.abs(joints - self.settings.home_deg).max() <= AT_HOME_DEG)
 
-    def checked_move(self, drive, plan, target):
-        """A move outside the plan, checked against the plan's obstacles first."""
+    def checked_move(self, drive, obstacles, target):
+        """A move outside a plan, checked against `obstacles` first."""
         drive.check_controller()
         now = np.asarray(self.robot.joints(), float)
         problem = self.model.check_path(
             np.radians(now),
             np.radians(target),
-            plan.settings.obstacles,
+            obstacles,
             orbit.MIN_GAP_M,
             orbit.TRACKING_DEG,
         )
@@ -171,31 +355,385 @@ class ScanJob:
             raise DriveError(
                 f"The way to {np.round(target, 1).tolist()} is not free ({problem})"
             )
-        drive.move(target)
+        drive.move(np.asarray(target, float))
 
-    def run(self, product, side, feedback=lambda **_: None, cancelled=lambda: False):
+    # ------------------------------------------------------------ HOME_J lift
+    def free(self, start_deg, end_deg, obstacles):
+        return self.model.check_path(
+            np.radians(start_deg),
+            np.radians(end_deg),
+            obstacles,
+            orbit.MIN_GAP_M,
+            orbit.TRACKING_DEG,
+        )
+
+    def home_lift(self):
+        """Joints (deg) that raise the tool straight up from HOME_J by LIFT_STEP_M
+        steps to LIFT_M; the last is the raised HOME_J.
+
+        At the supervisor HOME_J the gripper hangs about 17 cm above the zone
+        centre, inside the margins of a tall object there. A person put the object
+        down while the arm stood there, so a straight lift cannot reach it: this
+        segment is checked against the table (and the arm itself) and for being
+        straight, not against the object. Every move beyond it is checked as usual.
+        """
+        if getattr(self, "_lift", None) is not None:
+            return self._lift
+        home = np.radians(self.settings.home_deg)
+        base = self.model.camera_pose(home)
+        table = table_only(self.zone_support())
+        path, q = [], home
+        steps = int(round(LIFT_M / LIFT_STEP_M))
+        for k in range(1, steps + 1):
+            target = base.copy()
+            target[2, 3] += k * LIFT_STEP_M
+            seeds = q + np.random.default_rng(k).normal(0, 0.02, (8, 6))
+            seeds[0] = q
+            solved = self.model.solve(target, seeds)
+            if not len(solved):
+                raise DriveError(f"No joints lift HOME_J by {k * LIFT_STEP_M * 100:g} cm")
+            nxt = solved[np.argmin(np.abs(solved - q).max(axis=1))]
+            if np.degrees(np.abs(nxt - q)).max() > 20:
+                raise DriveError("The HOME_J lift needs a large joint turn")
+            for t in np.linspace(0, 1, 6):  # straight: the joint line keeps X, Y and tilt
+                pose = self.model.camera_pose(q + t * (nxt - q))
+                if (
+                    np.linalg.norm(pose[:2, 3] - base[:2, 3]) > LIFT_DRIFT_M
+                    or pose[:3, 2] @ base[:3, 2] < 0.9995
+                ):
+                    raise DriveError("The HOME_J lift is not straight up")
+            problem = self.model.check_path(q, nxt, table, orbit.MIN_GAP_M, orbit.TRACKING_DEG)
+            if problem:
+                raise DriveError(f"The HOME_J lift is not free ({problem})")
+            path.append(np.degrees(nxt))
+            q = nxt
+        self._lift = path
+        return path
+
+    def zone_support(self):
+        try:
+            from .settings import load_settings
+
+            return float(load_settings(self.settings.scan_config)[0].support_z_m)
+        except (OSError, ValueError, KeyError):
+            return 0.0
+
+    def route_out(self, obstacles, target):
+        """Moves (deg) from HOME_J to `target`: direct when free, else over the lift.
+        Raises DriveError before anything moves."""
+        home = self.settings.home_deg
+        direct = self.free(home, target, obstacles)
+        if direct is None:
+            return [np.asarray(target, float)]
+        try:
+            lift = self.home_lift()
+        except DriveError as exc:
+            raise DriveError(f"The way out of HOME_J is not free ({direct}); {exc}") from exc
+        problem = self.free(lift[-1], target, obstacles)
+        if problem:
+            raise DriveError(
+                f"The way to {np.round(target, 1).tolist()} is not free ({direct}; "
+                f"over the HOME_J lift: {problem})"
+            )
+        self.log(f"leaving HOME_J straight up ({direct})")
+        return [*lift, np.asarray(target, float)]
+
+    def leave_home(self, drive, obstacles, target):
+        drive.check_controller()
+        for joints in self.route_out(obstacles, target):
+            drive.move(joints)
+
+    def come_home(self, drive, obstacles):
+        """Present pose -> HOME_J: direct when free, else to the raised HOME_J
+        (checked) and straight down."""
+        now = np.asarray(self.robot.joints(), float)
+        home = np.asarray(self.settings.home_deg, float)
+        if self.free(now, home, obstacles) is None:
+            return self.checked_move(drive, obstacles, home)
+        direct = self.free(now, home, obstacles)
+        try:
+            lift = self.home_lift()
+        except DriveError as exc:
+            raise DriveError(f"The way to HOME_J is not free ({direct}); {exc}") from exc
+        down = [*lift[-2::-1], home]
+        table = table_only(self.zone_support())
+        problems = [self.free(now, lift[-1], obstacles)] + [
+            self.free(a, b, table) for a, b in zip([lift[-1], *down[:-1]], down)
+        ]
+        if any(problems):
+            raise DriveError(
+                f"The way to HOME_J is not free ({direct}; over the HOME_J lift: "
+                f"{next(p for p in problems if p)})"
+            )
+        self.log(f"back to HOME_J over the lift ({direct})")
+        for joints in [lift[-1], *down]:
+            drive.check_controller()
+            drive.move(joints)
+
+    # ------------------------------------------------------------ observe
+    def zone_scan(self):
+        """Scan settings whose ROI X/Y is the zone where the object is put down."""
+        from .settings import load_settings
+
+        scan = load_settings(self.settings.scan_config)[0]
+        observe = self.settings.observe
+        return replace(
+            scan,
+            roi_min_m=[*map(float, observe.zone_min_m), scan.roi_min_m[2]],
+            roi_max_m=[*map(float, observe.zone_max_m), scan.roi_max_m[2]],
+        )
+
+    def picture(self, scan):
+        """(points in the base frame, the same points in the camera frame)."""
+        from .session import transform_points
+
+        replay = self.settings.observe.replay_view
+        if self.settings.mode == "virtual":
+            data = np.load(replay)
+            points, matrix = data["points_camera_m"], data["base_from_camera"]
+            self.log(f"observing the saved view {replay}")
+        else:
+            camera = self.open_camera(scan)
+            try:
+                points, matrix, _, _ = camera.sample_after(camera.now())
+            finally:
+                camera.close()
+        points = np.asarray(points, float).reshape(-1, 3)
+        points = points[np.isfinite(points).all(axis=1) & (np.linalg.norm(points, axis=1) > 0)]
+        return transform_points(points, matrix), points
+
+    def look(self, scan):
+        from .zone import ZoneError, find_object
+
+        points_base, points_camera = self.picture(scan)
+        found = find_object(points_base, scan, points_camera)
+        limit = self.settings.observe.max_height_m
+        if found.height_m > limit:
+            raise ZoneError(
+                f"Object {found.height_m * 1e3:.0f} mm tall, limit {limit * 1e3:.0f} mm",
+                f"물건이 {limit * 100:.0f}센티미터보다 높아요.",
+                "too_tall",
+            )
+        return found
+
+    def observe(self, feedback=lambda **_: None, cancelled=lambda: False):
+        """HOME_J -> observation pose -> one picture -> HOME_J. Returns a result dict;
+        raises JobRefused when nothing was moved."""
+        from .zone import ZoneError
+
+        observe = self.settings.observe
+        if observe is None:
+            raise JobRefused("No observation pose: add [observe] to the scan node settings")
+        if self.settings.mode == "virtual" and observe.replay_view is None:
+            raise JobRefused(
+                "Virtual mode sees nothing: set [observe] replay_view to a saved view"
+            )
+        if self.settings.mode == "real" and self.open_camera is None:
+            raise JobRefused("No camera to observe with")
+        scan = self.zone_scan()
+        support = float(scan.support_z_m)
+        drive = self.drive_for(None)
+        self.check_ready(drive)
+        if cancelled():
+            raise JobRefused("Cancelled before moving")
+        result = dict(
+            success=False, at_home=True, observation="", zone_problem="", speech="",
+            message="",
+        )
+        found = None
+        try:
+            result["at_home"] = False
+            feedback(state="to_observe", done=0, total=1)
+            # The zone should be empty or hold one object: assume the tallest anywhere.
+            self.leave_home(
+                drive, zone_obstacle(observe, observe.max_height_m, support), observe.joints_deg
+            )
+            self.sleep(self.settings.settle_s)  # the mount stops swaying
+            feedback(state="observing", done=0, total=1)
+            try:
+                found = self.look(scan)
+            except ZoneError as exc:
+                self.log(f"zone: {exc}")
+                result.update(zone_problem=exc.code or "zone", speech=exc.speech, message=str(exc))
+            except (ValueError, OSError, KeyError) as exc:  # camera, TF, replay file
+                self.log(f"picture failed: {exc}")
+                result.update(
+                    zone_problem="camera",
+                    speech="카메라로 영역을 보지 못했어요. 카메라를 확인해 주세요.",
+                    message=f"No picture: {exc}",
+                )
+            feedback(state="to_home", done=1, total=1)
+            back = (
+                zone_obstacle(observe, observe.max_height_m, support)
+                if found is None
+                else object_obstacle(found, support)
+            )
+            self.come_home(drive, back)
+            result["at_home"] = True
+            if found is not None:
+                result.update(self.save_observation(found, support))
+                result["success"] = True
+                result["message"] = f"Found {found.summary()}"
+        except (DriveError, ValueError, OSError) as exc:
+            result["message"] = str(exc)
+            if not drive.failed:
+                try:
+                    result["at_home"] = self.at_home()
+                except Exception:
+                    result["at_home"] = False
+        return result
+
+    def save_observation(self, found, support_z_m):
+        folder = Path(self.settings.output) / "observations"
+        folder.mkdir(parents=True, exist_ok=True)
+        ident = f"obs-{stamp()}-{secrets.token_hex(2)}"
+        record = dict(
+            id=ident,
+            time=self.wall(),
+            mode=self.settings.mode,
+            found=asdict(found),
+            support_z_m=support_z_m,
+            zone_min_m=list(self.settings.observe.zone_min_m),
+            zone_max_m=list(self.settings.observe.zone_max_m),
+        )
+        (folder / f"{ident}.json").write_text(json.dumps(record, indent=2))
+        return dict(
+            observation=ident,
+            centre_x_m=found.centre_xy[0],
+            centre_y_m=found.centre_xy[1],
+            height_m=found.height_m,
+            diameter_m=found.diameter_m,
+            width_m=found.width_m,
+            depth_m=found.depth_m,
+            yaw_deg=found.yaw_deg,
+            shape=found.shape,
+        )
+
+    def load_observation(self, ident):
+        if not OBSERVATION_ID.fullmatch(ident):
+            raise JobRefused(f"Not an observation id: {ident!r}")
+        path = Path(self.settings.output) / "observations" / f"{ident}.json"
+        if not path.is_file():
+            raise JobRefused(f"Unknown observation {ident}")
+        record = json.loads(path.read_text())
+        age = self.wall() - float(record["time"])
+        if self.settings.observe is None:
+            raise JobRefused("No [observe] settings")
+        if not 0 <= age <= self.settings.observe.max_age_s:
+            raise JobRefused(
+                f"Observation {ident} is {age:.0f} s old: observe the object again"
+            )
+        if record.get("mode") != self.settings.mode:
+            raise JobRefused(f"Observation {ident} was made in {record.get('mode')} mode")
+        return found_from(record["found"]), float(record["support_z_m"])
+
+    # ------------------------------------------------------------ measured plans
+    def plan_around(self, found, diameter_m, path):
+        settings = orbit.OrbitSettings(
+            centre_xy=tuple(float(v) for v in found.centre_xy),
+            product_diameter_m=float(diameter_m),
+            product_height_m=float(found.height_m + HEIGHT_MARGIN_M),
+            look_at_height_m=float(found.height_m / 2),
+        )
+        self.log(
+            f"planning around {settings.centre_xy}, cylinder {diameter_m * 1e3:.0f} x "
+            f"{settings.product_height_m * 1e3:.0f} mm"
+        )
+        try:
+            plan = self.make_plan(self.model, settings, self.log)
+        except ValueError as exc:
+            raise JobRefused(f"No orbit around the object: {exc}") from exc
+        if len(plan.reached) < MIN_VIEWS:
+            raise JobRefused(
+                f"Only {len(plan.reached)} views can be reached around the object"
+            )
+        plan.save(path)
+        self.log(orbit.summary(plan))
+        return plan
+
+    def write_config(self, path, found):
+        """scan.toml with the capture ROI recentred on the object."""
+        from .zone import recentred_roi, write_scan_config
+
+        lo, hi = recentred_roi(found, self.zone_scan())
+        size = [found.width_m, found.depth_m, found.height_m]
+        text = Path(self.settings.scan_config).read_text(encoding="utf-8")
+        path.write_text(write_scan_config(text, lo, hi, size), encoding="utf-8")
+        return path
+
+    def measured_plan(self, product, side, ident, feedback):
+        """(plan, run folder, capture config, record). Refuses before any move."""
+        if self.settings.mode == "real":
+            # A plan made here has not been seen by anyone. Real motion keeps the
+            # rule "only approved plans" until an approval rule is chosen
+            # (docs/supervisor-integration.md, "Real mode").
+            raise JobRefused(
+                "Real mode: plans around a measured object are not approved yet; "
+                "nothing was moved"
+            )
+        found, _ = self.load_observation(ident)
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", product or ""):
+            raise JobRefused(f"Not a product id: {product!r}")
+        folder = measured_run_folder(self.settings.output, product, side)
+        self.check_ready(self.drive_for(None))
+        record = dict(observation=ident, found=asdict(found), reused=False)
+        if side == "down":
+            up = json.loads((folder / "measured_up.json").read_text())
+            shift = float(np.linalg.norm(np.subtract(found.centre_xy, up["plan_centre"])))
+            needed = found.diameter_m + 2 * (ESTIMATE_MARGIN_M + shift)
+            if abs(found.height_m - up["found"]["height_m"]) > FLIP_HEIGHT_WARN_M:
+                self.log("warning: the flipped height differs from the upright one")
+            if shift <= REUSE_SHIFT_M and needed <= up["plan_diameter_m"]:
+                self.log(f"flipped object {shift * 1e3:.0f} mm off: the upright plan is reused")
+                plan = orbit.load_plan(folder / up["plan"])
+                orbit.verify(plan, self.model)
+                record.update(
+                    plan=up["plan"], plan_centre=up["plan_centre"],
+                    plan_diameter_m=up["plan_diameter_m"], reused=True,
+                )
+        if not record["reused"]:
+            folder.mkdir(parents=True, exist_ok=True)
+            # Up: room for the flip as well, so that down can reuse the plan.
+            diameter = found.diameter_m + 2 * (
+                ESTIMATE_MARGIN_M + (REUSE_SHIFT_M if side == "up" else 0.0)
+            )
+            feedback(state="planning", done=0, total=0)
+            plan = self.plan_around(found, diameter, folder / f"plan_{side}.json")
+            record.update(
+                plan=f"plan_{side}.json",
+                plan_centre=list(found.centre_xy),
+                plan_diameter_m=diameter,
+            )
+            # Planning takes minutes: check again that nothing changed meanwhile.
+            self.check_ready(self.drive_for(None))
+        record["plan_id"] = plan.id
+        config = self.write_config(folder / f"scan_{side}.toml", found)
+        (folder / f"measured_{side}.json").write_text(json.dumps(record, indent=2))
+        return plan, folder, config, record
+
+    # ------------------------------------------------------------ orbit
+    def run(
+        self,
+        product,
+        side,
+        feedback=lambda **_: None,
+        cancelled=lambda: False,
+        observation="",
+    ):
         """Returns a result dict. Raises JobRefused when nothing was moved."""
         if side not in SIDES:
             raise JobRefused(f"side must be up or down, not {side!r}")
-        plan = self.plan_for(product)
         capture = self.settings.mode == "real" and self.open_camera is not None
-        folder = run_folder(self.settings.output, product, side) if capture else None
-        drive = Drive(
-            self.robot,
-            self.model,
-            plan,
-            DriveSettings(
-                self.settings.mode, self.settings.velocity, self.settings.acceleration
-            ),
-            self.clock,
-            self.sleep,
-        )
-        try:
-            drive.check_controller()
-        except DriveError as exc:
-            raise JobRefused(str(exc)) from exc
-        if not self.at_home():
-            raise JobRefused("The robot is not at HOME_J")
+        config, record = None, None
+        if observation:
+            plan, folder, config, record = self.measured_plan(
+                product, side, observation, feedback
+            )
+        else:
+            plan = self.plan_for(product)
+            folder = run_folder(self.settings.output, product, side) if capture else None
+        drive = self.drive_for(plan)
+        self.check_ready(drive)
         result = dict(
             success=False,
             at_home=True,
@@ -204,15 +742,20 @@ class ScanJob:
             planned=len(plan.reached),
             missed=[],
             message="",
+            plan_id=plan.id,
+            plan_reused=bool(record and record["reused"]),
         )
         camera = saver = None
-        session = None if folder is None else folder / side
+        session = None if folder is None or not capture else folder / side
         try:
             if capture:
-                saver, camera = self.open_capture(product, session)
+                extra = () if config is None else (config,)
+                saver, camera = self.open_capture(product, session, *extra)
             result["at_home"] = False
             feedback(state="to_start", done=0, total=len(plan.reached))
-            drive.check_start()  # HOME_J -> plan home is checked here
+            self.sleep(self.settings.announce_s)
+            # HOME_J -> plan home, checked (over the HOME_J lift when needed)
+            self.leave_home(drive, plan.settings.obstacles, plan.moves[0]["joints_deg"])
             done = [0]
 
             def confirm(text):
@@ -233,8 +776,9 @@ class ScanJob:
             stopped = cancelled()
             feedback(state="to_home", done=done[0], total=len(plan.reached))
             # A cancelled run stands at some view: back over the plan home.
-            self.checked_move(drive, plan, plan.moves[-1]["joints_deg"])
-            self.checked_move(drive, plan, self.settings.home_deg)
+            obstacles = plan.settings.obstacles
+            self.checked_move(drive, obstacles, plan.moves[-1]["joints_deg"])
+            self.come_home(drive, obstacles)
             result["at_home"] = True
             if stopped:
                 result["message"] = "Cancelled; back at HOME_J"
@@ -260,14 +804,14 @@ class ScanJob:
             result["session"] = str(session)
         return result
 
-    def open_capture(self, product, session):
+    def open_capture(self, product, session, config=None):
         from .catalog import apply_product, select_product
         from .orbit_capture import ViewSaver
         from .session import open_session
         from .settings import load_settings
 
         chosen = select_product(product, self.settings.catalog)
-        scan, _ = load_settings(self.settings.scan_config, chosen)
+        scan, _ = load_settings(config or self.settings.scan_config, chosen)
         scan = apply_product(scan, chosen)
         robot_model = None
         if self.settings.robot_filter:

@@ -2,15 +2,22 @@
 
     python -m product_scan.scan_node --config config/scan_node.toml
 
-Goal (rokey_interfaces/action/ProductScan): product_id, side (up | down).
-One goal at a time; the supervisor sends it while the robot idles at HOME_J.
-A job moves HOME_J -> orbit around the product (capturing in real mode) -> HOME_J.
+Goal (rokey_interfaces/action/ProductScan): product_id, side, observation.
+One goal at a time; the supervisor sends it while the robot idles at HOME_J, and
+every job starts and ends there:
+- side observe: observation pose -> one picture of the scan zone -> HOME_J; the
+  result has the object found (observation id, centre, height, footprint, shape)
+  or the zone problem.
+- side up/down with an observation: plan around the measured object (down reuses
+  the upright plan within 10 mm), then orbit with captures.
+- side up/down without one: the product's pre-made, approved plan (fixed place).
 After a successful `down` scan the run is processed in the background
 (correction, merge, centre of mass, grip points); progress and results are
 published as JSON on /product_scan/status.
 
 Real motion needs mode = "real" and the approved plan id of every product in the
-settings file: that file is the operator's confirmation.
+settings file: that file is the operator's confirmation. Plans made around a
+measured object are refused in real mode until an approval rule is chosen.
 """
 
 import argparse
@@ -57,7 +64,7 @@ class ScanNode:
         self.publish()
 
     def publish(self):
-        data = dict(self.state, processing=self.processing)
+        data = dict(self.state, mode=self.settings.mode, processing=self.processing)
         self.publisher.publish(
             self.String(data=json.dumps(data, ensure_ascii=False, default=str))
         )
@@ -73,16 +80,8 @@ class ScanNode:
         from .scan_job import JobRefused, ScanJob
 
         goal = handle.request
-        result = dict(
-            success=False,
-            at_home=True,
-            session="",
-            captured=0,
-            planned=0,
-            missed=[],
-            processing=False,
-            message="",
-        )
+        observation = getattr(goal, "observation", "")
+        result = empty_result()
         robot = None
         try:
             from .orbit_drive import DoosanRobot
@@ -108,14 +107,13 @@ class ScanNode:
                     total=total,
                 )
 
-            result.update(
-                job.run(
-                    goal.product_id,
-                    goal.side,
-                    feedback,
-                    lambda: handle.is_cancel_requested,
+            cancelled = lambda: handle.is_cancel_requested
+            if goal.side == "observe":
+                result.update(job.observe(feedback, cancelled))
+            else:
+                result.update(
+                    job.run(goal.product_id, goal.side, feedback, cancelled, observation)
                 )
-            )
             if result["success"] and goal.side == "down" and self.settings.process:
                 result["processing"] = self.start_processing(
                     goal.product_id, result["session"]
@@ -130,7 +128,7 @@ class ScanNode:
                 robot.close()
             with self.lock:
                 self.busy = False
-        self.log(f"product_scan {goal.product_id} {goal.side}: {result['message']}")
+        self.log(f"product_scan {goal.product_id} {goal.side} {observation}: {result['message']}")
         self.set_state(
             state="idle" if result["at_home"] else "stopped",
             last=dict(product_id=goal.product_id, side=goal.side, **result),
@@ -178,6 +176,33 @@ class ScanNode:
         return True
 
 
+def empty_result():
+    """Every field of the ProductScan result, before the job fills them in."""
+    return dict(
+        success=False,
+        at_home=True,
+        session="",
+        captured=0,
+        planned=0,
+        missed=[],
+        processing=False,
+        message="",
+        plan_id="",
+        plan_reused=False,
+        observation="",
+        zone_problem="",
+        speech="",
+        centre_x_m=0.0,
+        centre_y_m=0.0,
+        height_m=0.0,
+        diameter_m=0.0,
+        width_m=0.0,
+        depth_m=0.0,
+        yaw_deg=0.0,
+        shape="",
+    )
+
+
 def main(argv=None):
     import rclpy
     from rclpy.executors import MultiThreadedExecutor
@@ -196,7 +221,8 @@ def main(argv=None):
     try:
         ScanNode(settings, node)
         print(
-            f"product_scan: ready ({settings.mode}), products {sorted(settings.plans)}",
+            f"product_scan: ready ({settings.mode}), fixed plans {sorted(settings.plans)}, "
+            f"observe {'on' if settings.observe else 'off'}",
             flush=True,
         )
         executor = MultiThreadedExecutor(num_threads=4)
