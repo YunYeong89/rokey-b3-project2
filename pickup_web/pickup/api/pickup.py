@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse, Response
 
 from ..config import FAIL_MAX, FAIL_WINDOW_SEC, QR_PREFIX
 from ..orders import Orders, check_code, normalize_code
+from ..photos import valid_token
 from .schemas import ManualReq, VerifyReq
 
 REASON_MSG = {"already_picked": "이미 수령한 주문이에요", "expired": "만료된 주문이에요",
@@ -53,6 +54,8 @@ def build(svc):
             out = Orders.view(o, now)
             if o["status"] == "in_progress" and store.status.get("order_id") == order_id:
                 out["robot"] = store.status
+            if o["status"] == "ready_for_pickup" and o.get("photo_token"):   # 봉투 사진 주소는 본인(secret)에게만
+                out["photo_url"] = f"/api/pickup/photo/{o['photo_token']}.jpg"
             return out
 
     @r.get("/api/pickup/qr/{order_id}.png")
@@ -65,6 +68,26 @@ def build(svc):
                 raise HTTPException(409, "픽업 준비가 된 주문이 아니에요")
             data = QR_PREFIX + o["pickup_token"]
         return Response(qr_png(data), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @r.get("/api/pickup/photo/{token}.jpg")
+    def pickup_photo(token: str):
+        """봉투 '담긴 모습' 사진. 추측할 수 없는 token 주소 (pickup_order 가 secret 확인 뒤에만 알려 줌),
+        수령 대기 중에만. 없음 · 틀림 · 수령 · 만료는 모두 같은 404 (어떤 token 이 있었는지 알 수 없게)"""
+        missing = HTTPException(404, "사진이 없어요")
+        if not valid_token(token):
+            raise missing
+        now = time.time()
+        with store.lock:
+            orders.sweep(now)                       # 만료된 주문의 사진은 여기서 지워짐
+            o = orders.by_photo.get(token)
+            if o is None or o["status"] != "ready_for_pickup":
+                raise missing
+            data = svc.photos.read(token)
+        if data is None:
+            raise missing
+        return Response(data, media_type="image/jpeg",
+                        headers={"Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff",
+                                 "Referrer-Policy": "no-referrer"})
 
     # ------------------------------------------------------------ 키오스크
     def claim(request, find):

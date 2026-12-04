@@ -16,6 +16,7 @@ from .config import HISTORY_FILE, ORDERS_FILE, PICKUP_EXPIRE_MIN, RUNTIME
 from .history import CustomerHistory
 from .inventory import Store
 from .orders import Orders, order_uid
+from .photos import BagPhotos, new_token, normalize
 from .recommender import Recommender
 from .rec_lgbm import user_orders
 
@@ -42,6 +43,8 @@ class PickupService:
             print(f"[web] 구매 이력 DB 열기 실패 ({e}) -> 개인화 추천 없이 동작")
             self.history = None
         self.orders = Orders(ORDERS_FILE, expire_min, on_expired=self._on_expired, on_picked_up=self._on_picked_up)
+        self.photos = BagPhotos()        # 봉투 '담긴 모습' 사진 (로봇 /order_photo). 실패해도 주문 · QR 은 그대로
+        self._purge_photos()
         # 분석 기록 (같은 SQLite 파일에 테이블 추가). 실패해도 주문·로봇은 그대로 동작하도록 track() 으로만 호출
         try:
             self.analytics = Analytics(HISTORY_FILE, self.store, source_fn=lambda: self.mode)
@@ -86,11 +89,13 @@ class PickupService:
             return None
 
     def _on_expired(self, o):
+        self._remove_photo(o)
         self.store.alert("warn", f"픽업 {o['pickup_code']} 만료 - 바구니 정리 필요")
         self.hist("set_status", order_uid(o), "expired")  # 안 가져간 주문은 재구매(R) 계산에서 뺌
         self.track("pickup_status", o, "expired")         # 안 가져간 주문은 매출에서도 뺌
 
     def _on_picked_up(self, o):
+        self._remove_photo(o)
         self.hist("set_status", order_uid(o), "picked_up")
         self.track("pickup_status", o, "picked_up")
 
@@ -292,12 +297,14 @@ class PickupService:
             if state == "done" and oid is not None:
                 o = orders.mark_ready(oid, st.get("picked", {}), st.get("staff_items", {}))
                 st["pickup_code"] = o.get("pickup_code")
+                self._attach_pending(o)   # 사진이 먼저 와 있었으면 (QR · 번호는 이미 발급됨)
                 uid = order_uid(o)
                 if first:  # 같은 done 이 또 와도 이력은 한 번만 (DB 에서도 order_uid 로 한 번 더 막음)
                     self.record_purchase(o)
                     self.track("order_done", o)   # 판매 기록 (분석 DB 도 order_uid 로 한 번 더 막음)
             if state in ("cancelled", "error") and oid is not None:
                 orders.finish(oid, state, st.get("message", ""))
+                self.photos.drop(oid)
                 if cur and cur["status"] == state:
                     self.track("order_failed", cur, state, st.get("message", ""))
             self.track("robot_status", st, uid)
@@ -305,6 +312,80 @@ class PickupService:
                 store.alert("error", f"로봇 오류: {st.get('message', '')}")
         if auto_choice:
             self.robot.send_choice({"order_id": oid, "choice": "partial", "substitute": None})
+
+    # ------------------------------------------------------------ 봉투 사진 (부가 기능: 예외를 밖으로 내지 않음)
+    def handle_photo(self, oid, data):
+        """로봇의 /order_photo (RobotLink, MockRobot). done 전이면 기다렸다가 붙이고, 수령 대기면 바로 저장. 붙였거나
+        기다리면 True"""
+        try:
+            oid = int(oid)
+            jpeg = normalize(data)
+        except Exception as e:
+            print(f"[web] 봉투 사진 버림 (주문 {oid}): {e}")
+            return False
+        try:
+            with self.store.lock:
+                o = self.orders.get(oid)
+                if o is None or o["status"] == "in_progress":    # done 이 아직 안 옴 (기록에 없는 주문도 done 때 만들어짐)
+                    self.photos.hold(oid, jpeg)
+                    return True
+                if o["status"] == "ready_for_pickup":
+                    return self._save_photo(o, jpeg)
+                print(f"[web] 봉투 사진 버림: 주문 {oid} 은 이미 {o['status']}")
+                return False
+        except Exception as e:
+            print(f"[web] 봉투 사진 처리 실패 (주문 {oid}): {e}")
+            return False
+
+    def _save_photo(self, o, jpeg):
+        """(store.lock 안에서) 파일 저장 + 주문에 photo_token"""
+        try:
+            token = o.get("photo_token") or new_token()
+            self.photos.write(token, jpeg)
+            self.orders.set_photo(o, token)
+            print(f"[web] 봉투 사진 저장: 주문 {o['order_id']} ({len(jpeg) // 1024} KB)")
+            return True
+        except Exception as e:
+            print(f"[web] 봉투 사진 저장 실패 (주문 {o.get('order_id')}): {e}")
+            return False
+
+    def _attach_pending(self, o):
+        """(store.lock 안에서) done 때: 먼저 와서 기다리던 사진이 있으면 붙임"""
+        try:
+            if o.get("status") == "ready_for_pickup":
+                jpeg = self.photos.take(o["order_id"])
+                if jpeg is not None:
+                    self._save_photo(o, jpeg)
+        except Exception as e:
+            print(f"[web] 봉투 사진 붙이기 실패: {e}")
+
+    def _remove_photo(self, o):
+        """(store.lock 안에서) 수령 · 만료: 사진 파일과 token 삭제"""
+        try:
+            self.photos.drop(o["order_id"])
+            token = self.orders.clear_photo(o)
+            if token:
+                self.photos.delete(token)
+        except Exception as e:
+            print(f"[web] 봉투 사진 삭제 실패 (주문 {o.get('order_id')}): {e}")
+
+    def _purge_photos(self):
+        """서버 시작: 수령 대기 주문의 사진만 남기고 나머지 파일 · token 정리"""
+        try:
+            keep = set()
+            for o in self.orders.orders.values():
+                if not o.get("photo_token"):
+                    continue
+                path = self.photos.path(o["photo_token"])
+                if o["status"] == "ready_for_pickup" and path is not None and path.exists():
+                    keep.add(o["photo_token"])
+                else:
+                    self.orders.clear_photo(o)
+            n = self.photos.purge(keep)
+            if n:
+                print(f"[web] 지난 봉투 사진 {n}개 정리")
+        except Exception as e:
+            print(f"[web] 봉투 사진 정리 실패: {e}")
 
     def handle_vision(self, counts):
         """로봇의 /vision_count"""

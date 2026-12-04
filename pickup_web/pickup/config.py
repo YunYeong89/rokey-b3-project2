@@ -36,6 +36,7 @@ INVENTORY_FILE = RUNTIME / "inventory.json"    # 재고 (진열·창고)
 ORDERS_FILE = RUNTIME / "orders.json"          # 주문·픽업 기록 (token 포함)
 HISTORY_FILE = RUNTIME / "customer_history.db" # 고객 구매 이력·추천 반응
 USERS_FILE = RUNTIME / "users.json"            # 로그인 계정 (비밀번호는 해시)
+BAG_PHOTO_DIR = RUNTIME / "bag_photos"         # 봉투 '담긴 모습' 사진 {photo_token}.jpg (수령 · 만료 때 지움)
 
 # ---- 재고
 LOW_STOCK = 1                   # 진열 재고가 이 개수 이하이면 보충 필요
@@ -47,6 +48,43 @@ QR_PREFIX = "ROKEY-PICKUP:"     # QR 내용 = QR_PREFIX + pickup_token
 EXPIRED_SHOW_MIN = 180          # 직원 화면 "픽업 대기"에 만료된 주문을 보여 주는 시간(분)
 FAIL_MAX = 10                   # verify / manual: FAIL_WINDOW_SEC 초 안에 이만큼 틀리면
 FAIL_WINDOW_SEC = 60            #   그 IP 는 잠시 막음 (429). 로그인 실패에도 같은 기준 사용
+
+# ---- 봉투 사진 (로봇 /order_photo, pickup/photos.py). 없거나 실패해도 주문 완료 · QR 은 그대로
+PHOTO_MAX_BYTES = 1_000_000     # 로봇이 보낸 이미지가 이보다 크면 버림
+PHOTO_MAX_PIXELS = 4096 * 4096  # 압축 폭탄 막기 (픽셀을 풀기 전에 크기 확인)
+PHOTO_MAX_SIDE = 1280           # 웹이 다시 인코딩할 때 긴 변 (px)
+PHOTO_QUALITY = 80              # JPEG 품질 (PHOTO_TARGET_BYTES 를 넘으면 70 · 60 으로 낮춤)
+PHOTO_TARGET_BYTES = 200_000
+PHOTO_PENDING_SEC = 300         # done 보다 먼저 온 사진을 기다려 주는 시간 (초)
+
+# ---- 키오스크 안내 음성 (pickup/announce.py). PICKUP_ANNOUNCE=0 이면 전부 끔 (재생 · 이벤트 없음)
+ANNOUNCE_ENABLED = os.environ.get("PICKUP_ANNOUNCE", "1") != "0"
+# 문구 · 목소리는 세진 음성 코드 config 에서 ast 로 읽음 (import 안 함). 없거나 깨지면 아래 기본값
+ANNOUNCE_SOURCE = Path(os.environ.get("PICKUP_ANNOUNCE_SOURCE") or BASE.parent / "pickplace_LLM" / "LLM_sam2" / "config.py")
+ANNOUNCE_CACHE = RUNTIME / "announce_cache"     # 만든 mp3 ({키}[_{칸}]-{문구·목소리 해시}.mp3, git 제외)
+ANNOUNCE_BASKETS = (1, 2)                       # {basket} 문구를 미리 만들 칸 번호 (지금은 {basket} 문구를 쓰지 않음)
+ANNOUNCE_EVENT_TTL = 10                         # 키오스크가 다시 연결될 때 이 초보다 오래된 안내는 다시 보내지 않음
+# 세진 문구 중 키오스크가 쓰는 것. 칸 번호가 들어가는 pickup{basket} · warn_wrong{basket} 은 쓰지 않음
+#   (CCTV · 칸 번호와 합치지 않음 — 수령 안내는 웹 전용 pickup_any / pickup_staff). 세진 파일은 그대로
+ANNOUNCE_KEYS = ("show_qr", "qr_invalid", "warn_no_qr", "goodbye")
+ANNOUNCE_DEFAULT_MESSAGES = {                   # 세진 VOICE_MESSAGES 와 같은 문구 (그 파일을 못 읽을 때)
+    "show_qr":    "어서 오세요. 화면 속 QR 코드를 보여주세요.",
+    "qr_invalid": "확인되지 않는 QR 코드입니다. 화면 속 QR 코드를 다시 보여주세요.",
+    "warn_no_qr": "잠시만요! QR 코드를 먼저 확인해야 물품을 가져가실 수 있습니다. 화면 속 QR 코드를 보여주세요.",
+    "goodbye":    "감사합니다, 안녕히 가십시오.",
+}
+ANNOUNCE_DEFAULT_WARNINGS = ("warn_no_qr",)   # 경고: 삐삐 후, 재생 중인 안내를 끊고 먼저
+ANNOUNCE_DEFAULT_VOICE = {"voice": "ko-KR-SunHiNeural", "rate": "+0%", "pitch": "+0Hz"}   # 세진 TTS_VOICE · TTS_RATE · TTS_PITCH
+ANNOUNCE_WEB_MESSAGES = {                       # 웹 전용 (세진 파일에 없음): 수령 안내 (칸 번호 없이)
+    "pickup_any":   "주문이 확인되었습니다. 장바구니에 있는 물품을 가져가 주세요.",
+    "pickup_staff": "주문이 확인되었습니다. 직원에게 물품을 받아 가 주세요.",
+    "pickup_mixed": "나머지 물품은 직원에게 받아 가 주세요.",                       # 로봇 + 직원 상품: pickup_any 뒤에 이어서
+    "qr_already_picked": "이미 수령한 주문입니다.",
+    "qr_expired":   "픽업 시간이 지난 주문입니다. 직원에게 문의해 주세요.",
+    "qr_not_ready": "아직 물품을 담고 있습니다. 잠시 후 다시 보여주세요.",
+    "qr_too_many":  "잠시 후 다시 시도해 주세요.",                                  # 실패가 너무 많아 잠깐 막힘
+    "qr_network":   "서버에 연결할 수 없습니다. 직원을 불러 주세요.",
+}
 
 # ---- 로그인
 SESSION_HOURS = 12              # 로그인 유지 시간

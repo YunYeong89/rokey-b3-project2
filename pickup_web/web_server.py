@@ -132,6 +132,8 @@ def main():
         from pickup.analytics.demo import vision_demo
         with svc.store.lock:
             svc.store.on_vision(vision_demo(svc.store))
+    from pickup.announce import HUB
+    HUB.start_build()                                     # 키오스크 안내 음성 mp3 (백그라운드, 실패해도 서버는 그대로)
     print_urls(args.port, https=args.https)
     uvicorn.run(create_app(svc), host="0.0.0.0", port=args.port, **ssl)
 

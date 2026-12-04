@@ -1,0 +1,9 @@
+# pick 노드 → place 노드: 상품을 집기 전에 봉투를 찍어 넣을 자리를 정함 (그리퍼는 비어 있음)
+int32 order_id
+string product_id     # 상품 id (cola, cider, cup_ramen ...)
+bool new_bag          # true: 넣은 기록을 비우고 봉투 위치부터 다시 확인 (주문의 첫 상품)
+---
+bool success          # false: 봉투를 못 찾음 / 넣을 자리 없음
+string message
+float64[] spot        # 넣을 자리 [x, y, z] (robot base, mm) — z 는 받침면 높이
+string mode           # upright | lying | drop

@@ -1,0 +1,17 @@
+# supervisor → worker: 주문 상품을 순서대로 집어 봉투에 넣음 (HOME_J 에서 시작하고 끝남)
+int32 order_id
+string[] product_ids  # 담는 순서 (같은 상품은 개수만큼)
+bool new_bag          # true: 봉투 기록을 비우고 시작
+---
+bool success
+bool holding          # 상품을 쥔 채 멈춤 → supervisor reset 전까지 명령 거절
+string[] picked       # 넣은 상품 id (넣은 순서)
+string[] skipped      # 못 넣은 상품 id
+string[] reasons      # skipped 와 같은 순서의 이유
+string message
+---
+string state          # preparing_place | picking | placing
+string current        # 지금 상품 id
+int32 done
+int32 total
+string[] picked

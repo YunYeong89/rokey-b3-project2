@@ -16,6 +16,7 @@
 <header>
   <div class="logo">R</div>
   <div><div class="title">로키편의점 픽업 키오스크</div><div class="sub">주문한 상품을 여기서 받아 가세요</div></div>
+  <button class="ann-sound" id="annSound" type="button" hidden></button>
   <div class="clock" id="clock"></div>
 </header>
 
@@ -27,6 +28,8 @@
       <video id="video" playsinline muted></video>
       <div class="frame" id="frame"><i></i><div class="scanline"></div></div>
       <div class="camerr" id="camerr"><b>📷 카메라를 열 수 없어요</b><span id="camerrMsg"></span></div>
+      <button class="camswitch" id="camSwitch" type="button" hidden>🔄 카메라 전환</button>
+      <div class="camnote" id="camNote" role="status"></div>
     </div>
     <div class="engine" id="engine">카메라 준비 중…</div>
   </section>
@@ -49,8 +52,10 @@
 </main>
 
 <div class="result" id="result"></div>
+<div class="ann-caption" id="annCaption" aria-live="assertive"></div>
 
 <script src="vendor/jsQR.js"></script>
+<script src="js/kiosk_announce.js"></script>
 <script src="js/kiosk.js"></script>
 </body>
 </html>
