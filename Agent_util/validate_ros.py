@@ -123,7 +123,7 @@ def fake_node(pick=False):
         rows = np.array(joints).reshape(-1, 6)
         q[:] = rows[-1]
         events.append(('path', rows.copy()))
-    def approach(*args):
+    def approach(*args, **kwargs):
         events.append(('approach', None))
         return .35
     detector.robot = SimpleNamespace(move=move, move_path=path, pose=lambda: np.r_[q[:3]*1000, [0., 0., 0.]].tolist(),

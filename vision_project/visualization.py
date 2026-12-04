@@ -219,6 +219,9 @@ def save_place_report(config, request, bag, item, spot, mode, stage, plan=None, 
     lines = [f'Stage: {stage} | mode: {mode}', f'Product: {item.pid} | fragile: {item.fragile}',
              f'Basket XYZ: {np.round(config.center, 1).tolist()} mm',
              f'Interior: {config.size[0]:g} x {config.size[1]:g} mm | rim: {config.wall_height:g} mm']
+    failures = getattr(bag, 'place_failures', {})
+    if failures:
+        lines.append('Candidate rejections: '+', '.join(f'{key}={count}' for key,count in failures.items()))
     if spot is not None:
         length, width = (item.width, item.length) if spot.rotated else (item.length, item.width)
         center = np.array([spot.x/1000, spot.y/1000, floor+(spot.base+item.height/2)/1000])
@@ -238,7 +241,7 @@ def save_place_report(config, request, bag, item, spot, mode, stage, plan=None, 
                     target_corners_base_m=target, support_z_m=(floor+spot.base/1000) if spot is not None else None,
                     release_pose_mm_deg=plan.pose if plan is not None else None,
                     release_drop_mm=plan.drop if plan is not None else None, physical_landing_verified=False,
-                    capture_stamp_ns=capture.get('stamp_ns'))
+                    capture_stamp_ns=capture.get('stamp_ns'), candidate_rejections=failures)
     root = Path(directory) if directory is not None else image_directory('place')
     folder = root/slug(getattr(request, 'order_id', None))/slug(item.pid)/(
         f'{datetime.now(timezone.utc):%Y%m%dT%H%M%S_%fZ}_{slug(stage)}_{uuid4().hex[:6]}')

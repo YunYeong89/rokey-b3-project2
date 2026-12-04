@@ -67,6 +67,6 @@ def generate_launch_description():
         DeclareLaunchArgument('mesh_output', default_value='', description='Optional mesh report/artifact directory.'),
         DeclareLaunchArgument('coarse_backend', default_value='dino-reference',
                               choices=['dino-clip', 'dino-reference', 'sam3', 'direct'],
-                              description='Inventory category scan; fine counting uses SAM3. Ordered picks stay direct.'),
+                              description='Inventory and ordered picks: category scan/approach, then fresh SAM3 product masks.'),
         OpaqueFunction(function=nodes),
     ])

@@ -51,7 +51,7 @@ class FoundationPoseTests(unittest.TestCase):
         center = frontal_center(points, [.07,-.625,.23], [0,-1,0])
         np.testing.assert_allclose(center, [.01,-.625,.3])
 
-    def frame(self):
+    def frame(self, distance=.55):
         args = create_parser().parse_args([])
         engine = GraspEngine(args, CameraGeometry())
         k, shape = (610.,610.,319.5,239.5), (480,640)
@@ -59,7 +59,8 @@ class FoundationPoseTests(unittest.TestCase):
         q = np.radians(SCAN_J)
         pose = engine.tf.controller_pose(engine.tf.base_tcp(q))
         camera = engine.geometry.base_camera(pose)
-        center = camera[:3,3]+.45*np.r_[camera[:2,2]/np.linalg.norm(camera[:2,2]),0.]
+        # 가까운 .45 m 장면은 pre-grasp의 J3가 약 139도로 펜던트 제한을 넘습니다.
+        center = camera[:3,3]+distance*np.r_[camera[:2,2]/np.linalg.norm(camera[:2,2]),0.]
         center[2] = camera[2,3]-.12
         v,u = np.mgrid[:shape[0],:shape[1]]
         ray = np.stack(((u-k[2])/k[0],(v-k[3])/k[1],np.ones(shape)),-1)@camera[:3,:3].T
@@ -69,6 +70,12 @@ class FoundationPoseTests(unittest.TestCase):
         depth = np.where(mask,depth,0.).astype(np.float32)
         result = SimpleNamespace(masks=[mask],scores=[.9],labels=['item'])
         return engine,depth,result,k,pose,q
+
+    def test_unreachable_pre_grasp_is_not_executed_despite_valid_mask(self):
+        engine,depth,result,k,pose,q = self.frame(distance=.45)
+        self.assertGreater(result.masks[0].sum(), 100)
+        self.assertFalse(engine.normal_plan(depth,result,k,pose,q))
+        self.assertEqual(engine.diagnostics['item']['failure'], 'normal_ik_or_joint_limit')
 
     def test_pad_center_is_20mm_inward_and_tcp_offset_is_separate(self):
         engine,depth,result,k,pose,q = self.frame()

@@ -13,6 +13,14 @@ from vision_project.model_loader import MODEL_DIR, load_grasp_clustering, load_s
 from vision_project.robot import CameraGeometry
 
 
+def category_region(corners, away, margin=.06, rear=.30):
+    """재고 확인과 집기가 공유하는 상위 범주 ROI: 옆 여유와 매대 뒤쪽 물체까지 포함합니다."""
+    away = np.asarray(away, float)*[1., 1., 0.]
+    away /= max(np.linalg.norm(away), 1e-9)
+    return (np.min(corners, axis=0)-margin+np.minimum(away*rear, 0),
+            np.max(corners, axis=0)+margin+np.maximum(away*rear, 0))
+
+
 def boxes_of(masks):
     boxes = []
     for mask in masks:
@@ -245,14 +253,24 @@ class DetectionPipeline:
         self.map_recorded = True
         return result
 
-    def select_category(self):
-        self.parent, scores = self.hierarchy.match()
+    def select_category(self, category=None):
+        if category is None:
+            self.parent, scores = self.hierarchy.match()
+        else:
+            import json
+            saved = json.loads(self.hierarchy.path.read_text())
+            row = next((row for row in saved['categories'] if row['label'] == category and row['observed']), None)
+            if row is None:
+                raise ValueError(f'Ordered product category {category} is not observed in this scan')
+            self.parent, scores = row['id'], {'category': category}
         if self.parent is None:
             raise ValueError('Instruction did not match an observed category or target')
         points = self.hierarchy.location(self.parent)
         corners = self.hierarchy.location(self.parent, fit=True)
         if not len(points) or not len(corners):
             raise ValueError('Selected category is not observed in this scan')
+        if category is not None:
+            self.tracks = [points]
         return points, corners, scores
 
     def set_region(self, points, base_camera, rear=None, direction=None):

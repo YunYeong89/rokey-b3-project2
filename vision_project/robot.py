@@ -1,6 +1,8 @@
 """Package-local poses, calibrated RGB-D geometry and Doosan observation motion."""
 import time
+import json
 from collections import deque
+from functools import lru_cache
 from threading import Condition, Thread
 
 from vision_project.model_loader import package_resource
@@ -17,6 +19,28 @@ NORMAL_VELOCITY, NORMAL_ACC = 30, 20
 LINE_VELOCITY, LINE_ACC = (50., 30.), (50., 30.)  # move_line: mm/s, deg/s
 REACHED = 3.  # mm: 직선 이동 뒤 목표와의 허용 오차
 ORBIT_YAW, ORBIT_PITCH = 20., 15.  # degrees about the individual observation center
+
+
+@lru_cache(maxsize=1)
+def joint_limits():
+    """컨트롤러의 실제 관절각 제한 (deg). 시뮬레이터의 기계적 가동 범위와 구분합니다."""
+    config = json.loads(package_resource('robot_limits.json').read_text())
+    limits = np.asarray(config['position'], float)
+    if config['units'] != 'deg' or config['joint_order'] != [f'joint_{i}' for i in range(1, 7)] or \
+            limits.shape != (6, 2) or not np.isfinite(limits).all() or (limits[:, 0] >= limits[:, 1]).any():
+        raise ValueError('robot_limits.json must contain six ordered joint angle limits in degrees')
+    return limits
+
+
+def check_joint_limits(joints, label='Joint target'):
+    """전송 직전에도 범위 초과를 차단합니다. 값을 잘라 목표 자세를 바꾸지 않습니다."""
+    path = np.asarray(joints, float).reshape(-1, 6)
+    limits = joint_limits()
+    invalid = np.argwhere(~np.isfinite(path) | (path < limits[:, 0]-1e-6) | (path > limits[:, 1]+1e-6))
+    if len(invalid):
+        row, axis = invalid[0]
+        raise ValueError(f'{label}: J{axis+1} {path[row, axis]:.3f} deg outside controller limits '
+                         f'[{limits[axis, 0]:g}, {limits[axis, 1]:g}] at waypoint {row}')
 
 
 def spin(node, threads=4):
@@ -303,6 +327,7 @@ class ObservationRobot:
 
     def move(self, joints, speed=1.):
         """Joint move (deg); speed is a time scale like move_path: vel x speed, acc x speed^2"""
+        check_joint_limits(joints, 'move_joint')
         request = self.srv.MoveJoint.Request(pos=list(map(float, joints)), vel=self.velocity*speed,
                                              acc=self.acceleration*speed**2, mode=0, sync_type=0, radius=0.)
         self.call('motion/move_joint', request, timeout=self.motion_timeout)
@@ -331,7 +356,8 @@ class ObservationRobot:
                     pos=list(map(float, pose)), sol_space=space, ref=0)).conv_posj, float)
             except RuntimeError:
                 continue
-            if len(q) != 6 or not np.isfinite(q).all() or abs(q).max() > 360:
+            if len(q) != 6 or not np.isfinite(q).all() or (q < joint_limits()[:, 0]).any() or \
+                    (q > joint_limits()[:, 1]).any():
                 continue
             cost = abs(q-now).sum() + 1e4*(abs(q[2]) < min_elbow or abs(q[4]) < min_wrist) \
                 + 1e3*(abs((q[0]-azimuth+180) % 360-180) > 90) + 500*(q[2] < 0)
@@ -375,6 +401,8 @@ class ObservationRobot:
         path = np.asarray(radians, float).reshape(-1, 6)
         if not 2 <= len(path) <= 100 or not np.isfinite(path).all():
             raise ValueError('Joint spline requires 2-100 finite waypoints')
+        from vision_project.planning import spline_samples
+        check_joint_limits(np.degrees(spline_samples(path)[0]), 'move_spline_joint')
         client = self.clients['motion/move_spline_joint']
         if not client.wait_for_service(timeout_sec=3.):
             raise TimeoutError('Controller move_spline_joint service unavailable')
@@ -410,6 +438,7 @@ class ObservationRobot:
 
     def validate_plan(self, kinematics, plan):
         path = np.vstack([plan.pre, plan.reach, plan.leave])
+        check_joint_limits(np.degrees(path), 'Planned path')
         for joints in path:
             self.validate_model(kinematics, joints)
 
@@ -494,7 +523,7 @@ def solve_ik(model, data, site, q, pos, R, iters=50):
     joints = [model.joint(name) for name in JOINTS]
     qadr, dadr = [j.qposadr[0] for j in joints], [j.dofadr[0] for j in joints]
     lo, hi = np.array([j.range for j in joints]).T
-    q = np.array(q, dtype=float)
+    q = np.clip(np.array(q, dtype=float), lo, hi)
     target, current, inverse, delta = np.empty(4), np.empty(4), np.empty(4), np.empty(4)
     mujoco.mju_mat2Quat(target, np.asarray(R, dtype=float).flatten())
     jp, jr, err = np.zeros((3, model.nv)), np.zeros((3, model.nv)), np.empty(6)
@@ -534,6 +563,10 @@ class ModelKinematics:
     def __init__(self, geometry):
         import mujoco
         self.model = mujoco.MjModel.from_xml_path(str(ROBOT))
+        # MJCF는 기계적 가동 범위입니다. IK에는 실기 펜던트의 실제 제한을 교집합으로 적용합니다.
+        for name, configured in zip(JOINTS, np.radians(joint_limits())):
+            joint = self.model.joint(name)
+            joint.range[:] = [max(joint.range[0], configured[0]), min(joint.range[1], configured[1])]
         self.data = mujoco.MjData(self.model)
         self.qadr = [self.model.joint(name).qposadr[0] for name in JOINTS]
         self.lo, self.hi = np.array([self.model.joint(name).range for name in JOINTS]).T
@@ -561,12 +594,26 @@ class ModelKinematics:
         base_tcp = base_camera @ np.linalg.inv(self.tcp_camera)
         offsets = np.random.default_rng(0).normal(0., .6, (starts, 6))
         offsets[0] = 0.
+        near = np.clip(joints+offsets, self.lo, self.hi)
+        azimuth = np.arctan2(base_tcp[1, 3], base_tcp[0, 3])
+        branches = []
+        for base in (azimuth, (azimuth+2*np.pi) % (2*np.pi)-np.pi):
+            for elbow in (-np.pi/2, np.pi/2):
+                seed = np.array(joints, float, copy=True)
+                seed[:3] = [base, 0., elbow]
+                branches.append(np.clip(seed, self.lo, self.hi))
+                seed[3:] = [(seed[3]+2*np.pi) % (2*np.pi)-np.pi, -seed[4],
+                            (seed[5]+2*np.pi) % (2*np.pi)-np.pi]
+                branches.append(np.clip(seed, self.lo, self.hi))
         solutions = []
-        for start in np.clip(joints+offsets, self.lo, self.hi):
-            q, converged = solve_ik(self.model, self.data, self.site, start,
-                                    base_tcp[:3, 3], base_tcp[:3, :3], iters=300)
-            if converged:
-                turns = q + 2*np.pi*(np.floor((joints-q)/(2*np.pi)) + np.array([[0.], [1.]]))
-                change = np.where((turns >= self.lo) & (turns <= self.hi), abs(turns-joints), np.inf)
-                solutions.append(np.where(np.isfinite(change.min(0)), turns[change.argmin(0), np.arange(6)], q))
+        for seeds in (near, branches):
+            for start in seeds:
+                q, converged = solve_ik(self.model, self.data, self.site, start,
+                                        base_tcp[:3, 3], base_tcp[:3, :3], iters=300)
+                if converged:
+                    turns = q + 2*np.pi*(np.floor((joints-q)/(2*np.pi)) + np.array([[0.], [1.]]))
+                    change = np.where((turns >= self.lo) & (turns <= self.hi), abs(turns-joints), np.inf)
+                    solutions.append(np.where(np.isfinite(change.min(0)), turns[change.argmin(0), np.arange(6)], q))
+            if solutions:
+                break
         return sorted(solutions, key=lambda q: abs(q-joints).max())

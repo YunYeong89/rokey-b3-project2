@@ -1,6 +1,6 @@
 """Inventory: upper-category scan -> category approach -> SAM3-only product counts.
 
-The worker's ordered picks remain direct SAM3. DINOv3/CLIP (or native SAM3) finds category regions at SCAN_J;
+DINOv3/CLIP (or native SAM3) finds category regions at SCAN_J;
 only SAM3 product prompts are used in each reached region. --coarse-backend direct retains the whole-frame baseline.
 Unmeasured counts are None in the report and -1 in the action result.
 """
@@ -13,7 +13,7 @@ import time
 import cv2
 import numpy as np
 
-from vision_project.perception import DetectionResult, boxes_of, empty_payload, same_mask
+from vision_project.perception import DetectionResult, boxes_of, category_region, empty_payload, same_mask
 from vision_project.robot import SCAN_J
 
 SAME = .5
@@ -169,8 +169,7 @@ class InventoryCheck:
                     self.measured.update(names)
                 continue
             corners = hierarchy.location(row['id'], fit=True)
-            low, high = corners.min(0), corners.max(0)
-            region = low-MARGIN+np.minimum(away*REAR, 0), high+MARGIN+np.maximum(away*REAR, 0)
+            region = category_region(corners, away, MARGIN, REAR)
             self.views.append((visit, corners, region))
 
     def next_inventory_view(self, bgr):
@@ -189,8 +188,7 @@ class InventoryCheck:
                 continue
             if pending and len(pending) < len(targets) and not self.visit['unmapped_instances']:
                 corners = np.concatenate([self.inventory_objects.corners(index) for index in pending])
-                low, high = corners.min(0), corners.max(0)
-                region = low-MARGIN+np.minimum(self.inventory_away*REAR, 0), high+MARGIN+np.maximum(self.inventory_away*REAR, 0)
+                region = category_region(corners, self.inventory_away, MARGIN, REAR)
             self.pipeline.region = region
             break
         else:

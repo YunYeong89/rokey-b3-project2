@@ -473,9 +473,10 @@ class PlanningScene:
                         limit = float(distance)
         return np.asarray(pairs, dtype=int).reshape(-1, 2), np.asarray(distances)
 
-    def contact_details(self):
-        """Closest enabled collision contacts from the last hand/arm query, base meters."""
-        geoms, distances = self.collide(self.mode, self.margin, self.ignored_owner)
+    def contact_details(self, geoms=None, distances=None):
+        """Closest collision contacts from the last query or supplied exact pairs, base meters."""
+        if geoms is None:
+            geoms, distances = self.collide(self.mode, self.margin, self.ignored_owner)
         rows = []
         for index in np.argsort(distances)[:8]:
             pair = geoms[index]

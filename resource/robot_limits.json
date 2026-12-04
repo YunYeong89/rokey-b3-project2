@@ -1,0 +1,6 @@
+{
+  "_note": "M0609 pendant settings from IMG_3772.HEIC (2026-12-04). Normal and Reduced modes have the same joint angle limits. The displayed +/-3 degree safety tolerance is not added to the planning range.",
+  "units": "deg",
+  "joint_order": ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"],
+  "position": [[-360, 360], [-95, 95], [-135, 135], [-360, 360], [-135, 135], [-360, 360]]
+}

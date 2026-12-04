@@ -217,7 +217,7 @@ class PlaceTests(unittest.TestCase):
             if ok:
                 self.assertEqual((reply.mode, node.reserved[3]), (mode, mode))
             else:
-                self.assertIn('No collision-free place path', reply.message)
+                self.assertIn('No feasible place path', reply.message)
                 self.assertNotIn('wall_drop', modes)
 
     def test_second_cola_fits_by_stacking_or_lifting_instead_of_no_room(self):
@@ -414,7 +414,7 @@ class PlaceTests(unittest.TestCase):
         reply = node.place(held, SimpleNamespace())
         self.assertFalse(reply.success)
         self.assertTrue(reply.holding)
-        self.assertIn('No collision-free place path', reply.message)
+        self.assertIn('No feasible place path', reply.message)
         node.planner.execute.assert_not_called()
         node.release.assert_not_called()
 

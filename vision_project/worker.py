@@ -4,8 +4,8 @@
 시작하고 끝나며 goal은 한 번에 하나만 받습니다 (보내는 쪽은 supervisor).
 
 pick_and_place, 상품마다:
-  place 노드 /place/prepare (봉투 촬영 -> 넣을 자리) -> SCAN_J에서 SAM3.1로 화면 전체 1차 검출 -> 고른 마스크의 정면 시점 ->
-  2차 검출 없이 그 마스크를 다시 투영해 마스크 중심을 가로로 쥐는 정면 집기 -> HOME_J에서 TCP를 150 mm 올린 자세 ->
+  place 노드 /place/prepare (봉투 촬영 -> 넣을 자리) -> SCAN_J 상위 범주 분류 -> 주문 상품의 범주로 접근 ->
+  새 RGB-D에서 SAM3.1 상품 재검출 -> 개별 정면 관측 -> SAM3.1 재검출·정합으로 집기 확정 -> HOME_J +150 mm ->
   place 노드 /place/item (넣기).
   잘못 검출했거나 너비가 맞지 않아도 그대로 집습니다. 못 찾음 · 봉투 자리 없음 · 집기 동작 실패는 그 상품만 건너뛰고,
   그리퍼를 닫은 뒤 실패하면 holding으로 멈춥니다 (supervisor reset 전까지). 취소는 상품 사이에서만 받습니다.
@@ -52,7 +52,7 @@ class Worker(InventoryCheck, GraspDetector):
         from rokey_interfaces.action import InventoryCheck as InventoryAction, PickPlace
         from rokey_interfaces.srv import PlaceItem, PreparePlace, RobotCommand
         super().__init__(args)
-        self.direct = True  # Ordered picks keep the existing direct SAM3 flow; inventory uses scan() separately.
+        self.direct = getattr(args, 'coarse_backend', 'dino-reference') == 'direct'
         self.PickPlace, self.InventoryAction = PickPlace, InventoryAction
         self.PlaceItem, self.PreparePlace = PlaceItem, PreparePlace
         self.products = products(args.products)
@@ -287,12 +287,12 @@ class Worker(InventoryCheck, GraspDetector):
             if not reply.success:
                 return bgr, self.skip(job, reply.message)
             self.record_product_id, self.record_order_id = pid, job.goal.order_id
-            self.start_item(self.products[pid]['sam3_prompts'][0])
+            self.start_item(self.products[pid]['sam3_prompts'][0], self.products[pid]['category'])
             return bgr, f'{pid}: bag spot {reply.mode} at {[round(v) for v in reply.spot]}'
         if self.state == 'to_scan':
             self.feedback(job, 'picking')
             self.robot.move(SCAN_J)
-            self.settle_after_motion('fine')
+            self.settle_after_motion('fine' if self.direct else 'scan')
             return bgr, 'At SCAN_J; waiting for a fresh settled RGB-D frame'
         if self.state == 'picked':
             return bgr, self.place(job, ids[job.index])
@@ -304,10 +304,11 @@ class Worker(InventoryCheck, GraspDetector):
             return overlay, self.skip(job, status)
         return overlay, status
 
-    def start_item(self, prompt):
+    def start_item(self, prompt, category=None):
         self.far, self.plans, self.selected, self.plan_joints = None, [], None, None
         self.target_views, self.target_label, self.focus_view = [], None, None
         self.grasp_recording = None
+        self.pick_category = category
         self.pipeline.parent, self.pipeline.region, self.pipeline.tracks = None, None, []
         self.pipeline.set_instruction(prompt)
         self.state = 'to_scan'
@@ -405,7 +406,7 @@ class Worker(InventoryCheck, GraspDetector):
 
 def main():
     parser = create_parser()
-    parser.description = 'pick_and_place and inventory_check action servers (SAM3.1 direct frontal grasp).'
+    parser.description = 'pick_and_place and inventory_check action servers (category approach, then SAM3.1 frontal grasp).'
     parser.set_defaults(normal=False, headless=True)
     parser.add_argument('--products', type=Path, default=package_resource('products.json'))
     parser.add_argument('--place-timeout', type=float, default=300., help='Seconds to wait for /place/item.')

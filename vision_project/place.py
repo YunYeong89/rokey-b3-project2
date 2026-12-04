@@ -240,6 +240,7 @@ class PlacePlanner:
         self.c, self.geometry = config, geometry
         self.tf = ModelKinematics(geometry)
         self.last_contact = []
+        self.failures = {}
         self.walls = None  # wall-only scene for hand_fits (rebuilt for every prepare)
 
     def basket_start(self, start):
@@ -385,8 +386,9 @@ class PlacePlanner:
             moving = np.flatnonzero(scene.carried[0][1])
             grip = scene.gripper_bodies-{scene.model.body('arm_rg2_base_link').id}
             arm = np.flatnonzero(scene.arm_geoms & ~np.isin(scene.model.geom_bodyid, list(grip)))
-            _, distances = scene.exact_pairs(moving, arm, .001)
+            contacts, distances = scene.exact_pairs(moving, arm, .001)
             if len(distances) and distances.min() < .001:
+                self.last_contact = scene.contact_details(contacts, distances)
                 return False
         if placed and not scene.arm_target_clear(q, 0):
             self.last_contact = scene.contact_details()
@@ -503,7 +505,8 @@ class PlacePlanner:
         """mode upright/drop: 수평 그대로 (release_options), lying: 그리퍼를 아래로 돌려 수직으로 (lying_options),
         wall_drop: 수직 그대로 벽 위에서 (상자 안 자리가 없을 때). 자리 위 운반 높이 = 테두리 · 안 물건 위로 쥔 물건 ·
         그리퍼가 내려온 만큼 + carry_clearance."""
-        self.last_contact = []
+        self.last_contact, self.failures = [], {}
+        bag.place_failures = self.failures
         scene = self.scene(bag, item, held)
         scene.open(getattr(held, 'grip_width', held.face_width)/1000)
         grid = bag.height_grid()
@@ -514,44 +517,62 @@ class PlacePlanner:
             hang = held_sides(item, held.face_width)[1]/2-held.center_offset
         else:
             options, hang = release_options(self.c, bag, spot, item, held), max(held.grasp_height, self.c.gripper_below)
-        candidates = []
+        valid_options = []
         for drop, pose in options:
             if box_mode(self.c) and not self.hand_fits(pose, held_release_width(self.c, item, held),
                                                      getattr(held, 'grip_width', held.face_width)):
+                self.failures['release_wall'] = self.failures.get('release_wall', 0)+1
                 continue
-            high = pose.copy()
-            high[2] = max(pose[2]+self.c.approach, top+max(hang, 0.)+self.c.carry_clearance)
-            camera = pose_matrix(*high)
-            camera[:3, 3] /= 1000
-            solutions = self.solutions(camera @ self.geometry.gripper_camera, start)
-            # Different release directions compete on actual joint travel, not the first successful IK.
-            for q in solutions:
-                candidates.append((float(abs(q-start).sum())+drop/100., drop, pose, q))
-        best, best_cost = None, float('inf')
-        for lower_cost, drop, pose, q in sorted(candidates, key=lambda row: row[0]):
-            if lower_cost >= best_cost:
+            valid_options.append((drop, pose))
+        best, best_cost, tested = None, float('inf'), set()
+        # 기본 높이가 불가능할 때만 낮춰 재시도합니다. 테두리·쥔 물체 아래 carry_clearance와 실제 충돌 검사는 유지합니다.
+        for clearance in dict.fromkeys((self.c.approach, min(self.c.approach, self.c.carry_clearance))):
+            candidates = []
+            for drop, pose in valid_options:
+                high = pose.copy()
+                high[2] = max(pose[2]+clearance, top+max(hang, 0.)+self.c.carry_clearance)
+                key = tuple(np.round(pose, 5)), tuple(np.round(high, 5))
+                if key in tested:
+                    continue
+                tested.add(key)
+                camera = pose_matrix(*high)
+                camera[:3, 3] /= 1000
+                solutions = self.solutions(camera @ self.geometry.gripper_camera, start)
+                if not solutions:
+                    self.failures['approach_ik'] = self.failures.get('approach_ik', 0)+1
+                for q in solutions:
+                    candidates.append((float(abs(q-start).sum())+drop/100., drop, pose, q))
+            for lower_cost, drop, pose, q in sorted(candidates, key=lambda row: row[0]):
+                if lower_cost >= best_cost:
+                    break
+                # 밀어 넣는 수직 구간은 기존 정책대로 IK만 확인합니다.
+                descent = self.line(q, pose)
+                if descent is None:
+                    self.failures['descent_ik'] = self.failures.get('descent_ik', 0)+1
+                    continue
+                transfer = self.transit(scene, start, q, carrying=True)
+                if transfer is None or not self.checked(scene, transfer, carrying=True):
+                    self.failures['carry_path'] = self.failures.get('carry_path', 0)+1
+                    continue
+                release = pose_matrix(*pose)
+                release[:3, 3] /= 1000
+                after = self.scene(bag, item, held, placed_pose=release)
+                after.open(held_release_width(self.c, item, held)/1000)
+                if not self.checked(after, transfer[::-1], placed=True):
+                    self.failures['return_path'] = self.failures.get('return_path', 0)+1
+                    continue
+                cost = float(abs(np.diff(transfer, axis=0)).sum()+abs(np.diff(descent, axis=0)).sum())+drop/100.
+                if cost < best_cost:
+                    best_cost = cost
+                    best = SimpleNamespace(drop=drop, pose=pose, transfer=transfer, descent=descent, mode=mode)
+            if best is not None:
                 break
-            # The vertical push into the bag (and the same line back up) is not collision checked; only the
-            # transfer to the pose above the spot keeps clear of the bag and its contents.
-            descent = self.line(q, pose)
-            if descent is None:
-                continue
-            transfer = self.transit(scene, start, q, carrying=True)
-            if transfer is None or not self.checked(scene, transfer, carrying=True):
-                continue
-            release = pose_matrix(*pose)
-            release[:3, 3] /= 1000
-            after = self.scene(bag, item, held, placed_pose=release)
-            after.open(held_release_width(self.c, item, held)/1000)
-            if not self.checked(after, transfer[::-1], placed=True):
-                continue
-            cost = float(abs(np.diff(transfer, axis=0)).sum()+abs(np.diff(descent, axis=0)).sum())+drop/100.
-            if cost < best_cost:
-                best_cost = cost
-                best = SimpleNamespace(drop=drop, pose=pose, transfer=transfer, descent=descent, mode=mode)
         if best is not None:
             self.last_contact = []
         return best
+
+    def failure_summary(self):
+        return ', '.join(f'{reason}={count}' for reason, count in self.failures.items()) or 'no feasible candidate'
 
     def execute(self, robot, path, speed=1.):
         """Keep the checked joint interpolation; do not ask controller IK to choose another branch."""
@@ -686,8 +707,9 @@ class Place:
                         break
                 blocked = self.blocked
                 if found is None and blocked is not None:
-                    raise ValueError(f'No collision-free place path for {request.product_id} at '
-                                     f'({blocked.x:.0f}, {blocked.y:.0f}): {self.planner.last_contact[:1]}')
+                    raise ValueError(f'No feasible place path for {request.product_id} at '
+                                     f'({blocked.x:.0f}, {blocked.y:.0f}): {self.planner.failure_summary()}; '
+                                     f'contacts={self.planner.last_contact[:1]}')
                 response.success = found is not None
                 if found is None:
                     response.message = f'No room in the bag for {request.product_id}'
@@ -728,8 +750,8 @@ class Place:
             if plan.moves:
                 bag, spot = self.make_room(bag, plan, item, shape, mode)
                 if self.reachable(bag, spot, item, mode=mode) is None:
-                    raise ValueError(f'No collision-free place path for {item.pid} at ({spot.x:.0f}, {spot.y:.0f}) '
-                                     'after making room')
+                    raise ValueError(f'No feasible place path for {item.pid} at ({spot.x:.0f}, {spot.y:.0f}) '
+                                     f'after making room: {self.planner.failure_summary()}')
             return bag, spot
         return None
 
@@ -977,7 +999,7 @@ class Place:
                 self.robot.validate_model(self.planner.tf, joints, self.robot.pose())
                 plan = self.reachable(bag, spot, item, held, joints, mode)
                 if plan is None:
-                    response.message = f'No collision-free place path for {pid}'
+                    response.message = f'No feasible place path for {pid}: {self.planner.failure_summary()}'
                     print(f'{response.message}: {self.planner.last_contact[:1]}', flush=True)
                     self.record_place(request, bag, item, spot, mode, 'no_path', shape=shape)
                     return response

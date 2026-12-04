@@ -1,6 +1,6 @@
 """ROS flow: upper-category scan/approach -> individual selection -> centered observation -> checked grasp.
 SAM3 fine detection uses --coarse-backend dino-reference (default), dino-clip or sam3 for category scan/routing.
---coarse-backend direct and worker ordered picks keep the direct SAM3 whole-frame/frontal pick flow.
+--coarse-backend direct retains the direct SAM3 whole-frame/frontal pick flow.
 
 --scan keeps detection-only observation; --grasp plans and re-observes; --pick executes once.
 """
@@ -156,8 +156,15 @@ class GraspDetector(ObjectDetector):
                 payload = self.pipeline.payload(result, depth, intrinsics, pose)
                 payload.update(ready=False, state=self.state)
             elif self.state == 'select':
-                points, corners, scores = self.pipeline.select_category()
-                self.pipeline.set_region(points, self.pipeline.geometry.base_camera(pose))
+                category = getattr(self, 'pick_category', None)
+                points, corners, scores = (self.pipeline.select_category(category) if category is not None
+                                           else self.pipeline.select_category())
+                base_camera = self.pipeline.geometry.base_camera(pose)
+                if category is not None:
+                    from vision_project.perception import category_region
+                    self.pipeline.region = category_region(corners, base_camera[:3, 2])
+                else:
+                    self.pipeline.set_region(points, base_camera)
                 self.publish(bgr, empty_payload('approaching_category'))
                 validator = None
                 if self.engine is not None:
@@ -509,12 +516,15 @@ class GraspDetector(ObjectDetector):
         before = self.robot.pose()
         print(f'Pick {phase}: TCP {np.round(before[:3], 1).tolist()} -> {np.round(target[:3], 1).tolist()} mm; '
               f'{len(path)} joint waypoints', flush=True)
+        print(f'Pick {phase}: target joints {np.round(np.degrees(path[-1]), 2).tolist()} deg', flush=True)
         self.robot.move_path(path, speed)
         actual = self.robot.pose()
+        actual_joints = self.robot.joints()
         position_error = float(np.max(np.abs(np.asarray(actual[:3])-target[:3])))
-        joint_error = float(np.max(np.abs(self.robot.joints()-np.degrees(path[-1]))))
+        joint_error = float(np.max(np.abs(actual_joints-np.degrees(path[-1]))))
         print(f'Pick {phase}: actual TCP {np.round(actual[:3], 1).tolist()} mm; '
               f'position error {position_error:.1f} mm, joint error {joint_error:.2f} deg', flush=True)
+        print(f'Pick {phase}: actual joints {np.round(actual_joints, 2).tolist()} deg', flush=True)
         if not np.isfinite([position_error, joint_error]).all() or position_error > 3. or joint_error > 1.:
             raise RuntimeError(f'Pick {phase} did not reach its target: {position_error:.1f} mm / '
                                f'{joint_error:.2f} deg; not advancing the grasp sequence')
