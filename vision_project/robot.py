@@ -6,6 +6,7 @@ from functools import lru_cache
 from threading import Condition, Thread
 
 from vision_project.model_loader import package_resource
+from vision_project.motion_gate import PickRestart
 
 import numpy as np
 
@@ -315,9 +316,9 @@ class ObservationRobot:
         if mode != 1:
             self.set_mode(1)
 
-    def call(self, name, request, timeout=3.):
+    def call(self, name, request, timeout=3., pick_generation=None):
         if name.startswith('motion/move_') and name != 'motion/move_stop':
-            with self.gate.command():
+            with self.gate.command(pick_generation):
                 return self.controller_call(name, request, timeout)
         return self.controller_call(name, request, timeout)
 
@@ -363,31 +364,43 @@ class ObservationRobot:
             self.call('motion/move_line', request, timeout=self.motion_timeout)
         self.reached(pose, REACHED)
 
-    def interruptible_motion(self, name, request, target=None):
+    def interruptible_motion(self, name, request, target=None, pick_generation=None):
         """컨트롤러 콜백을 점유하지 않고, pause/resume을 허용하면서 같은 이동의 완료를 기다립니다."""
+        if pick_generation is None and self.gate.phase == 'pick':
+            pick_generation = self.gate.pick_generation
         self.gate.wait()
+        self.gate.check_pick_generation(pick_generation)
         request.sync_type = 1
         started = self.gate.clock()
         moving, idle_since = False, None
         try:
-            response = self.call(name, request)
+            response = self.call(name, request, pick_generation=pick_generation)
             while True:
                 self.gate.wait()
+                self.gate.check_pick_generation(pick_generation)
                 status = self.call('motion/check_motion', self.srv.CheckMotion.Request()).status
                 self.gate.wait()  # 조회 중 pause가 발생했으면 완료로 오인하지 않습니다.
+                self.gate.check_pick_generation(pick_generation)
                 elapsed = self.gate.clock()-started
                 moving = moving or status != 0
                 idle_since = (elapsed if idle_since is None else idle_since) if status == 0 else None
                 # pause 응답과 emergency 상태 메시지의 수신 순서가 달라도 정지를 완료로 오인하지 않습니다.
                 if idle_since is not None and elapsed-idle_since >= .15 and (moving or elapsed >= .5):
-                    if target is not None and np.max(np.abs(self.joints()-target)) > 1.:
+                    error = 0. if target is None else np.max(np.abs(self.joints()-target))
+                    self.gate.check_pick_generation(pick_generation)
+                    if error > 1.:
                         raise RuntimeError(f'{name} stopped before its joint target; not advancing')
                     self.gate.wait()
+                    self.gate.check_pick_generation(pick_generation)
                     return response
                 if elapsed >= self.motion_timeout:
                     raise TimeoutError(f'Controller motion timed out: {name}')
                 time.sleep(.02)
+        except PickRestart:
+            # 취소된 이전 집기 호출이 새 복귀 이동에 stop을 보내지 않도록 그대로 전달합니다.
+            raise
         except BaseException:
+            self.gate.check_pick_generation(pick_generation)
             self.stop_motion()
             raise
 
@@ -452,6 +465,7 @@ class ObservationRobot:
 
     def start_spline(self, radians, speed=1.):
         """One controller spline; the returned future completes at the end while RGB-D processing continues."""
+        generation = self.gate.pick_generation if self.gate.phase == 'pick' else None
         from std_msgs.msg import Float64MultiArray
         path = np.asarray(radians, float).reshape(-1, 6)
         if not 2 <= len(path) <= 100 or not np.isfinite(path).all():
@@ -472,7 +486,7 @@ class ObservationRobot:
             def execute():
                 try:
                     completed.set_result(self.interruptible_motion('motion/move_spline_joint', request,
-                                                                   np.degrees(path[-1])))
+                                                                   np.degrees(path[-1]), generation))
                 except BaseException as error:
                     completed.set_exception(error)
             Thread(target=execute, name='interruptible-spline', daemon=True).start()

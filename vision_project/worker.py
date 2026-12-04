@@ -33,7 +33,8 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from vision_project.detection import GraspDetector, parse_args
 from vision_project.inventory_check import InventoryCheck
 from vision_project.model_loader import package_resource, products
-from vision_project.perception import create_parser
+from vision_project.motion_gate import PickRestart
+from vision_project.perception import create_parser, empty_payload
 from vision_project.robot import HOME_J, SCAN_J, home_lift
 
 
@@ -270,6 +271,12 @@ class Worker(InventoryCheck, GraspDetector):
                         state=self.state, category=(getattr(self, 'visit', None) or {}).get('category', '')))
                 return overlay, status
             return self.order_step(job, frame)
+        except PickRestart:
+            self.robot.gate.accept_restart()
+            pid = job.goal.product_ids[job.index]
+            self.start_item(self.products[pid]['sam3_prompts'][0], self.products[pid]['category'], recovering=True)
+            self.feedback(job, 'replanning_after_hand')
+            return frame[0], 'Pick invalidated by hand; waiting for a fresh scene before returning to SCAN_J'
         except Exception as error:
             print(f'Worker {job.kind} failed: {error}', flush=True)
             if job.kind == 'inventory':
@@ -278,6 +285,13 @@ class Worker(InventoryCheck, GraspDetector):
 
     def order_step(self, job, frame):
         bgr, ids = frame[0], list(job.goal.product_ids)
+        if self.state == 'pick_recovery':
+            try:
+                self.recover_pick(job)
+            except Exception as error:
+                return bgr, self.complete(job, success=False, holding=True,
+                    message=f'Pick rescan recovery blocked (empty gripper); robot left stopped: {error}')
+            return bgr, 'Returned to SCAN_J; detecting the same product again from a fresh frame'
         if self.state == 'order_next':
             job.cancel = job.cancel or job.handle.is_cancel_requested  # 취소는 상품 사이에서만
             if job.cancel or job.index >= len(ids):
@@ -291,6 +305,7 @@ class Worker(InventoryCheck, GraspDetector):
             if pid not in self.products:
                 return bgr, self.skip(job, 'not a robot product')
             self.feedback(job, 'preparing_place')
+            self.robot.gate.set_phase('place')
             print(f'Pick {pid}: preparing basket space before category detection', flush=True)
             reply = self.call(self.prepare_client, self.PreparePlace.Request(
                 order_id=job.goal.order_id, product_id=pid, new_bag=job.goal.new_bag and not job.prepared),
@@ -388,16 +403,39 @@ class Worker(InventoryCheck, GraspDetector):
             time.sleep(interval)
         return False
 
-    def start_item(self, prompt, category=None):
+    def start_item(self, prompt, category=None, recovering=False):
         self.far, self.plans, self.selected, self.plan_joints = None, [], None, None
         self.target_views, self.target_label, self.focus_view = [], None, None
         self.grasp_recording = None
         self.pick_category = category
         self.pipeline.parent, self.pipeline.region, self.pipeline.tracks = None, None, []
         self.pipeline.set_instruction(prompt)
-        self.state = 'to_scan'
+        if self.engine is not None:
+            self.engine.predictions = {}
+        self.state = 'pick_recovery' if recovering else 'to_scan'
+        self.result = empty_payload(self.state)
+        self.robot.gate.set_phase('recovering' if recovering else 'pick', int(self.job.goal.order_id))
+
+    def recover_pick(self, job):
+        """새 깊이 영상과 현재 관절값으로 SCAN 복귀를 확인하며, 기존 상품 좌표·진입 경로는 쓰지 않습니다."""
+        if self.gripper_closed:
+            raise RuntimeError('Gripper closure has started; automatic pick restart is forbidden')
+        after = self.node.get_clock().now().nanoseconds+int(self.args.settle*1e9)
+        _, _, depth = self.fresh_frame(after)
+        intrinsics, pose = self.camera_intrinsics(), self.robot.pose()
+        joints = np.radians(self.robot.joints())
+        self.robot.validate_model(self.engine.tf, joints, pose)
+        self.engine.configure(intrinsics, depth.shape, self.pipeline)
+        clear = self.engine.observation_validator([depth], intrinsics, pose, joints)
+        if not clear(np.radians(SCAN_J)):
+            raise RuntimeError('No collision-free return to SCAN_J in the freshly measured scene')
+        self.robot.move(SCAN_J)
+        pid = job.goal.product_ids[job.index]
+        self.start_item(self.products[pid]['sam3_prompts'][0], self.products[pid]['category'])
+        self.settle_after_motion('fine' if self.direct else 'scan')
 
     def place(self, job, pid):
+        self.robot.gate.set_phase('place')
         self.feedback(job, 'placing')
         self.robot.move(np.degrees(home_lift(self.engine.tf)[-1]))  # carry start: HOME_J + 150 mm, not HOME_J
         request = self.held(job, pid)
@@ -461,6 +499,7 @@ class Worker(InventoryCheck, GraspDetector):
             total=len(ids), picked=list(job.picked)))
 
     def complete(self, job, **result):
+        self.robot.gate.set_phase('idle')
         holding = result.get('holding', False)
         if job.kind == 'order':
             result = dict(result, picked=job.picked, skipped=[p for p, _ in job.skipped],

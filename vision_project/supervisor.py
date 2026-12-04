@@ -88,8 +88,11 @@ class Supervisor:
             ready = all(now-received <= .6 and gate.get('ready') is True for gate, received in participants)
             closed = bool(ready and pause_id and all(gate.get('pause_id') == pause_id and
                           gate.get('gates_closed') and gate.get('timers_frozen') for gate, _ in participants))
+            worker = participants[1][0]
             data = dict(protocol=1, ready=ready, pause_id=pause_id,
-                        gates_closed=closed, timers_frozen=closed)
+                        gates_closed=closed, timers_frozen=closed,
+                        pick_restart_pause_id=worker.get('pick_restart_pause_id'),
+                        pick_restart_order_id=worker.get('order_id'))
         self.emergency_ack.publish(String(data=json.dumps(data)))
 
     def start(self, release=False):

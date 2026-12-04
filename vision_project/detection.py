@@ -20,6 +20,7 @@ from vision_project import calibration
 from vision_project.detect_obj import ObjectDetector
 from vision_project.perception import create_parser, empty_payload
 from vision_project.grasp_recording import GraspRecorder
+from vision_project.motion_gate import PickRestart
 from vision_project.robot import (CameraGeometry, HOME_J, SCAN_J, ObservationRobot,
                                   NORMAL_VELOCITY, NORMAL_ACC, task_pose)
 
@@ -437,6 +438,8 @@ class GraspDetector(ObjectDetector):
                                fused_target_points=len(fusion.cloud().points))
                 self.publish(bgr, payload)
             self.robot.finish_spline(motion)
+        except PickRestart:
+            raise
         except BaseException:
             # A sensor/model failure must never leave a controller motion running in the background.
             if not motion.done():
@@ -531,6 +534,10 @@ class GraspDetector(ObjectDetector):
         if self.rg is None:
             self.rg = RG('rg2', self.args.gripper_ip, self.args.gripper_port)
         with self.robot.gate.command():
+            if hold:
+                # 닫기 명령부터는 실제 파지 여부를 확정할 수 없으므로 집기 재시작 대상에서 제외합니다.
+                self.robot.gate.set_phase('carrying')
+                self.gripper_closed = True
             if width is None:
                 self.rg.close_gripper()
             else:

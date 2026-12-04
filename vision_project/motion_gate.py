@@ -4,9 +4,9 @@ from contextlib import contextmanager
 from threading import Condition
 import time
 
-import rclpy
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import String
+
+class PickRestart(Exception):
+    """컨트롤러의 이전 집기 이동이 취소됐으므로 현재 호출 스택을 벗어나 재검출합니다."""
 
 
 class MotionGate:
@@ -18,7 +18,13 @@ class MotionGate:
         self.since = time.monotonic() if enabled else None
         self.paused_total = 0.
         self.commands = 0
+        self.phase, self.order_id, self.restart_ack = 'idle', None, None
+        # 재검출을 시작한 뒤에도 이전 spline 스레드의 늦은 완료/오류는 폐기합니다.
+        self.pick_generation = 0
         if enabled:
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+            from std_msgs.msg import String
+            self.message_type = String
             qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.subscription = node.create_subscription(String, 'emergency/status', self.receive, qos,
@@ -46,6 +52,10 @@ class MotionGate:
         except (ValueError, TypeError):
             return
         with self.condition:
+            if (self.role == 'worker' and self.phase == 'pick' and status.get('pick_restart_id') and
+                    status.get('pick_restart_id') != self.status.get('pick_restart_id') and
+                    status.get('pick_restart_order_id') == self.order_id):
+                self.pick_generation += 1
             self.status, self.received = status, time.monotonic()
             self.refresh(self.received)
 
@@ -53,8 +63,11 @@ class MotionGate:
         with self.condition:
             self.refresh(time.monotonic())
             data = dict(protocol=1, role=self.role, ready=True, pause_id=self.status.get('pause_id'),
-                        gates_closed=self.blocked and self.commands == 0, timers_frozen=self.blocked)
-        self.publisher.publish(String(data=json.dumps(data)))
+                        gates_closed=self.blocked and self.commands == 0, timers_frozen=self.blocked,
+                        phase=self.phase, order_id=self.order_id,
+                        pick_restart_pause_id=(self.status.get('pause_id') if self.phase == 'pick' and
+                                               self.status.get('hand_interrupted') else None))
+        self.publisher.publish(self.message_type(data=json.dumps(data)))
 
     def clock(self):
         with self.condition:
@@ -71,19 +84,48 @@ class MotionGate:
                 if self.enabled and self.status.get('state') == 'fault':
                     raise RuntimeError(f'Emergency interlock fault: {self.status.get("reason")}')
                 if not self.blocked:
+                    if self.restart_pending():
+                        raise PickRestart('Hand interrupted an uncommitted pick; discard the old plan')
                     return
+                import rclpy
                 if not rclpy.ok():
                     raise RuntimeError('ROS shutdown while waiting for emergency clearance')
                 self.condition.wait(.05)
 
+    def restart_pending(self):
+        return bool(self.role == 'worker' and self.phase == 'pick' and
+                    self.status.get('pick_restart_id') and
+                    self.status.get('pick_restart_id') != self.restart_ack and
+                    self.status.get('pick_restart_order_id') == self.order_id)
+
+    def set_phase(self, phase, order_id=None):
+        with self.condition:
+            self.phase, self.order_id = phase, order_id
+        if self.enabled:
+            self.publish()
+
+    def accept_restart(self):
+        with self.condition:
+            self.restart_ack = self.status.get('pick_restart_id')
+            self.phase = 'recovering'
+        if self.enabled:
+            self.publish()
+
+    def check_pick_generation(self, generation):
+        if generation is not None and generation != self.pick_generation:
+            raise PickRestart('An earlier pick motion was canceled by hand intervention')
+
     @contextmanager
-    def command(self):
+    def command(self, pick_generation=None):
         while True:
             self.wait()
             with self.condition:
                 self.refresh(time.monotonic())
                 if self.blocked:
                     continue
+                self.check_pick_generation(pick_generation)
+                if self.restart_pending():
+                    raise PickRestart('Pick plan invalidated before command dispatch')
                 self.commands += 1
                 break
         try:

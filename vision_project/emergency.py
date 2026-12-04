@@ -17,7 +17,7 @@ mediapipe가 별도로 필요합니다. 모델은 model/hand_skeleton/download_w
 연동 계약 (std_msgs/String JSON):
   /robot_state: 기존 supervisor 상태. job.kind == 'order'일 때 제어합니다.
   /emergency/status: ready, would_pause, block_motion, pause_id, pause_elapsed_s,
-      paused_total_s, distance_mm, reason. supervisor는 작업을 취소하지 않고 paused_safety로 유지해야 합니다.
+      paused_total_s, distance_mm, reason, pick_restart_id. 집기 전 손 개입은 기존 이동을 취소하고 재검출합니다.
   /emergency/supervisor_ack: supervisor가 5 Hz 이상으로 발행해야 하는 확인 메시지:
       {"protocol": 1, "ready": true, "pause_id": null,
        "gates_closed": false, "timers_frozen": false}
@@ -190,6 +190,8 @@ class Emergency(Node):
         self.state, self.reason, self.pending = 'monitoring', 'Starting', None
         self.pause_id, self.pause_job, self.pause_started = None, None, None
         self.pause_confirmed, self.armed_once, self.paused_total = False, False, 0.
+        self.hand_interrupted, self.discard_confirmed, self.discard_at = False, False, 0.
+        self.pick_restart_id, self.pick_restart_order_id = None, None
         self.last_near = False
         self.group = ReentrantCallbackGroup()
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
@@ -205,10 +207,12 @@ class Emergency(Node):
         self.types, self.motion_clients = {}, {}
         # 검증/감시 모드에서는 정지·재개·컨트롤러 상태 조회 클라이언트를 만들지 않습니다.
         if args.control:
-            from dsr_msgs2.srv import GetRobotState, MovePause, MoveResume, MoveStop
-            self.types = dict(pause=MovePause, resume=MoveResume, stop=MoveStop, check=GetRobotState)
+            from dsr_msgs2.srv import CheckMotion, GetRobotState, MovePause, MoveResume, MoveStop
+            self.types = dict(pause=MovePause, resume=MoveResume, stop=MoveStop, check=GetRobotState,
+                              discard=MoveStop, idle=CheckMotion)
             paths = dict(pause='motion/move_pause', resume='motion/move_resume',
-                         stop='motion/move_stop', check='system/get_robot_state')
+                         stop='motion/move_stop', check='system/get_robot_state',
+                         discard='motion/move_stop', idle='motion/check_motion')
             self.motion_clients = {name: self.create_client(self.types[name], args.robot_namespace.rstrip('/')+'/'+path,
                                    callback_group=self.group) for name, path in paths.items()}
         self.timer = self.create_timer(.05, self.tick, callback_group=self.group)
@@ -305,7 +309,8 @@ class Emergency(Node):
         if not self.args.control:
             self.get_logger().info(f'Controller request suppressed in monitoring mode: {kind}')
             return
-        request = self.types[kind].Request(stop_mode=1) if kind == 'stop' else self.types[kind].Request()
+        request = (self.types[kind].Request(stop_mode=1 if kind == 'stop' else 2)
+                   if kind in ('stop', 'discard') else self.types[kind].Request())
         self.pending = kind, self.motion_clients[kind].call_async(request), time.monotonic()
 
     def fault(self, reason):
@@ -315,7 +320,13 @@ class Emergency(Node):
         if self.args.control and self.pause_id and self.motion_clients['stop'].service_is_ready():
             self.request('stop')
 
-    def poll(self, safe_to_resume, resume_clear):
+    def finish_pause(self):
+        self.paused_total += time.monotonic()-self.pause_started
+        self.pause_id, self.pause_job, self.pause_started = None, None, None
+        self.pause_confirmed, self.hand_interrupted, self.discard_confirmed = False, False, False
+        self.state, self.reason = 'running', 'Motion clearance restored'
+
+    def poll(self, safe_to_resume, resume_clear, restart_pick):
         if self.pending is None:
             return
         kind, future, started = self.pending
@@ -334,16 +345,25 @@ class Emergency(Node):
                 if reply.robot_state not in (1, 2):
                     raise RuntimeError(f'Resume forbidden in robot state {reply.robot_state}')
                 if safe_to_resume:
-                    self.state = 'resuming'
-                    self.request('resume')
+                    if restart_pick:
+                        self.discard_at = time.monotonic()
+                        self.request('discard')
+                    else:
+                        self.state = 'resuming'
+                        self.request('resume')
+            elif kind == 'discard':
+                self.discard_confirmed = True
+                self.pick_restart_id, self.pick_restart_order_id = self.pause_id, self.pause_job[1]
+            elif kind == 'idle':
+                if reply.status == 0 and safe_to_resume:
+                    self.finish_pause()
+                elif reply.status != 0 and time.monotonic()-self.discard_at > self.args.rpc_timeout:
+                    raise RuntimeError('Canceled pick motion did not become idle')
             elif kind == 'resume':
                 # 재개 RPC 직후 관절이 움직이는 것은 정상이며 정지 확인을 다시 요구하지 않습니다.
                 if not resume_clear:
                     raise RuntimeError('Safety condition changed while resume was pending')
-                self.paused_total += time.monotonic()-self.pause_started
-                self.pause_id, self.pause_job, self.pause_started = None, None, None
-                self.pause_confirmed = False
-                self.state, self.reason = 'running', 'Motion resumed'
+                self.finish_pause()
         except Exception as error:
             if kind == 'stop':
                 self.reason += f'; stop acknowledgement failed: {error}'
@@ -399,17 +419,24 @@ class Emergency(Node):
             allowed_state = self.supervisor.get('state') in ('busy', 'pausing', 'paused_safety', 'resuming')
             resume_clear = bool(same_job and allowed_state and clear_stable and gates and services)
             safe_to_resume = bool(resume_clear and stopped)
+            if self.pause_id and reading.hands:
+                self.hand_interrupted = True
+            restart_pick = bool(self.pause_id and self.hand_interrupted and gates and
+                                self.ack.get('pick_restart_pause_id') == self.pause_id and
+                                self.ack.get('pick_restart_order_id') == job.get('order_id'))
             if self.state != 'fault':
                 if self.pause_id and supervisor_fresh and (not same_job or not allowed_state):
                     self.fault('Supervisor job/state changed while paused; automatic resume is forbidden')
                 elif self.state == 'resuming' and (not healthy or near):
                     self.fault('Hand returned or perception failed while resume was pending')
-            self.poll(safe_to_resume, resume_clear)
+            self.poll(safe_to_resume, resume_clear, restart_pick)
             hazard = near or not healthy or not supervisor_fresh or not integration
             if self.state != 'fault' and self.args.control and self.armed_once:
                 if active and hazard and self.pause_id is None:
                     self.pause_id, self.pause_job, self.pause_started = uuid4().hex, job_key, now
                     self.pause_confirmed, self.state = False, 'pausing'
+                    self.hand_interrupted = bool(near or reading.hands)
+                    self.discard_confirmed = False
                     self.reason = 'Hand within stop distance' if near else 'Perception or integration heartbeat unavailable'
                     distance_text = 'unavailable' if reading.distance is None else f'{reading.distance*1000:.1f} mm'
                     self.get_logger().warning(f'Pausing pickplace: {self.reason}; distance={distance_text}, '
@@ -423,10 +450,13 @@ class Emergency(Node):
                         self.state = 'paused_safety'
                     if self.state == 'paused_safety' and safe_to_resume and self.pending is None:
                         self.reason = 'Safety clearance confirmed; checking controller state'
-                        self.request('check')
+                        self.request('idle' if self.discard_confirmed else 'check')
                 elif (self.state == 'pausing' and self.pause_confirmed and
                       now-self.pause_started > self.args.rpc_timeout):
                     self.fault('Robot did not stop after pause acknowledgement')
+                if (self.discard_confirmed and not stopped and
+                        now-self.discard_at > self.args.rpc_timeout and self.state != 'fault'):
+                    self.fault('Robot did not stop after canceling the interrupted pick')
             if not self.pause_id and self.state != 'fault':
                 self.state = 'monitoring' if not self.args.control else ('running' if ready else 'not_armed')
                 self.reason = reading.reason if healthy else 'RGB-D, depth, inference or joint states unavailable'
@@ -440,6 +470,8 @@ class Emergency(Node):
                         order_id=job.get('order_id'), would_pause=bool(active and (near or not healthy)),
                         block_motion=bool(self.args.control and (self.pause_id or self.state == 'fault' or (active and not ready))),
                         pause_id=self.pause_id, pause_elapsed_s=elapsed, paused_total_s=self.paused_total+elapsed,
+                        hand_interrupted=self.hand_interrupted, pick_restart_id=self.pick_restart_id,
+                        pick_restart_order_id=self.pick_restart_order_id,
                         distance_mm=None if reading.distance is None else reading.distance*1000,
                         hands_mm={key: None if value is None else value*1000 for key, value in reading.hands.items()},
                         awaiting_retreat=sorted(self.need_retreat), closest_body=reading.closest_body,
