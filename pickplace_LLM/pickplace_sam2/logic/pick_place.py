@@ -675,9 +675,8 @@ class PickPlace:
         pose = [spot.x, spot.y, release_z] + config.BASKET_CENTER[3:]
         if self.held_oriented:
             pose = turn_to(pose, config.BASKET_YAW + (0.0 if spot.rotated else 90.0))
-        self.arm.place(pose, slow=item.fragile)
-        self.placed.append(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + height,
-                                  item.weight, item.fragile))
+        self._arm_place(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + height,
+                               item.weight, item.fragile), pose, slow=item.fragile)
 
     def _place_top_box(self, pid, item, spot, height):
         """위에서 쥔 상품을 단단한 상자에: 벽 위 높이로 옮겨 수직으로 내려가, 조금만 벌려 놓고, 수직으로 올라옴"""
@@ -689,8 +688,36 @@ class PickPlace:
         pose, above, width = got
         print(f"    [basket] {self.info.get(pid, {}).get('name', pid)} 을(를) 상자 ({spot.x:.0f}, {spot.y:.0f}) 에 수직으로 놓습니다 "
               f"(벽까지 손 {box_walls.hand_gap(box_walls.pose_T(pose), width):.0f}mm, {width:.0f}mm 만 벌림)")
-        self.arm.place(pose, slow=item.fragile, above_z=above, joint_approach=True, via_z=above + 20.0, release_width=width)
-        self.placed.append(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + height, item.weight, item.fragile))
+        self._arm_place(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + height, item.weight, item.fragile),
+                        pose, slow=item.fragile, above_z=above, joint_approach=True, via_z=above + 20.0, release_width=width)
+
+    # ------------------------------------------------------------ 손 감지로 멈췄다 이어 하기 (robot_server --hand-guard)
+    HELD_KEYS = ("reserved_spot", "reserved_mode", "box_spot", "held_height", "held_oriented", "held_front",
+                 "held_grasp_h", "held_dir")
+
+    def held_snapshot(self):
+        """놓기 직전 상태 — _place_in_basket 은 시작하자마자 reserved_spot · held_* 를 지우므로, 놓다가 멈추면 이것으로 되돌림"""
+        return {k: getattr(self, k) for k in self.HELD_KEYS}
+
+    def restore_held(self, snap):
+        for k, v in (snap or {}).items():
+            setattr(self, k, v)
+
+    def clear_held(self):
+        self.reserved_spot, self.reserved_mode, self.box_spot = None, "top", None
+        self.held_height, self.held_oriented, self.held_front = None, False, False
+        self.held_grasp_h = self.held_dir = None
+
+    def _arm_place(self, rec, *args, **kw):
+        """arm.place 후 봉투 기록 — 놓은 뒤 올라오다 손 감지로 멈춰도 (이미 봉투 안) 기록은 남김"""
+        from robot.robot_arm import HumanIntrusion
+        try:
+            self.arm.place(*args, **kw)
+        except HumanIntrusion as e:
+            if e.phase.get("released"):
+                self.placed.append(rec)
+            raise
+        self.placed.append(rec)
 
     def _via_z(self, below_tcp):
         """봉투로 옮길 때 관절 보간으로 가는 '자리 바로 위' 높이:
@@ -715,11 +742,11 @@ class PickPlace:
             rel = front_grasp.lying_release(spot, lying, self.basket_map)
             print(f"    [basket] {name} 을(를) 그리퍼를 아래로 돌려 눕혀서, 받침면 위 {config.FRONT_RELEASE_CLEARANCE:.0f}mm 에 놓습니다 "
                   f"({spot.x:.0f}, {spot.y:.0f}, 캔 축 = 봉투 {'세로' if spot.rotated else '가로'})")
-            self.arm.place(rel.pose, slow=item.fragile, above_z=rel.above_z, joint_approach=True,
-                           via_z=self._via_z(lying.height / 2))
+            self._arm_place(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + lying.height,
+                                   item.weight, item.fragile, stackable=False),
+                            rel.pose, slow=item.fragile, above_z=rel.above_z, joint_approach=True,
+                            via_z=self._via_z(lying.height / 2))
             self.held_front = False
-            self.placed.append(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + lying.height,
-                                      item.weight, item.fragile, stackable=False))
             return
         rel = front_grasp.bag_release(spot, item, self.basket_map, grasp_h=self.held_grasp_h, prefer_dir=self.held_dir)
         if rel.inside:
@@ -729,13 +756,13 @@ class PickPlace:
             print(f"    [basket] ⚠️ {name}: 그리퍼가 봉투 입구 아래로 못 들어갑니다 — {rel.why}\n"
                   f"             → 입구에 걸리지 않게 그리퍼 바닥을 테두리 위 {config.RIM_MARGIN:.0f}mm 에 두고 놓습니다 "
                   f"(받침면 위 {config.FRONT_RELEASE_CLEARANCE + rel.drop:.0f}mm 에서 떨어뜨림)")
-        self.arm.place(rel.pose, slow=item.fragile, above_z=rel.above_z, joint_approach=True,
-                       via_z=self._via_z(item.height / 2))
+        self._arm_place(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + item.height,
+                               item.weight, item.fragile),
+                        rel.pose, slow=item.fragile, above_z=rel.above_z, joint_approach=True,
+                        via_z=self._via_z(item.height / 2))
         self.held_front = False
         self.held_grasp_h = None
         self.held_dir = None
-        self.placed.append(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + item.height,
-                                  item.weight, item.fragile))
 
     def _place_front_box(self, pid, item, spot, mode, name):
         """정면으로 쥔 캔 · 컵라면을 단단한 상자에: 손을 수직으로 세워 눕혀 놓음"""
@@ -748,10 +775,10 @@ class PickPlace:
         pose, above, width = got
         print(f"    [basket] {name} 을(를) 손을 수직으로 세워 눕혀 놓습니다 ({spot.x:.0f}, {spot.y:.0f}) "
               f"(벽까지 손 {box_walls.hand_gap(box_walls.pose_T(pose), width):.0f}mm, {width:.0f}mm 만 벌림)")
-        self.arm.place(pose, slow=item.fragile, above_z=above, joint_approach=True, via_z=above + 20.0, release_width=width)
+        self._arm_place(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + lying.height,
+                               item.weight, item.fragile, stackable=False),
+                        pose, slow=item.fragile, above_z=above, joint_approach=True, via_z=above + 20.0, release_width=width)
         self.held_front, self.held_grasp_h, self.held_dir = False, None, None
-        self.placed.append(Placed(item.pid, spot.x, spot.y, spot.du, spot.dv, spot.base, spot.base + lying.height,
-                                  item.weight, item.fragile, stackable=False))
 
     # ------------------------------------------------------------ 봉투 빈자리 · 쌓기 · 정리
     def scan_basket(self):

@@ -11,3 +11,8 @@ data/realsense_check.jpg
 
 # 갤러리 특징 파일 — 사진(data/gallery/<상품 id>/*.jpg)으로 각자 PC 에서 다시 만듦 (인식기가 시작할 때 자동)
 data/gallery/embeddings.npz
+
+# 손 감지 (hand_check.py) — 확인 그림 · 저장 사진, MediaPipe 손 모델 파일 (각자 받음)
+data/hand_check.jpg
+data/hand_check/
+data/hand_landmarker.task

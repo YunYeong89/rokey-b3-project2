@@ -8,6 +8,7 @@
 좌표 · 자세는 두산과 같은 posx [x, y, z (mm), rx, ry, rz (ZYZ deg)].
 움직임은 실제 속도 (movej VELOCITY deg/s, movel VELOCITY mm/s) 를 speed 배 빠르게. 매 단계 역기구학이 안 풀리면
 실제 로봇처럼 MotionError (작업 범위 밖 · 특이점).
+손 감지 (arm.safety): 움직이는 스텝(30Hz)마다 확인 → 켜지면 그 자리에서 멈추고 HumanIntrusion (실제 팔의 move_stop 대신).
 """
 import math
 import threading
@@ -183,6 +184,9 @@ class SimArm(DoosanArm):
     def current_posj(self):
         return list(self.q)
 
+    def is_holding(self, assumed):
+        return self.held is not None
+
     def finger_angle(self):
         """그리퍼 폭 (mm) → rg2_finger_joint (rad)"""
         lo, hi = FINGER_RANGE
@@ -207,7 +211,9 @@ class SimArm(DoosanArm):
         delta = np.array(target) - start
         duration = float(np.max(np.abs(delta))) / vel / self.speed
         steps = max(int(duration * self.hz), 1)
+        self._check_safety()
         for k in range(1, steps + 1):
+            self._check_safety()                                            # 손 감지 → 그 자리에서 멈춤
             s = k / steps
             s = s * s * (3 - 2 * s)                                         # 부드럽게 출발 · 정지
             self.q = list(start + delta * s)
@@ -239,7 +245,9 @@ class SimArm(DoosanArm):
                 raise MotionError(f"목표 {[round(v, 1) for v in pose]} 에 직선으로 갈 수 없음 (가상: {s * 100:.0f}% 지점, 특이점 · 작업 범위)")
             q = list(nq)
             path.append(q)
+        self._check_safety()
         for q in path:                                                      # 다 풀린 뒤에 움직임 (중간에 멈추지 않게)
+            self._check_safety()                                            # 손 감지 → 그 자리에서 멈춤
             self.q = q
             self._emit()
             self._sleep(duration / len(path))

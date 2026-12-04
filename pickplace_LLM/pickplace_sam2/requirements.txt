@@ -7,3 +7,4 @@ pillow
 torch                    # GPU 가 있으면 CUDA 판으로 (pytorch.org)
 transformers>=5.0        # Sam2Model / DINOv3 가 들어 있는 버전 (이 PC: 5.24.1 에서 확인)
 pymodbus>=3.6            # 실제 RG2 를 Modbus 로 직접 쓸 때 (--gripper modbus)
+mediapipe==1.3.0         # 손 감지 (hand_guard_node.py) — pip install --no-deps 로 (numpy 2 · opencv-contrib 안 끌어오게, README 15절)
