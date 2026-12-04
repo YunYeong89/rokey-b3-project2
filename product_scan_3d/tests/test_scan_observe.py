@@ -315,14 +315,87 @@ def test_down_needs_a_measured_up_first(tmp_path, urdf, model, scan_config):
     assert robot.sent == []
 
 
-def test_real_mode_refuses_measured_plans_before_planning(tmp_path, urdf, model, scan_config):
-    settings, ident = observed(tmp_path, urdf, model, scan_config, cylinder(*CAN))
-    real = replace(settings, mode="real", observe=replace(settings.observe, replay_view=None))
+def real_setup(tmp_path, urdf, model, scan_config, wall, centre=CAN[0]):
+    """Real-mode settings, a catalog with new_can and a real-mode observation."""
+    from product_scan.zone import Found
+
+    (tmp_path / "products.toml").write_text(
+        '[products.new_can]\nname = "새 캔"\nfamily = "can"\nestimated = true\n'
+        '[products.new_can.dimensions_mm]\ndiameter = 66.0\nheight = 124.0\n'
+    )
+    settings = made(tmp_path, urdf, scan_config, mode="real")
+    scan, _ = job(settings, model, wall=wall)
+    found = Found(tuple(centre), 0.124, 0.068, 0.067, 0.066, 0.0, "round", 900)
+    return settings, scan.save_observation(found, 0.0)["observation"]
+
+
+def test_real_mode_plans_then_drives_only_the_approved_plan(tmp_path, urdf, model, scan_config):
+    clock = [1000.0]
+    settings, ident = real_setup(tmp_path, urdf, model, scan_config, lambda: clock[0])
     planner = Planner()
-    scan, robot = job(real, model, planner=planner, system=0)
-    with pytest.raises(JobRefused, match="not approved"):
-        scan.run("new_can", "up", observation=ident)
-    assert robot.sent == [] and planner.calls == []
+    scan, robot = job(settings, model, planner=planner, wall=lambda: clock[0], system=0)
+    states = []
+    first = scan.run("new_can", "up", lambda **f: states.append(f["state"]), observation=ident)
+    assert first["needs_approval"] and not first["success"] and first["at_home"]
+    assert robot.sent == [] and states == ["planning"] and len(planner.calls) == 1
+    run = next((tmp_path / "out/new_can").glob("run-*"))
+    assert (run / "pending_up.json").is_file() and not (run / "measured_up.json").exists()
+
+    for wrong in ("00000000", "nonsense"):
+        with pytest.raises(JobRefused):
+            scan.run("new_can", "up", observation=ident, approved_plan=wrong)
+    assert robot.sent == []
+
+    clock[0] += 60  # the person said "네" a minute later
+    result = scan.run("new_can", "up", observation=ident, approved_plan=first["plan_id"])
+    assert result["success"] and result["at_home"] and result["plan_id"] == first["plan_id"]
+    assert len(planner.calls) == 1  # driven as approved, not planned again
+    assert targets(robot)[-1] == list(HOME)
+    record = json.loads((run / "measured_up.json").read_text())
+    assert record["approved"] == first["plan_id"] and not (run / "pending_up.json").exists()
+    with pytest.raises(JobRefused, match="waiting for approval"):  # used once
+        scan.run("new_can", "up", observation=ident, approved_plan=first["plan_id"])
+
+
+def test_real_mode_late_approval_is_refused(tmp_path, urdf, model, scan_config):
+    clock = [1000.0]
+    settings, ident = real_setup(tmp_path, urdf, model, scan_config, lambda: clock[0])
+    scan, robot = job(settings, model, wall=lambda: clock[0], system=0)
+    first = scan.run("new_can", "up", observation=ident)
+    clock[0] += 301
+    with pytest.raises(JobRefused, match="plan again"):
+        scan.run("new_can", "up", observation=ident, approved_plan=first["plan_id"])
+    assert robot.sent == []
+
+
+def test_real_mode_flip_reuses_the_approved_plan_without_asking(tmp_path, urdf, model, scan_config):
+    from product_scan.zone import Found
+
+    clock = [1000.0]
+    settings, ident = real_setup(tmp_path, urdf, model, scan_config, lambda: clock[0])
+    scan, robot = job(settings, model, wall=lambda: clock[0], system=0)
+    first = scan.run("new_can", "up", observation=ident)
+    scan.run("new_can", "up", observation=ident, approved_plan=first["plan_id"])
+    near = Found((0.405, 0.012), 0.124, 0.068, 0.067, 0.066, 0.0, "round", 900)
+    down = scan.save_observation(near, 0.0)["observation"]
+    result = scan.run("new_can", "down", observation=down)
+    assert result["success"] and result["plan_reused"] and not result.get("needs_approval")
+    far = Found((0.38, -0.02), 0.124, 0.068, 0.067, 0.066, 0.0, "round", 900)
+    (tmp_path / "out/new_can").glob("run-*")
+    run = next((tmp_path / "out/new_can").glob("run-*"))
+    (run / "measured_down.json").unlink()  # pretend the flipped scan is still to come
+    moved = scan.save_observation(far, 0.0)["observation"]
+    again = scan.run("new_can", "down", observation=moved)
+    assert again["needs_approval"] and not again["plan_reused"]
+
+
+def test_real_mode_needs_the_product_in_the_catalog(tmp_path, urdf, model, scan_config):
+    settings, ident = real_setup(tmp_path, urdf, model, scan_config, lambda: 1000.0)
+    planner = Planner()
+    scan, robot = job(settings, model, planner=planner, system=0)
+    with pytest.raises(JobRefused, match="not in the product catalog"):
+        scan.run("other", "up", observation=ident)
+    assert planner.calls == [] and robot.sent == []
 
 
 @pytest.mark.parametrize("ident, now, message", [

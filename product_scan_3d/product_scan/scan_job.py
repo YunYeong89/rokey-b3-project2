@@ -53,6 +53,10 @@ HEIGHT_MARGIN_M = 0.015
 FLIP_HEIGHT_WARN_M = 0.015
 MIN_VIEWS = 5
 OBSERVATION_ID = re.compile(r"obs-\d{8}-\d{6}-[0-9a-f]{4}")
+PLAN_ID = re.compile(r"[0-9a-f]{8}")
+# Real mode: a person approves a measured plan (by voice) within this time after it
+# was made; later, plan again (the object may have been moved meanwhile).
+APPROVE_WITHIN_S = 300.0
 # HOME_J lifted straight up (the pick-and-place HOME_LIFT is 150 mm as well).
 LIFT_M = 0.15
 LIFT_STEP_M = 0.05
@@ -192,6 +196,14 @@ def load_job_settings(path):
 
 class JobRefused(ValueError):
     """Nothing was moved."""
+
+
+class NeedsApproval(Exception):
+    """Real mode: a plan around a measured object is ready; nothing was moved."""
+
+    def __init__(self, plan):
+        super().__init__(f"Plan {plan.id} ready ({len(plan.reached)} views): approve it to scan")
+        self.plan = plan
 
 
 def view_name(view):
@@ -661,19 +673,25 @@ class ScanJob:
         path.write_text(write_scan_config(text, lo, hi, size), encoding="utf-8")
         return path
 
-    def measured_plan(self, product, side, ident, feedback):
-        """(plan, run folder, capture config, record). Refuses before any move."""
-        if self.settings.mode == "real":
-            # A plan made here has not been seen by anyone. Real motion keeps the
-            # rule "only approved plans" until an approval rule is chosen
-            # (docs/supervisor-integration.md, "Real mode").
-            raise JobRefused(
-                "Real mode: plans around a measured object are not approved yet; "
-                "nothing was moved"
-            )
-        found, _ = self.load_observation(ident)
+    def measured_plan(self, product, side, ident, feedback, approved=""):
+        """(plan, run folder, capture config, record). Refuses before any move.
+
+        Real mode: a new plan is not driven. It is saved as pending_<side>.json and
+        NeedsApproval is raised; the same goal with `approved` = that plan id drives
+        it (approval rule A: the person confirms by voice). A flipped scan that
+        reuses the upright plan of the run needs no second approval: that plan id
+        was approved (or driven) already.
+        """
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", product or ""):
             raise JobRefused(f"Not a product id: {product!r}")
+        if approved:
+            return self.approved_plan(product, side, ident, approved)
+        found, _ = self.load_observation(ident)
+        if self.settings.mode == "real":
+            from .catalog import read_catalog
+
+            if product not in read_catalog(self.settings.catalog):
+                raise JobRefused(f"{product} is not in the product catalog")
         folder = measured_run_folder(self.settings.output, product, side)
         self.check_ready(self.drive_for(None))
         record = dict(observation=ident, found=asdict(found), reused=False)
@@ -686,6 +704,8 @@ class ScanJob:
             if shift <= REUSE_SHIFT_M and needed <= up["plan_diameter_m"]:
                 self.log(f"flipped object {shift * 1e3:.0f} mm off: the upright plan is reused")
                 plan = orbit.load_plan(folder / up["plan"])
+                if plan.id != up["plan_id"]:
+                    raise JobRefused("The upright plan changed after it was approved")
                 orbit.verify(plan, self.model)
                 record.update(
                     plan=up["plan"], plan_centre=up["plan_centre"],
@@ -698,18 +718,60 @@ class ScanJob:
                 ESTIMATE_MARGIN_M + (REUSE_SHIFT_M if side == "up" else 0.0)
             )
             feedback(state="planning", done=0, total=0)
-            plan = self.plan_around(found, diameter, folder / f"plan_{side}.json")
+            name = f"plan_{side}.json"
+            if (folder / name).exists():  # an earlier plan nobody approved
+                name = f"plan_{side}-{stamp()}.json"
+            plan = self.plan_around(found, diameter, folder / name)
             record.update(
-                plan=f"plan_{side}.json",
+                plan=name,
                 plan_centre=list(found.centre_xy),
                 plan_diameter_m=diameter,
             )
             # Planning takes minutes: check again that nothing changed meanwhile.
             self.check_ready(self.drive_for(None))
         record["plan_id"] = plan.id
-        config = self.write_config(folder / f"scan_{side}.toml", found)
+        if self.settings.mode == "real" and not record["reused"]:
+            record.update(planned_at=self.wall())
+            (folder / f"pending_{side}.json").write_text(json.dumps(record, indent=2))
+            raise NeedsApproval(plan)
+        return self.start_measured(folder, side, plan, record)
+
+    def start_measured(self, folder, side, plan, record):
+        config = self.write_config(folder / f"scan_{side}.toml", found_from(record["found"]))
         (folder / f"measured_{side}.json").write_text(json.dumps(record, indent=2))
+        (folder / f"pending_{side}.json").unlink(missing_ok=True)
         return plan, folder, config, record
+
+    def approved_plan(self, product, side, ident, approved):
+        """The pending plan `approved` of this product, side and observation."""
+        if not PLAN_ID.fullmatch(approved):
+            raise JobRefused(f"Not a plan id: {approved!r}")
+        if side == "up":
+            base = Path(self.settings.output) / product
+            runs = sorted(
+                p for p in base.glob("run-*")
+                if (p / "pending_up.json").is_file() and not (p / "measured_up.json").exists()
+            )
+        else:
+            run = measured_run_folder(self.settings.output, product, "down")
+            runs = [run] if (run / "pending_down.json").is_file() else []
+        for folder in reversed(runs):
+            record = json.loads((folder / f"pending_{side}.json").read_text())
+            if record["observation"] == ident and record["plan_id"] == approved:
+                break
+        else:
+            raise JobRefused(f"No plan {approved} of {product} {side} is waiting for approval")
+        age = self.wall() - float(record["planned_at"])
+        if not 0 <= age <= APPROVE_WITHIN_S:
+            raise JobRefused(f"Plan {approved} was approved {age:.0f} s after planning: plan again")
+        plan = orbit.load_plan(folder / record["plan"])
+        if plan.id != approved:
+            raise JobRefused(f"The plan file is {plan.id}, not the approved {approved}")
+        orbit.verify(plan, self.model)
+        self.check_ready(self.drive_for(None))
+        self.log(f"plan {approved} approved for {product} {side}")
+        record.update(approved=approved, approved_at=self.wall())
+        return self.start_measured(folder, side, plan, record)
 
     # ------------------------------------------------------------ orbit
     def run(
@@ -719,16 +781,30 @@ class ScanJob:
         feedback=lambda **_: None,
         cancelled=lambda: False,
         observation="",
+        approved_plan="",
     ):
-        """Returns a result dict. Raises JobRefused when nothing was moved."""
+        """Returns a result dict. Raises JobRefused when nothing was moved.
+
+        Real mode, measured object: the first goal only plans and returns
+        `needs_approval` with the plan id; the goal again with `approved_plan`
+        drives it."""
         if side not in SIDES:
             raise JobRefused(f"side must be up or down, not {side!r}")
         capture = self.settings.mode == "real" and self.open_camera is not None
         config, record = None, None
+        if approved_plan and not observation:
+            raise JobRefused("approved_plan is for plans around an observed object")
         if observation:
-            plan, folder, config, record = self.measured_plan(
-                product, side, observation, feedback
-            )
+            try:
+                plan, folder, config, record = self.measured_plan(
+                    product, side, observation, feedback, approved_plan
+                )
+            except NeedsApproval as wait:
+                return dict(
+                    success=False, at_home=True, session="", captured=0,
+                    planned=len(wait.plan.reached), missed=[], message=str(wait),
+                    plan_id=wait.plan.id, plan_reused=False, needs_approval=True,
+                )
         else:
             plan = self.plan_for(product)
             folder = run_folder(self.settings.output, product, side) if capture else None

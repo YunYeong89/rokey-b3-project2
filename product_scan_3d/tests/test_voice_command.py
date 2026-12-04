@@ -104,6 +104,8 @@ class Robot:
         client.on_state(dict(state="busy", job=job, event="started"))
         if side == "observe":
             states = ["to_observe", "observing", "to_home"]
+        elif reply.get("needs_approval"):  # real mode: plans only, nothing moves
+            states = ["planning"]
         else:
             states = (["planning"] if not reply.get("plan_reused") else []) + [
                 "to_start", "scanning", "scanning", "to_home"]
@@ -418,3 +420,29 @@ def test_the_next_command_waits_until_the_supervisor_is_idle():
     client.call = call
     client.run_job("observe")
     assert client.states.empty() and late
+
+
+def test_real_mode_asks_before_each_new_plan(catalog):
+    waiting = scanned("up", success=False, needs_approval=True, plan_id="abcd1234",
+                      message="Plan abcd1234 ready (36 views): approve it to scan")
+    command, voice, robot = talk(
+        ["자비스, 물건 올렸어", "코카콜라 큰 캔", "네", "네", "자비스, 물건 뒤집어서 올렸어"],
+        [found(), waiting, scanned("up", "/x/up", planning=False), found(ident=DOWN_OBS),
+         scanned("down", SESSION, processing=True, planning=False)], catalog)
+    command._handle()
+    assert voice.said[:6] == [
+        "물품을 정자세로 놓아주세요.", "제품 명칭이 뭔가요?", "코카콜라 큰 캔, 맞나요?",
+        "경로 계산 중입니다.", "경로 계산이 끝났습니다. 스캔을 시작할까요?", "정자세 스캔 진행하겠습니다."]
+    ups = [p for c, p in robot.commands if c == "scan" and p["side"] == "up"]
+    assert [u.get("approved_plan") for u in ups] == [None, "abcd1234"]
+    assert all(u["observation"] == UP_OBS for u in ups)
+
+
+def test_no_to_the_plan_moves_nothing_and_ends(catalog):
+    waiting = scanned("up", success=False, needs_approval=True, plan_id="abcd1234")
+    command, voice, robot = talk(["자비스, 물건 올렸어", "코카콜라 큰 캔", "네", "아니요"],
+                                 [found(), waiting], catalog)
+    command.handle()
+    assert voice.said[-1] == SAY["cancelled"]
+    assert [p["side"] for c, p in robot.commands if c == "scan"] == ["observe", "up"]
+    assert robot.commands[-1][0] == "scan_end"

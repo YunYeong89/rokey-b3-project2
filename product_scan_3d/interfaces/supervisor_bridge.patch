@@ -1,36 +1,38 @@
 diff --git a/vision_project/bridge.py b/vision_project/bridge.py
-index 4ff30c9..a035296 100644
+index 4ff30c9..e6f3417 100644
 --- a/vision_project/bridge.py
 +++ b/vision_project/bridge.py
-@@ -74,6 +74,10 @@ class Bridge:
+@@ -74,6 +74,11 @@ class Bridge:
          elif command in ('inventory', 'new_bag'):
              self.push(dict(command=command, order_id=oid, payload=payload,
                             product_ids=[str(p) for p in payload.get('product_ids', [])]))
 +        elif command == 'scan':  # 상품 3D 스캔: {"product_id", "side": "observe" | "up" | "down", "observation"}
 +            self.push(dict(command=command, order_id=oid, payload=payload,
 +                           product_ids=[str(payload.get('product_id', ''))], side=str(payload.get('side', '')),
-+                           observation=str(payload.get('observation', ''))))
++                           observation=str(payload.get('observation', '')),
++                           approved_plan=str(payload.get('approved_plan', ''))))
          else:
              response.accepted, response.message = False, f'{command} is not supported'
              if 'req_id' in payload:
-@@ -117,6 +121,8 @@ class Bridge:
+@@ -117,6 +122,9 @@ class Bridge:
                  return
              job, self.sending = self.queue[0], True
          payload = dict(product_ids=job['product_ids'], new_bag=job.get('new_bag', False))
 +        if job['command'] == 'scan':
-+            payload.update(product_id=job['product_ids'][0], side=job['side'], observation=job['observation'])
++            payload.update(product_id=job['product_ids'][0], side=job['side'], observation=job['observation'],
++                           approved_plan=job['approved_plan'])
          self.forward(job['command'], job['order_id'], payload, lambda reply: self.sent(job, reply))
  
      def sent(self, job, reply):
 diff --git a/vision_project/supervisor.py b/vision_project/supervisor.py
-index 64a137e..b562525 100644
+index 64a137e..3a14088 100644
 --- a/vision_project/supervisor.py
 +++ b/vision_project/supervisor.py
 @@ -5,6 +5,10 @@ state: starting(tool/TCP 설정 · HOME_J · 액션 서버 대기) -> idle -> bu
  /supervisor/command (RobotCommand): order {"product_ids", "new_bag"} -> /pick_and_place, inventory {"product_ids"} ->
  /inventory_check, new_bag (다음 주문은 봉투 기록을 비우고 시작), status,
  reset (holding/error에서: 직원이 상품을 받친 상태로 RG2를 다 연 뒤 HOME_J -> idle).
-+scan {"product_id", "side": "observe" | "up" | "down", "observation"} -> /product_scan (product_scan_3d 스캔 노드,
++scan {"product_id", "side": "observe" | "up" | "down", "observation", "approved_plan"} -> /product_scan (product_scan_3d 스캔 노드,
 +  없으면 거절). 스캔이 HOME_J 밖에서 멈추면(at_home false) 움직이지 않고 error로 둔다.
 +  observe가 물건을 찾으면 scan_hold: 영역에 물건이 있으므로 scan_end까지 scan 말고 다른 작업(order 등)은 거절한다.
 +cancel (진행 중인 scan만 취소: 스캔 노드가 HOME_J로 돌아온다), scan_end (scan_hold를 푼다: 영역을 비웠을 때).
@@ -82,7 +84,7 @@ index 64a137e..b562525 100644
              elif command == 'new_bag':
                  self.new_bag = True
              elif command == 'reset':
-@@ -79,18 +94,37 @@ class Supervisor:
+@@ -79,18 +94,38 @@ class Supervisor:
                  else:
                      self.state = 'starting'
                      Thread(target=self.start, args=(True,), daemon=True).start()
@@ -111,7 +113,8 @@ index 64a137e..b562525 100644
 +                    elif command == 'scan':
 +                        ids = [str(payload.get('product_id') or (ids[0] if ids else ''))]
 +                        goal = self.ProductScan.Goal(product_id=ids[0], side=str(payload.get('side', '')),
-+                                                     observation=str(payload.get('observation', '')))
++                                                     observation=str(payload.get('observation', '')),
++                                                     approved_plan=str(payload.get('approved_plan', '')))
                      else:
                          goal = self.InventoryCheck.Goal(product_ids=ids)
                      self.job = dict(kind=command, order_id=request.order_id, product_ids=ids)
@@ -120,7 +123,7 @@ index 64a137e..b562525 100644
                      self.state = 'busy'
                      self.actions[command].send_goal_async(goal, feedback_callback=self.feedback).add_done_callback(
                          self.goal_response)
-@@ -103,6 +137,7 @@ class Supervisor:
+@@ -103,6 +138,7 @@ class Supervisor:
          handle = future.result()
          if handle is None or not handle.accepted:
              return self.finish(dict(success=False, message='worker rejected the goal'), holding=False)
@@ -128,7 +131,7 @@ index 64a137e..b562525 100644
          handle.get_result_async().add_done_callback(lambda result: self.finish(self.fields(result.result().result)))
  
      def feedback(self, message):
-@@ -116,7 +151,12 @@ class Supervisor:
+@@ -116,7 +152,12 @@ class Supervisor:
      def finish(self, result, holding=None):
          holding = bool(result.get('holding')) if holding is None else holding
          self.publish('result', result=result)

@@ -84,9 +84,8 @@ project2 `feature/voice-scan`의 `zone.py`, 관찰 자세, 충돌 원통, 계획
 
 ### 실물 모드
 
-> **잰 위치의 계획은 실물 모드에서 지금 거절된다**(`Real mode: plans around a measured object are not approved yet`).
-> 아무도 보지 않은 계획으로 실물을 움직이지 않으려는 것이다. 관찰(`observe`)은 설정 파일에 있는 고정 자세로의 검사한 이동이라
-> 실물에서도 된다. 어떻게 승인할지 정해야 한다(아래 "실물 승인 방안").
+> **잰 위치의 계획은 실물 모드에서 음성 승인 뒤에만 움직인다**(아래 "실물 승인: 방안 A"). 관찰(`observe`)은 설정 파일에 있는
+> 고정 자세로의 검사한 이동이라 승인 없이 된다.
 
 `mode = "real"`이면 설정 파일의 모든 상품에 `approved_id`(계획 id)가 있어야 노드가 시작한다.
 목표마다 계획 파일의 id를 다시 계산해 다르면 거절한다. 터미널에서 이동마다 Enter를 누르는 `orbit_cli run`과 달리
@@ -96,7 +95,24 @@ project2 `feature/voice-scan`의 `zone.py`, 관찰 자세, 충돌 원통, 계획
 
 가상 모드는 움직이기만 하고 촬영하지 않는다(가상 로봇은 카메라를 움직이지 않는다).
 
-### 실물 승인 방안 (선택 필요, 구현하지 않음)
+### 실물 승인: 방안 A (말로 한 확인, 구현함)
+
+실물 모드에서 관찰 id가 있는 `up`/`down` 목표는 두 번 보낸다.
+
+1. `approved_plan` 없이: 계획만 하고(피드백 `planning`) **움직이지 않는다**. 결과 `needs_approval` true, `plan_id`, `planned`.
+   계획은 실행 폴더의 `pending_<side>.json`(관찰 id, 계획 파일, 계획 id, 계획한 시각)으로 남는다.
+2. 음성 쪽이 "경로 계산이 끝났습니다. 스캔을 시작할까요?"를 묻고 **"네"**면 같은 목표에 `approved_plan` = 그 `plan_id`를 넣어
+   다시 보낸다. 노드는 같은 상품·방향·관찰의 대기 중인 계획이고 id가 같으며 계획한 지 **5분 이내**(`APPROVE_WITHIN_S`)일 때만,
+   계획 파일을 다시 검사(`orbit.verify`, HOME_J·컨트롤러)하고 그 계획 그대로 움직인다. 한 번 쓰면 `measured_<side>.json`이 되어
+   다시 승인할 수 없다. "아니요"·답 없음이면 아무것도 움직이지 않고 대화가 끝난다.
+
+- 뒤집은 물건이 10 mm 안이라 정자세 계획을 다시 쓰면(이미 승인해서 돈 계획) 다시 묻지 않는다. 더 움직였으면 새 계획이라 다시 묻는다.
+- 상품명 확인("○○, 맞나요?"→"네")과 "물건 올렸어"는 무엇을 스캔할지의 확인이고, 움직임 승인은 위 질문이다.
+- **사람은 경로를 보지 않는다.** 계획 검사(URDF 일치, 관절 한계, 손목, 모든 경로의 원통·테이블 여유)와 이동 중 감시만 믿는다.
+  실물 속도 15°/s 이하, 비상정지 옆에 사람이 있어야 한다.
+- 실물 모드에서는 상품이 사전(`catalog`)에 있어야 계획을 시작한다(새 상품은 음성 쪽이 추정 치수로 먼저 등록).
+
+### 검토했던 다른 승인 방안
 
 | 방안 | 내용 | 장점 | 단점 |
 |---|---|---|---|
@@ -105,7 +121,7 @@ project2 `feature/voice-scan`의 `zone.py`, 관찰 자세, 충돌 원통, 계획
 | C. 물건을 정해진 자리에 다시 놓게 함 | 관찰은 위치 확인에만 쓰고, 승인된 고정 계획 자리(X 400 Y 0)에서 벗어났으면 "가운데로 옮겨 주세요" | 구현이 가장 작다 | 음성 스캔의 "아무 데나 놓기"가 아님. 상품마다 고정 계획이 있어야 함 |
 | D. 계획마다 화면 승인 | 계획 뒤 웹/터미널에 미리보기를 띄우고 사람이 누른다 | 사람이 경로를 본다 | 말로만 하는 흐름이 끊긴다 |
 
-권장: 처음 실물 시험은 **A**(말 확인 + 계획 검사)로 하고, 속도 15°/s 이하, 비상정지 옆 사람. 자주 쓰게 되면 B.
+A를 골랐다(2026-12-04). 자주 쓰게 되면 B를 더할 수 있다.
 
 ## 설치
 
@@ -117,6 +133,8 @@ project2 `feature/voice-scan`의 `zone.py`, 관찰 자세, 충돌 원통, 계획
 | 필드 | 뜻 |
 |---|---|
 | 목표 `product_id`, `side`, `observation` | 상품, `observe`/`up`/`down`, 관찰 id(''면 고정 계획) |
+| 목표 `approved_plan` | 실물 모드: 사람이 승인한 계획 id (첫 결과의 `plan_id`) |
+| 결과 `needs_approval` | 실물 모드: 계획만 했고 움직이지 않음 |
 | 결과 `success`, `at_home` | 모든 시점 촬영, HOME_J에서 끝남 |
 | 결과 `session`, `captured`, `planned`, `missed` | 세션 폴더, 찍은 수, 계획한 수, 못 찍은 시점 "고도/방위" |
 | 결과 `processing`, `message` | 뒤에서 처리 시작 여부, 설명 |
@@ -137,6 +155,7 @@ git show origin/feature/product-scan-3d:product_scan_3d/interfaces/supervisor_br
 - supervisor: `scan {"product_id", "side", "observation"}` 명령. 스캔 노드나 `ProductScan` 인터페이스가 없어도
   supervisor는 그대로 시작하고, 그때 `scan`만 거절한다. `at_home` false면 움직이지 않고 `error`.
   `/robot_state`의 `job`에 `side`가 들어간다(음성 쪽이 작업을 구분).
+- `approved_plan`도 목표에 넘긴다(실물 승인, 위 "방안 A").
 - `cancel`: 진행 중인 **scan** 목표만 취소한다(스캔 노드가 HOME_J로 돌아옴). 주문 작업은 상품을 쥔 채일 수 있어 그대로 둔다.
 - 스캔 잠금 `scan_hold`: `observe`가 물건을 찾으면 켜진다. 켜져 있는 동안 `scan` 말고 다른 작업(order, inventory)은
   `scan in progress`로 거절한다(영역에 놓인 물건을 모르는 픽앤플레이스가 움직이지 않게). `scan_end`로 끈다(음성 쪽은
@@ -188,11 +207,11 @@ ros2 service call /supervisor/command rokey_interfaces/srv/RobotCommand \
 
 ### 음성 스캔·관찰 작업 (2026-12-04)
 
-- 단위 테스트: `tests/test_scan_observe.py` 26개(관찰 왕복·영역 문제 4종·카메라 실패·가는 길 장애물·막힌 길·거절,
+- 단위 테스트: `tests/test_scan_observe.py` 29개(관찰 왕복·영역 문제 4종·카메라 실패·가는 길 장애물·막힌 길·거절,
   HOME_J 들어 올리기, 잰 위치 계획·ROI 옮기기·down 재사용/재계획·짝짓기·실물 거절·오래된/모르는 관찰·5곳 미만,
-  설정 파일, 측정 실행의 병합 설정), `tests/test_voice_command.py` 32개(여섯 단계의 말과 명령 순서, 기존 상품 별칭,
+  설정 파일, 측정 실행의 병합 설정, 실물 음성 승인: 계획만→승인한 id만 이동·틀린 id·5분 초과·재사용 down·사전에 없는 상품), `tests/test_voice_command.py` 35개(여섯 단계의 말과 명령 순서, 기존 상품 별칭,
   다시 올려 달라기, 호출어, virtual, 병합 실패, 바쁨, 거절, "멈춰"→cancel, HOME_J 밖 정지, 시간 초과, supervisor 연결 해석,
-  사전·이름 해석), `tests/test_zone.py` 6개. 기존 `test_scan_job.py` 18개는 바꾸지 않고 통과.
+  사전·이름 해석, 계획 승인 질문과 "아니요"), `tests/test_zone.py` 8개. 기존 `test_scan_job.py` 18개는 바꾸지 않고 통과.
 - 실제 URDF로 경로 계산(위 "HOME_J 들어 올리기").
 - 두산 에뮬레이터(DRCF 3.0.1 도커, 따로 띄운 ROS 도메인)에서 수정한 supervisor(+ 빈 worker, 공구/TCP 선택만 건너뜀) →
   `scan_node`(virtual, 저장한 캔 시점을 카메라 대신) ← `voice_command --text`:
@@ -204,5 +223,5 @@ ros2 service call /supervisor/command rokey_interfaces/srv/RobotCommand \
   아직 busy라 다음 명령이 거절되던 것(음성 쪽이 idle을 기다림), HOME_J 들어 올리기.
 
 **확인하지 않은 것**: 실물 로봇·카메라·마이크·스피커, OpenAI 음성(Whisper/TTS)과 LLM 이름 판단(규칙 경로만),
-실물 촬영으로 측정 실행의 병합, 실물 모드의 잰 위치 계획(승인 방안을 정하기 전까지 거절), LLM_sam2와 마이크 나눠 쓰기.
+실물 촬영으로 측정 실행의 병합, 실물 모드의 음성 승인 흐름(단위 테스트만), LLM_sam2와 마이크 나눠 쓰기.
 

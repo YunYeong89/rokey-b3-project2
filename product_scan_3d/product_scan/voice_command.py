@@ -14,6 +14,9 @@ processing status on /product_scan/status.
    A zone problem -> "(이유). 제대로 올려주세요." and wait again. Found ->
    "제품 명칭이 뭔가요?" -> "○○, 맞나요?" -> scan up around the measured object:
    "경로 계산 중입니다." (planning feedback) -> "정자세 스캔 진행하겠습니다." (orbit starts).
+   Real mode: a new plan waits for the person's approval first (rule A):
+   "경로 계산이 끝났습니다. 스캔을 시작할까요?" -> "네" sends the goal again with
+   approved_plan = that plan id; anything else ends the conversation.
 4. "뒤집은 자세로 놓아주세요."
 5. "자비스, 물건 뒤집어서 올렸어" -> observe as in 3 -> scan down (the upright plan
    is reused within 10 mm) -> "뒤집은 형상 스캔 진행하겠습니다."
@@ -65,6 +68,7 @@ SAY = dict(
     confirm_new="새 상품 {name}(으)로 등록할게요. 맞나요?",
     yes_no="맞으면 '네', 아니면 '아니요'라고 말씀해 주세요.",
     planning="경로 계산 중입니다.",
+    approve="경로 계산이 끝났습니다. 스캔을 시작할까요?",
     scan_up="정자세 스캔 진행하겠습니다.",
     place_down="뒤집은 자세로 놓아주세요.",
     scan_down="뒤집은 형상 스캔 진행하겠습니다.",
@@ -135,7 +139,7 @@ class SupervisorClient:
             return self.status.get("mode")
 
     def run_job(self, side, product_id="", observation="", feedback=lambda fb: None,
-                stop=lambda: False):
+                stop=lambda: False, approved_plan=""):
         """Sends one scan job and waits for its result (dict of ProductScan.Result).
 
         `feedback(dict)` is called for each job feedback. `stop()` is asked between
@@ -144,6 +148,8 @@ class SupervisorClient:
         while not self.states.empty():  # older messages are not about this job
             self.states.get_nowait()
         payload = dict(product_id=product_id, side=side, observation=observation)
+        if approved_plan:
+            payload["approved_plan"] = approved_plan
         accepted, message = self.call("scan", payload)
         if not accepted:
             raise Stop(SAY["busy"] if message.startswith("busy") or "scan in progress" in message
@@ -371,9 +377,11 @@ class VoiceCommand:
                        f"observe failed: {result.get('message', '')}")
         raise Stop(SAY["silent"] + kept)
 
-    def robot_job(self, side, product_id="", observation="", feedback=lambda fb: None):
+    def robot_job(self, side, product_id="", observation="", feedback=lambda fb: None,
+                  approved_plan=""):
         stop = self.stop_listener()
-        result = self.supervisor.run_job(side, product_id, observation, feedback, stop)
+        result = self.supervisor.run_job(side, product_id, observation, feedback, stop,
+                                         approved_plan)
         self.log(f"{side}: {result.get('message', '')}")
         if result.get("cancelled"):
             raise Stop(SAY["stopped"] if result.get("at_home") else SAY["robot_problem"])
@@ -410,6 +418,12 @@ class VoiceCommand:
                 self.say(announce)
 
         result = self.robot_job(side, product_id, observation, feedback)
+        if result.get("needs_approval"):
+            # Real mode, approval rule A: the person starts each new plan by voice.
+            plan_id = result.get("plan_id", "")
+            self.log(f"{side}: plan {plan_id} waits for approval ({result.get('planned')} views)")
+            self.confirm_start(SAY["kept"] if side == "down" else "")
+            result = self.robot_job(side, product_id, observation, feedback, plan_id)
         if not result.get("success"):
             self.log(f"{side}: views missed {result.get('missed')}")
             # A few missed views still make a scan; nothing captured does not.
@@ -417,6 +431,18 @@ class VoiceCommand:
                 raise Stop(SAY["robot_problem"] + (SAY["kept"] if side == "down" else ""),
                            f"{side} failed: {result.get('message', '')}")
         return result
+
+    def confirm_start(self, kept):
+        """"네" to the approval question, else Stop (nothing has moved)."""
+        question = SAY["approve"]
+        for _ in range(2):
+            kind = naming.answer_kind(self.ask(question) or "")
+            if kind == "yes":
+                return
+            if kind == "no":
+                raise Stop(SAY["cancelled"] + kept)
+            question = SAY["yes_no"]
+        raise Stop(SAY["no_answer"] + kept)
 
     # ------------------------------------------------------------------ naming
     def ask(self, question, timeout_s=15.0):

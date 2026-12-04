@@ -16,8 +16,9 @@ After a successful `down` scan the run is processed in the background
 published as JSON on /product_scan/status.
 
 Real motion needs mode = "real" and the approved plan id of every product in the
-settings file: that file is the operator's confirmation. Plans made around a
-measured object are refused in real mode until an approval rule is chosen.
+settings file: that file is the operator's confirmation. A plan made around a
+measured object is approved by voice instead: the first goal only plans and returns
+needs_approval with the plan id, the same goal with approved_plan drives it.
 """
 
 import argparse
@@ -81,6 +82,7 @@ class ScanNode:
 
         goal = handle.request
         observation = getattr(goal, "observation", "")
+        approved = getattr(goal, "approved_plan", "")
         result = empty_result()
         robot = None
         try:
@@ -112,7 +114,7 @@ class ScanNode:
                 result.update(job.observe(feedback, cancelled))
             else:
                 result.update(
-                    job.run(goal.product_id, goal.side, feedback, cancelled, observation)
+                    job.run(goal.product_id, goal.side, feedback, cancelled, observation, approved)
                 )
             if result["success"] and goal.side == "down" and self.settings.process:
                 result["processing"] = self.start_processing(
@@ -189,6 +191,7 @@ def empty_result():
         message="",
         plan_id="",
         plan_reused=False,
+        needs_approval=False,
         observation="",
         zone_problem="",
         speech="",
