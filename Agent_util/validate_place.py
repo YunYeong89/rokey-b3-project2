@@ -450,8 +450,12 @@ class PlaceTests(unittest.TestCase):
             def pose(self):
                 return planner.tf.controller_pose(planner.tf.base_tcp(self.q))
 
-            def validate_model(self, tf, joints, pose):
-                np.testing.assert_allclose(joints, self.q)
+            def forward(self, joints):
+                return planner.tf.base_tcp(joints) @ planner.tf.pinch_controller
+
+            def validate_model(self, tf, joints, pose=None):
+                if pose is not None:
+                    np.testing.assert_allclose(joints, self.q)
 
             def move_path(self, path, speed=1.):
                 np.testing.assert_allclose(path[0], self.q)

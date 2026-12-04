@@ -127,6 +127,7 @@ def fake_node(pick=False):
         events.append(('approach', None))
         return .35
     detector.robot = SimpleNamespace(move=move, move_path=path, pose=lambda: np.r_[q[:3]*1000, [0., 0., 0.]].tolist(),
+        forward=lambda joints: detector.engine.tf.base_tcp(joints),
         joints=lambda: np.degrees(q).copy(), validate_model=lambda *args: None,
         validate_plan=lambda *args: None, approach=approach)
     geometry = SimpleNamespace(base_camera=lambda pose: np.eye(4))

@@ -45,7 +45,7 @@ from vision_project import calibration
 from vision_project.basket import BasketMap, Item, Placed
 from vision_project.model_loader import package_resource, products
 from vision_project.robot import (HOME_J, NORMAL_ACC, NORMAL_VELOCITY, CameraGeometry, ObservationRobot, home_lift,
-                                  pose_matrix, spin)
+                                  pose_matrix, spin, task_pose)
 
 USER_CONFIG = Path(os.environ.get('ROS_HOME', Path.home()/'.ros'))/'vision_project'/'place.json'
 # 봉투 사진 (/place/photo) 기본값 — place.json (resource · $ROS_HOME · --config)에 같은 이름이 있으면 그 값을 씀
@@ -607,9 +607,11 @@ class PlacePlanner:
         """Keep the checked joint interpolation; do not ask controller IK to choose another branch."""
         if abs(np.radians(robot.joints())-path[0]).max() > .01:
             raise RuntimeError('Robot moved after place planning; request a fresh place plan')
+        robot.validate_model(self.tf, path[-1])
+        target = task_pose(robot.forward(path[-1]))
         for part in self.parts(path):
             robot.move_path(part, speed)
-        robot.reached(self.tf.controller_pose(self.tf.base_tcp(path[-1])), 3.)
+        robot.reached(target, 3.)
 
 
 class Place:

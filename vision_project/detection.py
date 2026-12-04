@@ -20,7 +20,8 @@ from vision_project import calibration
 from vision_project.detect_obj import ObjectDetector
 from vision_project.perception import create_parser, empty_payload
 from vision_project.grasp_recording import GraspRecorder
-from vision_project.robot import CameraGeometry, HOME_J, SCAN_J, ObservationRobot, NORMAL_VELOCITY, NORMAL_ACC
+from vision_project.robot import (CameraGeometry, HOME_J, SCAN_J, ObservationRobot,
+                                  NORMAL_VELOCITY, NORMAL_ACC, task_pose)
 
 
 class GraspDetector(ObjectDetector):
@@ -520,7 +521,8 @@ class GraspDetector(ObjectDetector):
     def move_pick_path(self, path, phase, speed=1.):
         """서비스 성공 응답과 실제 도달을 구분하고, 미도달이면 집기·다음 단계로 진행하지 않습니다."""
         path = np.asarray(path, float).reshape(-1, 6)
-        target = self.engine.tf.controller_pose(self.engine.tf.base_tcp(path[-1]))
+        # 같은 관절 목표의 컨트롤러 FK와 실측 TCP를 비교해, 모델 편차를 미도달로 오인하지 않습니다.
+        target = task_pose(self.robot.forward(path[-1]))
         before = self.robot.pose()
         print(f'Pick {phase}: TCP {np.round(before[:3], 1).tolist()} -> {np.round(target[:3], 1).tolist()} mm; '
               f'{len(path)} joint waypoints', flush=True)

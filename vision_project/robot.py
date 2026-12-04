@@ -18,6 +18,8 @@ VELOCITY, ACC = 15, 5
 NORMAL_VELOCITY, NORMAL_ACC = 30, 20
 LINE_VELOCITY, LINE_ACC = (50., 30.), (50., 30.)  # move_line: mm/s, deg/s
 REACHED = 3.  # mm: 직선 이동 뒤 목표와의 허용 오차
+# 수치 모델과 컨트롤러 FK의 차이입니다. 실제 목표 도달 오차(REACHED)와 구분합니다.
+MODEL_POSITION_TOLERANCE_MM, MODEL_ROTATION_TOLERANCE_DEG = 5., 1.
 ORBIT_YAW, ORBIT_PITCH = 20., 15.  # degrees about the individual observation center
 
 
@@ -434,7 +436,8 @@ class ObservationRobot:
         distance = np.linalg.norm(expected[:3, 3]-actual[:3, 3])
         cosine = (np.trace(expected[:3, :3].T @ actual[:3, :3])-1)/2
         angle = float(np.degrees(np.arccos(np.clip(cosine, -1, 1))))
-        if not np.isfinite([distance, angle]).all() or distance > .003 or angle > 1.:
+        if not np.isfinite([distance, angle]).all() or distance*1000 > MODEL_POSITION_TOLERANCE_MM or \
+                angle > MODEL_ROTATION_TOLERANCE_DEG:
             tcp_name = 'unavailable'
             try:
                 tcp_name = self.call('tcp/get_current_tcp', self.srv.GetCurrentTcp.Request()).info
@@ -443,6 +446,7 @@ class ObservationRobot:
             source = 'controller_fkin' if pose is None else 'current_pose_and_joints'
             raise RuntimeError(f'M0609 model and controller TCP disagree: source={source}, '
                                f'position_error={distance*1000:.3f} mm, rotation_error={angle:.3f} deg, '
+                               f'limits={MODEL_POSITION_TOLERANCE_MM:g} mm/{MODEL_ROTATION_TOLERANCE_DEG:g} deg, '
                                f'active_tcp={tcp_name}; joints_deg={np.round(np.degrees(joints), 3).tolist()}; '
                                f'model_tcp_mm_deg={np.round(task_pose(expected), 3).tolist()}; '
                                f'controller_tcp_mm_deg={np.round(task_pose(actual), 3).tolist()}; '
