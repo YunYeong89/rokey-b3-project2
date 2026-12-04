@@ -408,10 +408,13 @@
       ],
       "language_prompts": [
         "cup of instant ramen noodles",
-        "paper cup of instant noodle soup"
+        "paper cup of instant noodle soup",
+        "cup of instant noodles",
+        "instant ramen noodle cup"
       ],
       "sam3_prompts": [
-        "ramen cup"
+        "ramen cup",
+        "shin ramen cup"
       ]
     },
     {
@@ -1215,11 +1218,20 @@
       ],
       "language_prompts": [
         "can of soda",
-        "soft drink beverage can"
+        "soft drink beverage can",
+        "Coca-Cola can",
+        "red Coca-Cola soda can",
+        "Pepsi can",
+        "blue Pepsi soda can",
+        "cider can",
+        "green cider lemon lime soda can"
       ],
       "sam3_prompts": [
         "soda can",
-        "drink can"
+        "drink can",
+        "Coca-Cola can",
+        "Pepsi can",
+        "cider can"
       ]
     },
     {
@@ -1620,12 +1632,18 @@
       "language_prompts": [
         "can of tuna fish",
         "tin of canned luncheon meat",
-        "canned food"
+        "canned food",
+        "Dongwon tuna can",
+        "round gold tin can of tuna with a Korean label",
+        "SPAM can",
+        "rectangular gold can of SPAM luncheon meat"
       ],
       "sam3_prompts": [
         "canned food",
         "canned meat",
-        "food can"
+        "food can",
+        "dongone tuna can",
+        "spam canned meat"
       ]
     },
     {
@@ -2026,11 +2044,14 @@
       "language_prompts": [
         "box of chocolate biscuit sticks",
         "box of biscuits",
-        "boxed snacks"
+        "boxed snacks",
+        "Pepero box",
+        "box of Pepero chocolate biscuit sticks"
       ],
       "sam3_prompts": [
         "box of snacks",
-        "biscuit box"
+        "biscuit box",
+        "green box"
       ]
     }
   ]
