@@ -1,14 +1,16 @@
 """손 skeleton과 RGB-D를 이용하는 별도 프로세스의 근접 감시 노드.
 
 감시 전용 (기본값, 로봇 명령 없음):
-    ros2 run vision_project emergency --hand-model /path/to/hand_landmarker.task
+    ros2 run vision_project emergency
 접근 로그 검증 (제어 서비스 클라이언트도 생성하지 않음):
-    ros2 run vision_project emergency --hand-model /path/to/hand_landmarker.task --log-only
+    ros2 run vision_project emergency --log-only
     주문·supervisor ACK 없이도 접근/이탈/입력 불량을 로그로 확인합니다.
 제어 연동 후:
-    ros2 run vision_project emergency --hand-model /path/to/hand_landmarker.task --control
+    ros2 run vision_project emergency --control
 
-mediapipe와 hand_landmarker.task가 별도로 필요합니다. 자동 설치·다운로드하지 않습니다.
+mediapipe가 별도로 필요합니다. 모델은 model/hand_skeleton/download_weights.sh로 받습니다.
+--hand-model을 생략하면 패키지의 model/hand_skeleton/hand_landmarker.task를 자동으로 사용합니다.
+소스·설치 경로와 VISION_MODEL_DIR를 기존 모델 로더와 동일하게 처리하며, 실행 시 자동 다운로드하지 않습니다.
 기존 카메라 토픽을 구독하며 MuJoCo FK만 사용합니다. IK나 이동 경로를 다시 계산하지 않습니다.
 로봇 충돌 형상의 보수적인 OBB와 손가락 선분·손바닥 사이의 최소거리를 사용합니다.
 
@@ -55,6 +57,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 
 from vision_project import calibration
+from vision_project.model_loader import model_directory
 from vision_project.planning import fingers, within
 from vision_project.realsense import RosCamera
 from vision_project.robot import CameraGeometry, GRIPPER_BASE, JointHistory, ModelKinematics
@@ -450,7 +453,9 @@ class Emergency(Node):
 
 def main():
     parser = argparse.ArgumentParser(description='Independent hand proximity monitor; native pause/resume after supervisor integration.')
-    parser.add_argument('--hand-model', type=Path, required=True, help='MediaPipe hand_landmarker.task file.')
+    model_folder = model_directory()/'hand_skeleton'
+    parser.add_argument('--hand-model', type=Path, default=model_folder/'hand_landmarker.task',
+                        help='Optional model override; defaults to package model/hand_skeleton/hand_landmarker.task.')
     parser.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')
     parser.add_argument('--joint-state-topic')
     mode = parser.add_mutually_exclusive_group()
@@ -470,6 +475,11 @@ def main():
     parser.add_argument('--stop-velocity-deg-s', type=float, default=.5)
     parser.add_argument('--stop-confirm-seconds', type=float, default=.2)
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
+    args.hand_model = args.hand_model.expanduser().resolve()
+    if not args.hand_model.is_file():
+        parser.error(f'Hand model not found: {args.hand_model}. '
+                     f'Download it with: bash "{model_folder / "download_weights.sh"}", '
+                     'or specify an existing model with --hand-model.')
     positive = (args.hz, args.stop_mm, args.resume_mm, args.clear_seconds, args.watchdog, args.log_interval,
                 args.supervisor_timeout, args.integration_timeout, args.rpc_timeout,
                 args.stop_velocity_deg_s, args.stop_confirm_seconds)
