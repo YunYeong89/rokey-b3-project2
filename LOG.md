@@ -1,5 +1,9 @@
 # Implementation log
 
+## 2026-12-04 — SAM3 prompts "green box" (pepero) and "shin ramen cup" (cup_ramen)
+
+- User: pepero's SAM3 prompt "green pepero" -> "green box", cup_ramen's "cup of instant noodles" -> "shin ramen cup" (products.json sam3_prompts; used by the pick instruction and the inventory check). Not tested; not run on the robot.
+
 ## 2026-12-04 — Pick detection decides over five frames
 
 - User: 'not segmented' keeps happening; the pick (only, not the inventory check) should take up to five shots at the first (category view) and second (frontal view) detection before deciding.

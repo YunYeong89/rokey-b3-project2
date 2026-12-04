@@ -27,12 +27,12 @@
   },
   "cup_ramen": {
     "name": "컵라면", "category": "cup_noodles",
-    "prompts": ["cup of instant noodles", "instant ramen noodle cup"], "sam3_prompts": ["cup of instant noodles"],
+    "prompts": ["cup of instant noodles", "instant ramen noodle cup"], "sam3_prompts": ["shin ramen cup"],
     "size_mm": [98, 98, 105], "weight_g": 80, "fragile": true
   },
   "pepero": {
     "name": "빼빼로", "category": "boxed_snacks",
-    "prompts": ["Pepero box", "box of Pepero chocolate biscuit sticks"], "sam3_prompts": ["green pepero"],
+    "prompts": ["Pepero box", "box of Pepero chocolate biscuit sticks"], "sam3_prompts": ["green box"],
     "size_mm": [88, 24, 163], "weight_g": 50, "fragile": false
   },
   "snack_bag": {
