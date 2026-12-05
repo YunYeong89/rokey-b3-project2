@@ -104,6 +104,7 @@ class InventoryCheck:
         self.visited = False
         self.inventory_objects, self.measured = InventoryObjects(), set()
         self.inventory_backend = getattr(self.args, 'coarse_backend', 'direct')
+        self.inventory_approach = None  # 범주 접근 자세 검사 (restock이 SCAN_J 뒤 지정: 손이 가판대 밖인 자세만)
         self.state = 'inventory_start'
 
     def inventory_step(self, frame):
@@ -198,7 +199,8 @@ class InventoryCheck:
         self.pipeline.parent = self.visit['id']
         self.publish(bgr, dict(empty_payload('approaching_category'), category=self.visit['category']))
         try:
-            distance = self.robot.approach(corners, self.camera_intrinsics(), self.pipeline.geometry)
+            distance = self.robot.approach(corners, self.camera_intrinsics(), self.pipeline.geometry,
+                                           validator=self.inventory_approach)
         except RuntimeError as error:
             if not str(error).startswith('No controller IK solution'):
                 raise

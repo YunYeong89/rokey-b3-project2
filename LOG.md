@@ -767,3 +767,8 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - Make-room push: 0.5x -> 0.75x.
   - Back-outs after release (placement and push): 2.5x -> 3.75x, i.e. joint speed 56 deg/s and acceleration ×14 over base.
   - The force-sensing descent (2x then 0.5x) is unchanged. Not run on the robot.
+- Restock category approaches outside the shelf (user: the second detection pose should also stay outside the shelf). `robot.approach` tries framing distances from the nearest outward and takes the first IK-valid one, so the hand ahead of the camera could enter the shelf.
+  - inventory_check now passes `self.inventory_approach` as the approach `validator`. `start_inventory` resets it to None, so the inventory check is unchanged.
+  - restock: right after the SCAN_J capture it sets the validator (`outside_validator`) from the SCAN_J board front edge (`shelf_board`, the visible horizontal layer with the most points, now also the empty-spot fallback). It accepts only joint solutions whose deepest hand point stays 3 cm (`OUTSIDE_MARGIN`) outside that edge: the model TCP and the fixed hand spheres (`planning.hand_cores`) minus radius. So the approach picks the nearest distance with the hand outside.
+  - Model check: at SCAN_J the deepest hand point is y −160 mm, so the farthest candidate (current distance) normally stays valid.
+  - Logs `Restock: category approaches keep the hand 30 mm outside the shelf front y ... mm`. Not run on the robot.

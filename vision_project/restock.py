@@ -223,6 +223,18 @@ def draw_views(directory, stamp, views, entries, geometry):
     return saved
 
 
+def shelf_board(scene, camera_z):
+    """SCAN_J 점군에서 가판대 판 (높이 z, 앞 끝 y): 테이블 3 cm 위 ~ 카메라 5 cm 아래(보이는 판 윗면) 수평면 중 가장 넓은 층
+    (z 4 mm 히스토그램 최빈), 앞 끝 = 그 층 ±1 cm 점의 98 백분위 y. 점이 모자라면 None."""
+    top = camera_z-.05
+    points = scene[(scene[:, 2] > .03) & (scene[:, 2] < top)]
+    if len(points) < 50:
+        return None
+    counts, edges = np.histogram(points[:, 2], np.arange(.03, top, .004))
+    z = float(edges[counts.argmax()]+.002)
+    return z, float(np.percentile(points[abs(points[:, 2]-z) < .01, 1], 98))
+
+
 def empty_slot(scene, size, levels, placed=(), clearance=CLEARANCE, depth=SHELF_DEPTH):
     """같은 상품이 선반에 없을 때 판 위 빈자리 -> (상품 중심 (x, y, z), 판 z, 앞 끝 y, 양옆 여유) 또는 None.
 
@@ -523,12 +535,8 @@ class RestockTask:
         scene = task['scene_cloud']
         levels = [(roi['support_z'], roi['front_y']) for roi in task['lanes'].values() if roi]
         if not levels and len(scene):
-            top = task.get('scan_camera_z', 1.)-.05
-            points = scene[(scene[:, 2] > .03) & (scene[:, 2] < top)]
-            if len(points) >= 50:
-                counts, edges = np.histogram(points[:, 2], np.arange(.03, top, .004))
-                z = float(edges[counts.argmax()]+.002)
-                levels = [(z, float(np.percentile(points[abs(points[:, 2]-z) < .01, 1], 98)))]
+            board = shelf_board(scene, task.get('scan_camera_z', 1.))
+            levels = [board] if board is not None else []
         found = empty_slot(scene, size, levels, task['placed'])
         if found is None:
             print(f'Restock {pid}: no empty shelf space (levels {np.round(np.array(levels)*1000).tolist()} mm)', flush=True)
@@ -539,6 +547,18 @@ class RestockTask:
         roi = dict(x=float(slot[0]), width=float(size[0]), support_z=z, front_y=front, back_y=front-SHELF_DEPTH,
                    occupied_y=float(slot[1]-size[1]/2-SLOT_GAP), boxes=[])
         return slot, roi
+
+    def outside_validator(self, front):
+        """범주 접근 자세(관절, rad) 검사: 손(TCP와 planning.hand_cores 구)의 가장 깊은 -y 끝이 가판대 앞 끝 + OUTSIDE_MARGIN 밖."""
+        from vision_project.planning import hand_cores
+        centers, radii = hand_cores()
+        tf = self.engine.tf
+
+        def outside(q):
+            tcp = tf.base_tcp(q)
+            hand = centers@tcp[:3, :3].T+tcp[:3, 3]
+            return min(tcp[1, 3], float((hand[:, 1]-radii).min())) >= front+OUTSIDE_MARGIN
+        return outside
 
     def restock_feedback(self, job, state):
         queue = self.restock['queue']
@@ -701,6 +721,11 @@ class RestockTask:
                 cloud = self.pipeline.geometry.mask_to_base(depth, depth > 0, intrinsics, pose)
                 task['scene'].append(voxelize(cloud, .005))
                 task['scan_camera_z'] = float(self.pipeline.geometry.base_camera(pose)[2, 3])
+                board = shelf_board(task['scene'][0], task['scan_camera_z'])
+                if board is not None:  # 2차 검출(범주 접근) 자세도 손이 가판대 앞 끝 밖인 것만
+                    self.inventory_approach = self.outside_validator(board[1])
+                    print(f'Restock: category approaches keep the hand {OUTSIDE_MARGIN*1000:.0f} mm outside the shelf '
+                          f'front y {board[1]*1000:.0f} mm', flush=True)
             task['views'].append((frame[0].copy(), intrinsics, pose))  # 진열 계획 시각화용 (SCAN_J + 범주 시점)
         overlay, status = self.inventory_step(frame)
         if self.state != 'inventory_done':
