@@ -27,6 +27,8 @@ FastSAM uses its own internal CLIP; SAM2 uses the same CLIP/crops/selection poli
 SAM3.1 uses native text grounding. Add --hierarchical for per-model category approaches:
   python benchmark/run.py --hierarchical --steps 20
 Upper stages then share DINOv3/CLIP; lower stages retain the above model-specific methods.
+SCAN pixels are temporary RGB-D buffers; only close-view images are retained.
+Broad categories are split into views, and category approach cannot increase camera distance.
 Each visited category records up to --steps close-view frames, saved under <model>/fine/<category>.
 Grasp centroid comparison (common SAM3.1 masks; observation motion, no picking):
   python benchmark/run.py grasp --steps 20
@@ -45,6 +47,7 @@ import re
 import subprocess
 import sys
 import time
+from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -54,7 +57,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 
-from annotations import annotate, digest, load_manifest, load_truth, write_json
+from annotations import annotate, digest, load_manifest, load_truth, write_json, read_rgb
 from artifacts import LAYOUT, dataset_directory, dataset_reference, save_step, step_directory, model_directory as result_directory
 from backends import MODELS
 from scoring import evaluate, rates
@@ -108,6 +111,11 @@ def capture(args, run_models=False):
         raise FileExistsError(f'Dataset already exists; choose a new --dataset: {args.dataset}')
     if run_models and args.output.exists():
         raise FileExistsError(f'Output already exists; choose a new --output: {args.output}')
+    scan_buffer = None
+    args.scan_images_saved = not (run_models and getattr(args, 'hierarchical', False))
+    if not args.scan_images_saved:
+        scan_buffer = TemporaryDirectory(prefix='vision_benchmark_scan_')
+        args.dataset = Path(scan_buffer.name) / 'scan'
     rclpy.init()
     node, camera, executor = rclpy.create_node('scan_benchmark_capture'), None, None
     manifest = dict(schema='vision_project_scan_benchmark_v1', created=stamp(),
@@ -147,20 +155,36 @@ def capture(args, run_models=False):
             frame_id = f'scan_{index:03d}'
             folder = args.dataset / frame_id
             folder.mkdir()
-            Image.fromarray(bgr[:, :, ::-1]).save(folder / 'rgb.png')
-            np.savez_compressed(folder / 'depth.npz', depth_m=depth)
-            manifest['frames'].append(dict(id=frame_id, rgb=f'{frame_id}/rgb.png', depth=f'{frame_id}/depth.npz',
-                rgb_sha256=digest(folder / 'rgb.png'), stamp_ns=int(exposure),
+            if args.scan_images_saved:
+                Image.fromarray(bgr[:, :, ::-1]).save(folder / 'rgb.png')
+                np.savez_compressed(folder / 'depth.npz', depth_m=depth)
+                rgb_file, depth_file = 'rgb.png', 'depth.npz'
+            else:
+                np.savez_compressed(folder / 'buffer.npz', rgb=bgr[:, :, ::-1], depth_m=depth)
+                rgb_file = depth_file = 'buffer.npz'
+            manifest['frames'].append(dict(id=frame_id, rgb=f'{frame_id}/{rgb_file}', depth=f'{frame_id}/{depth_file}',
+                rgb_sha256=digest(folder / rgb_file), stamp_ns=int(exposure),
                 depth_stamp_ns=int(camera.depth_stamp_ns), intrinsics=camera.intrinsics,
                 joints_at_receipt_deg=joints.tolist(), width=bgr.shape[1], height=bgr.shape[0]))
             if getattr(args, 'hierarchical', False):
                 manifest['frames'][-1]['tcp_pose_mm_deg'] = np.asarray(robot.pose(), dtype=float).tolist()
+            if not args.scan_images_saved:
+                manifest['frames'][-1]['rgb_format'] = 'npz_rgb'
             write_json(args.dataset / 'manifest.json', manifest)
             print(f'Captured {frame_id} ({index}/{args.steps})', flush=True)
             after = exposure + max(1, int(args.interval * 1e9))
         camera.close()
         camera = None
-        print(f'Dataset saved: {args.dataset}', flush=True)
+        if not args.scan_images_saved:
+            args.output.mkdir(parents=True, exist_ok=True)
+            metadata = dict(manifest, scan_images_saved=False, frames=[
+                {key: value for key, value in frame.items() if key not in ('rgb', 'depth', 'rgb_format')}
+                for frame in manifest['frames']])
+            write_json(args.output / 'scan_metadata.json', metadata)
+            session['dataset'] = None
+            session['scan_images_saved'] = False
+        print(f'Dataset saved: {args.dataset}' if args.scan_images_saved else
+              'SCAN RGB-D buffered temporarily; only close-view images will be retained', flush=True)
         result = run(args, output_prepared=True) if run_models else True
         session['benchmark_success'] = bool(result)
     except BaseException as error:
@@ -192,6 +216,15 @@ def capture(args, run_models=False):
             executor.shutdown(timeout_sec=2.)
         node.destroy_node()
         rclpy.try_shutdown()
+        if scan_buffer is not None:
+            scan_buffer.cleanup()
+            # Keep persistent settings free of expired temporary dataset references.
+            if args.output.exists():
+                for path in [args.output / 'settings.json', *args.output.glob('*/coarse/settings.json')]:
+                    if path.is_file():
+                        saved = json.loads(path.read_text())
+                        saved['dataset'] = None
+                        write_json(path, saved)
         if run_models:
             session.update(finished=stamp(), captured_frames=len(manifest['frames']))
             args.output.mkdir(parents=True, exist_ok=True)
@@ -229,7 +262,7 @@ def infer_worker(output, name, backend=None, device=None):
                 ProductPrompts.__init__(backend, {key: row for key, row in manifest['products'].items()
                                                 if key in config['active_products']})
             report.update(load_ms=load_ms, backend=backend.metadata, warmup_requests=config['warmup'])
-            first = np.asarray(Image.open(dataset / frames[0]['rgb']).convert('RGB'))
+            first = read_rgb(dataset, frames[0])
             def request(rgb, frame):
                 if config.get('evaluation_stage') == 'fine':
                     from hierarchical import infer_in_region
@@ -240,7 +273,7 @@ def infer_worker(output, name, backend=None, device=None):
             for _ in range(config['warmup']):
                 request(first, frames[0])
             for step, frame in enumerate(frames, 1):
-                rgb = np.asarray(Image.open(dataset / frame['rgb']).convert('RGB'))
+                rgb = read_rgb(dataset, frame)
                 prediction = request(rgb, frame)
                 destination = step_directory(output, name, frame, step, config)
                 masks = prediction.pop('masks')
@@ -275,6 +308,9 @@ def distribution(values):
 
 def summarize(output, require_truth=False):
     config = json.loads((output / 'settings.json').read_text())
+    if config.get('evaluation_stage') == 'coarse' and config.get('scan_images_saved') is False:
+        from hierarchical import summarize_coarse
+        return summarize_coarse(output)
     if config.get('mode') == 'grasp_centroid' and not config.get('evaluation_stage'):
         from grasp_benchmark import summarize as summarize_grasps
         return summarize_grasps(output)
@@ -403,6 +439,7 @@ def run(args, output_prepared=False):
     model_dir = model_directory()
     args.output.mkdir(parents=True, exist_ok=output_prepared)
     config = dict(layout=LAYOUT, dataset=dataset_reference(args.dataset, args.output),
+        scan_images_saved=getattr(args, 'scan_images_saved', True),
         manifest_sha256=digest(args.dataset / 'manifest.json'),
         models=args.models, steps=min(args.steps, len(manifest['frames'])),
         device=args.device, warmup=args.warmup, model_dir=str(model_dir), points_per_side=args.points_per_side,
@@ -433,7 +470,9 @@ def run(args, output_prepared=False):
         policy = args.mesh_grasp_config or package_resource('mesh_grasp.json')
         write_json(args.output / 'mesh_policy.json', json.loads(policy.read_text()))
         config.update(mode='grasp_centroid', methods=list(METHODS), centroid_definitions=DEFINITIONS,
-                      mesh_grasp_config='mesh_policy.json', shelf_normal=args.shelf_normal)
+                      mesh_grasp_config='mesh_policy.json', shelf_normal=args.shelf_normal,
+                      instance_index=0, foundationpose_mesh_scope='selected_product_only')
+        config.update({key: getattr(args, key) for key in ('observation_min_distance', 'observation_fill', 'observe_speed')})
         config['protocol'] = ('Common SAM3.1 masks at category/product close views; paired model centroids against '
                               'accepted FoundationPose frontal center. Observation only, no grasp execution.')
     write_json(args.output / 'settings.json', config)
@@ -491,6 +530,9 @@ def parser():
             sub.set_defaults(hierarchical=True, models=['sam3.1'])
             sub.add_argument('--mesh-grasp-config', type=Path)
             sub.add_argument('--shelf-normal', type=float, nargs=3, default=[0., 1., 0.])
+            sub.add_argument('--observation-min-distance', type=float, default=.35)
+            sub.add_argument('--observation-fill', type=float, default=.7)
+            sub.add_argument('--observe-speed', type=float, default=3.)
         if command in ('live', 'grasp'):
             sub.add_argument('--hierarchical', action='store_true', help='Per-model upper detection and physical category approaches')
             sub.add_argument('--categories', type=Path, default=ROOT / 'resource/upper_categories.json')
@@ -554,6 +596,9 @@ def main():
     if args.command == 'grasp':
         if not np.isfinite(args.shelf_normal).all() or np.linalg.norm(np.asarray(args.shelf_normal)[:2]) < 1e-6:
             p.error('Shelf normal must have a finite nonzero horizontal component')
+        if (not np.isfinite([args.observation_min_distance, args.observation_fill, args.observe_speed]).all() or
+                min(args.observation_min_distance, args.observe_speed) <= 0 or not 0 < args.observation_fill < 1):
+            p.error('Observation distance/speed must be positive and fill must be between zero and one')
     if args.command in ('live', 'grasp'):
         return 0 if capture(args, run_models=True) else 1
     elif args.command == 'capture':

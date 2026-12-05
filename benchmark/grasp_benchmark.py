@@ -6,9 +6,9 @@ Only capture moves the observation camera; estimation/evaluation can run offline
 """
 from argparse import Namespace
 import csv
-from itertools import product
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 from PIL import Image
@@ -41,6 +41,46 @@ def write_csv(path, rows):
 def camera_geometry(config):
     from vision_project.robot import CameraGeometry
     return CameraGeometry(np.asarray(config['tcp_to_camera_mm'], float))
+
+
+class ObservationUnavailable(RuntimeError):
+    pass
+
+
+def frontal_observation(robot, depth, mask, intrinsics, pose, tf, config, label):
+    """The pickplace normal/FoundationPose pre-grasp observation, before any pose estimation."""
+    from vision_project.grasp import GraspEngine
+    from vision_project.perception import create_parser
+    from vision_project.robot import task_pose
+    options = create_parser().parse_args([])
+    # No learned backend is constructed for the observation-only depth plan.
+    options.grasp_backend = 'dino'
+    options.minimum_depth, options.shelf_normal = config['minimum_depth'], config['shelf_normal']
+    options.observation_min_distance = config.get('observation_min_distance', .35)
+    options.observation_fill = config.get('observation_fill', .7)
+    engine = GraspEngine(options, tf)
+    engine.configure(intrinsics, depth.shape, SimpleNamespace(gripper_region=None))
+    result = SimpleNamespace(masks=mask[None], scores=np.array([1.]), labels=[label])
+    plans = engine.normal_plan(depth, result, intrinsics, pose, np.radians(robot.joints()), observe_only=True)
+    plan = engine.best(plans)
+    if plan is None:
+        raise ObservationUnavailable(f'No frontal observation plan for {label}: {engine.diagnostics}')
+    if not plan.terms.get('observation_only') or plan.terms.get('pick_allowed') or len(plan.reach) or len(plan.leave):
+        raise RuntimeError('Centroid benchmark requires an observation-only plan')
+    robot.validate_plan(engine.tf, plan)
+    target = task_pose(robot.forward(plan.pre))
+    robot.move_path(plan.pre, config.get('observe_speed', 3.))
+    actual, joints = np.asarray(robot.pose(), float), np.asarray(robot.joints(), float)
+    error_mm = float(np.max(abs(actual[:3]-target[:3])))
+    error_deg = float(np.max(abs(joints-np.degrees(plan.pre))))
+    if not np.isfinite([error_mm, error_deg]).all() or error_mm > 3. or error_deg > 1.:
+        raise RuntimeError(f'Frontal observation did not reach its target: {error_mm:.1f} mm / {error_deg:.2f} deg')
+    center = np.asarray(plan.terms['observed_center_base_m'])
+    distance = float(np.linalg.norm(center-tf.base_camera(actual)[:3, 3]))
+    print(f'Grasp benchmark frontal observation: {label}, distance {distance:.3f} m, '
+          f'tilt {plan.terms["observation_tilt_deg"]:.1f} deg; reached {error_mm:.1f} mm / {error_deg:.2f} deg', flush=True)
+    return dict(distance_m=distance, pre_joints_deg=np.degrees(plan.pre).tolist(),
+                position_error_mm=error_mm, joint_error_deg=error_deg, terms=plan.terms)
 
 
 def input_frames(output, acquisition):
@@ -140,16 +180,20 @@ def capture_worker(output):
             robot = ObservationRobot(node, ReentrantCallbackGroup(), config['robot_namespace'],
                                      config['motion_timeout'], configure=False)
             camera, tf = RosCamera(), geometry(config)
+            selected_products = set()
             for route in report['routes']:
                 route['views'] = []
                 if route['status'] != 'observed':
+                    continue
+                if all(name in selected_products for name in route['requested_products']):
+                    route['status'] = 'instance_zero_already_selected'
                     continue
                 route['status'] = 'approaching'
                 write_json(output / 'acquisition.json', report)
                 robot.move(SCAN_J)
                 k = [frame['intrinsics'][key] for key in ('fx', 'fy', 'ppx', 'ppy')]
                 try:
-                    route['distance_m'] = robot.approach(np.asarray(route['corners_base_m']), k, tf)
+                    route['distance_m'] = robot.approach(np.asarray(route['corners_base_m']), k, tf, allow_retreat=False)
                 except RuntimeError as error:
                     if not str(error).startswith('No controller IK solution'):
                         raise
@@ -157,8 +201,9 @@ def capture_worker(output):
                     write_json(output / 'acquisition.json', report)
                     continue
                 category_joints = robot.joints()
-                overview = output / 'detection/categories' / route['category']
-                overview_data = output / 'inputs/categories' / route['category']
+                route_id = route.get('view_id', route['category'])
+                overview = output / 'detection/categories' / route_id
+                overview_data = output / 'inputs/categories' / route_id
                 overview_manifest = capture_view(overview_data, route, robot, camera, node,
                                                  dict(config, steps=1), manifest['products'])
                 stage_settings(overview, config, overview_data, 'sam3.1', 'fine', steps=1,
@@ -173,24 +218,27 @@ def capture_worker(output):
                     labels = saved['product_ids'].tolist()
                 k = [source['intrinsics'][key] for key in ('fx', 'fy', 'ppx', 'ppy')]
                 for index, (label, mask) in enumerate(zip(labels, category_masks)):
-                    if label not in route['requested_products']:
+                    if label not in route['requested_products'] or label in selected_products:
                         continue
+                    # Instance 0 is the first confidence-ranked mask for this SKU;
+                    # never substitute another instance when its depth/observation fails.
+                    selected_products.add(label)
                     anchor = tf.mask_to_base(category_depth, mask, k, source['tcp_pose_mm_deg'])
-                    view = dict(category=route['category'], product_id=label, target_id=f'{label}_{index+1:03d}',
-                                status='depth_unavailable')
+                    view = dict(category=route['category'], product_id=label, target_id=f'{label}_000',
+                                instance_index=0, source_mask_index=index,
+                                status='depth_unavailable', category_view_id=route_id)
                     route['views'].append(view)
                     if len(anchor) < 12:
                         continue
                     low, high = np.percentile(anchor, (2, 98), axis=0)
-                    corners = np.array(list(product(*zip(low, high))))
                     view.update(status='approaching', anchor_bounds_base_m=[low.tolist(), high.tolist()])
                     write_json(output / 'acquisition.json', report)
                     robot.move(category_joints)
                     try:
-                        view['distance_m'] = robot.approach(corners, k, tf)
-                    except RuntimeError as error:
-                        if not str(error).startswith('No controller IK solution'):
-                            raise
+                        view['frontal_observation'] = frontal_observation(
+                            robot, category_depth, mask, k, source['tcp_pose_mm_deg'], tf, config, label)
+                        view['distance_m'] = view['frontal_observation']['distance_m']
+                    except ObservationUnavailable as error:
                         view.update(status='unreachable', error=str(error))
                         continue
                     view.update(status='capturing')
@@ -199,14 +247,13 @@ def capture_worker(output):
                     write_json(output / 'acquisition.json', report)
                     sequence = capture_view(view_dataset, route, robot, camera, node, config, manifest['products'])
                     segmentation = output / 'detection/products' / view['category'] / view['target_id']
-                    stage_settings(segmentation, config, view_dataset, 'sam3.1', 'fine', active_products=route['active_products'])
+                    stage_settings(segmentation, config, view_dataset, 'sam3.1', 'fine', active_products=[label])
                     if not infer_worker(segmentation, 'sam3.1', backend, device):
                         raise RuntimeError('Close-view SAM3 inference failed')
                     select_target_masks(view, view_dataset, sequence, segmentation, anchor, config)
                     view['status'] = 'captured'
                     write_json(output / 'acquisition.json', report)
-                detected = {view['product_id'] for view in route['views']}
-                route.update(status='visited', missing_products=[name for name in route['requested_products'] if name not in detected])
+                route.update(status='visited', missing_products=[name for name in route['requested_products'] if name not in selected_products])
                 write_json(output / 'acquisition.json', report)
             robot.move(SCAN_J)
         report['status'] = 'completed'
@@ -270,6 +317,7 @@ def load_estimator(method, config, device):
     if method == 'foundationpose':
         from vision_project.mesh_grasp import FoundationPosePipeline
         pipeline = FoundationPosePipeline(Path(config['mesh_grasp_config']), device)
+        pipeline.all_assets = tuple(pipeline.assets)
         pipeline.estimator = load_foundationpose().FoundationPose(device=device, iterations=3)
         return pipeline
     return None
@@ -290,6 +338,12 @@ def estimate(method, estimator, sample, config):
         center, height = axis_box(cloud, inward)
         extras.update(height_bounds_m=list(height), measured_mean_base_m=cloud.mean(0).tolist())
     else:
+        if method == 'foundationpose' and sample.get('product_id'):
+            label = sample['product_id']
+            keys = {key for key, item in estimator.config['objects'].items() if label in item.get('products', [])}
+            estimator.assets = [asset for asset in estimator.all_assets if asset.key in keys]
+            if not estimator.assets:
+                raise ValueError(f'No FoundationPose mesh configured for {label}; global mesh search disabled')
         estimator.processor.camera = camera[:3, 3]
         estimator.view = (sample['rgb'], sample['mask'], sample['intrinsics'], camera)
         if method in ('foundationpose', 'octmae'):
@@ -440,6 +494,7 @@ def method_worker(output, method):
                 sample, arrays = None, {}
                 try:
                     sample = read_input(dataset, frame, config)
+                    sample['product_id'] = view['product_id']
                     if frame['target_status'] == 'matched':
                         if load_error:
                             row.update(status='model_unavailable', error=load_error)

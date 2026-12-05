@@ -6,6 +6,14 @@ from pathlib import Path
 import re
 
 import numpy as np
+from PIL import Image
+
+
+def read_rgb(dataset, frame):
+    if frame.get('rgb_format') == 'npz_rgb':
+        with np.load(Path(dataset) / frame['rgb'], allow_pickle=False) as saved:
+            return saved['rgb'].copy()
+    return np.asarray(Image.open(Path(dataset) / frame['rgb']).convert('RGB'))
 
 
 def write_json(path, value):

@@ -14,7 +14,7 @@ import time
 import numpy as np
 from PIL import Image
 
-from annotations import digest, load_manifest, write_json
+from annotations import digest, load_manifest, write_json, read_rgb
 from artifacts import dataset_directory, dataset_reference, save_step
 from backends import Sam31, create_backend, suppress, timed
 from scoring import rates
@@ -165,25 +165,45 @@ def make_routes(prediction, depth, frame, products, config):
         if not len(points):
             continue
         low, high = np.percentile(points, (2, 98), axis=0)
-        bounds.setdefault(label, []).extend(list(product(*zip(low, high))))
+        bounds.setdefault(label, []).append(np.array(list(product(*zip(low, high)))))
         clouds.setdefault(label, []).append(points[::max(1, int(np.ceil(len(points)/1000)))])
+    from vision_project.robot import approach_view
+    camera = tf.base_camera(frame['tcp_pose_mm_deg'])
+    def partition(instances):
+        corners = np.concatenate(instances)
+        desired, center = approach_view(corners, camera, k)
+        required = float(np.linalg.norm(center-desired[:3, 3]))
+        current = float(np.linalg.norm(center-camera[:3, 3]))
+        if required > current+1e-6 and len(instances) > 1:
+            centers = np.array([row.mean(0) for row in instances])
+            order = np.argsort(centers[:, np.ptp(centers, axis=0).argmax()], kind='stable')
+            middle = len(order)//2
+            return partition([instances[i] for i in order[:middle]])+partition([instances[i] for i in order[middle:]])
+        return [(corners, required, current)]
     routes = []
     for category in dict.fromkeys(row['category'] for row in products.values()):
         requested = [name for name, row in products.items() if row['category'] == category]
-        route = dict(category=category, requested_products=requested, status='not_observed')
-        if category in bounds:
-            corners = np.asarray(bounds[category], float)
+        if category not in bounds:
+            routes.append(dict(category=category, view_id=category, requested_products=requested,
+                               status='depth_unavailable' if category in prediction['product_ids'] else 'not_observed'))
+            continue
+        sections = partition(bounds[category])
+        for index, (corners, required, current) in enumerate(sections, 1):
             region = np.asarray(category_region(corners, away, MARGIN, REAR))
             competing = {category}
             for other, samples in clouds.items():
                 if any(((points >= region[0]) & (points <= region[1])).all(1).mean() >= .5 for points in samples):
                     competing.add(other)
-            route.update(status='observed', corners_base_m=corners.tolist(), region_base_m=region.tolist(),
+            route = dict(category=category, requested_products=requested,
+                view_id=category if len(sections) == 1 else f'{category}_{index:03d}',
+                status='observed' if required <= current+1e-6 else 'framing_unreachable',
+                scan_distance_m=current, preferred_distance_m=required,
+                corners_base_m=corners.tolist(), region_base_m=region.tolist(),
                 competing_categories=sorted(competing),
                 active_products=[name for name, row in products.items() if row['category'] in competing])
-        elif category in prediction['product_ids']:
-            route['status'] = 'depth_unavailable'
-        routes.append(route)
+            if route['status'] == 'framing_unreachable':
+                route['error'] = f'Framing requires {required:.3f} m but current distance is {current:.3f} m; retreat disabled'
+            routes.append(route)
     return routes
 
 
@@ -205,7 +225,7 @@ def coarse_worker(destination, dataset, manifest, detector, config, model, torch
     try:
         frames = manifest['frames'][:config['steps']]
         for step, frame in enumerate(frames, 1):
-            rgb = np.asarray(Image.open(dataset / frame['rgb']).convert('RGB'))
+            rgb = read_rgb(dataset, frame)
             with np.load(dataset / frame['depth'], allow_pickle=False) as saved:
                 depth = saved['depth_m'].copy()
             if step == 1:
@@ -215,8 +235,12 @@ def coarse_worker(destination, dataset, manifest, detector, config, model, torch
             latest = prediction, depth, frame
             folder = destination / f'step_{step:03d}'
             labels = prediction['product_ids']
-            artifacts = save_step(folder, rgb, prediction['masks'], labels, prediction['scores'],
-                                  frame, model, step, catalog, dataset / frame['rgb'])
+            artifacts = {}
+            if config.get('scan_images_saved', True):
+                artifacts = save_step(folder, rgb, prediction['masks'], labels, prediction['scores'],
+                                      frame, model, step, catalog, dataset / frame['rgb'])
+            else:
+                folder.mkdir()
             row = {key: value for key, value in prediction.items() if key not in ('masks', 'scores')}
             row.update(model=model, frame_id=frame['id'], step=step, stamp_ns=frame['stamp_ns'],
                        rgb_sha256=frame['rgb_sha256'], scores=prediction['scores'].tolist(),
@@ -233,6 +257,33 @@ def coarse_worker(destination, dataset, manifest, detector, config, model, torch
     finally:
         write_json(destination / 'model.json', report)
     return latest
+
+
+def summarize_coarse(destination):
+    """Retain upper detection metadata/timings without depending on discarded SCAN pixels."""
+    from run import distribution, write_csv, stamp
+    config = json.loads((destination / 'settings.json').read_text())
+    name = config['models'][0]
+    model_path = destination / 'model.json'
+    model = json.loads(model_path.read_text()) if model_path.exists() else dict(status='failed', frames=[], error='No worker report')
+    rows = [json.loads(path.read_text()) for path in sorted(destination.glob('step_*/prediction.json'))]
+    if len(rows) != config['steps']:
+        model = dict(model, status='failed', error='Incomplete SCAN inference metadata')
+    timings = [{key: row[key] for key in ('model', 'frame_id', 'step', 'inference_ms', 'segmentation_ms',
+                'dino_ms', 'clip_ms', 'postprocess_ms', 'raw_masks') if key in row} for row in rows]
+    summary = dict(model=name, status=model['status'], measured_frames=len(rows), evaluated_frames=0,
+        timing=distribution([row['inference_ms'] for row in rows]), instance_metrics=None, products={},
+        missed_instances=[], excluded_gt=[], backend=model.get('backend'), error=model.get('error'),
+        scoring='SCAN images are not retained; only close-view masks are evaluated')
+    write_json(destination / 'model_summary.json', summary)
+    write_json(destination / 'summary.json', dict(updated=stamp(), scan_images_saved=False,
+        missing_gt=['scan_images_not_saved'], models=[summary]))
+    write_csv(destination / 'timings.csv', timings)
+    write_csv(destination / 'frames.csv', [])
+    write_csv(destination / 'products.csv', [])
+    write_csv(destination / 'summary.csv', [dict(model=name, status=model['status'], measured_frames=len(rows),
+                                               evaluated_frames=0, **summary['timing'])])
+    return model['status'] == 'completed'
 
 
 def capture_view(dataset, route, robot, camera, node, config, products):
@@ -304,6 +355,9 @@ def model_worker(output, model):
                                                      coarse_config, model, torch)
             report['routes'] = make_routes(prediction, depth, frame, manifest['products'], config)
             write_json(destination / 'hierarchy.json', report)
+            for route in report['routes']:
+                print(f'{model} category view {route["view_id"]}: {route["status"]} '
+                      f'{route.get("error", "")}', flush=True)
             if any(route['status'] == 'observed' for route in report['routes']):
                 import rclpy
                 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -325,7 +379,7 @@ def model_worker(output, model):
                     robot.move(SCAN_J)
                     k = [frame['intrinsics'][key] for key in ('fx', 'fy', 'ppx', 'ppy')]
                     try:
-                        distance = robot.approach(np.asarray(route['corners_base_m']), k, tf)
+                        distance = robot.approach(np.asarray(route['corners_base_m']), k, tf, allow_retreat=False)
                     except RuntimeError as error:
                         if not str(error).startswith('No controller IK solution'):
                             raise
@@ -335,7 +389,7 @@ def model_worker(output, model):
                         continue
                     route.update(status='capturing', distance_m=distance,
                                  approach_ms=(time.perf_counter() - start) * 1000)
-                    view = destination / 'fine' / route['category']
+                    view = destination / 'fine' / route.get('view_id', route['category'])
                     view_dataset = view / 'inputs'
                     route['directory'] = view.relative_to(destination).as_posix()
                     write_json(destination / 'hierarchy.json', report)
@@ -343,7 +397,7 @@ def model_worker(output, model):
                     capture_view(view_dataset, route, robot, camera, node, config, manifest['products'])
                     route['capture_ms'] = (time.perf_counter() - capture_start) * 1000
                     stage_settings(view, config, view_dataset, model, 'fine',
-                                   active_products=route['active_products'], category=route['category'])
+                                   active_products=route['active_products'], category=route['category'], view_id=route.get('view_id', route['category']))
                     route['status'] = 'visited' if infer_worker(view, model, backend, device) else 'inference_failed'
                     write_json(destination / 'hierarchy.json', report)
                 robot.move(SCAN_J)
@@ -397,7 +451,10 @@ def summarize_session(output, require_truth=False):
             if not (directory / 'settings.json').is_file():
                 failures.append(f'Missing stage settings: {stage}/{category}')
                 continue
-            summarize(directory, require_truth)
+            if stage == 'coarse' and config.get('scan_images_saved') is False:
+                summarize_coarse(directory)
+            else:
+                summarize(directory, require_truth)
             evaluation = json.loads((directory / 'summary.json').read_text())
             summary = json.loads((directory / 'model_summary.json').read_text())
             if summary['status'] != 'completed':
@@ -406,7 +463,8 @@ def summarize_session(output, require_truth=False):
                                   missing_gt=evaluation['missing_gt'], **summary))
             for kind in combined:
                 with (directory / (kind + '.csv')).open(newline='') as stream:
-                    model_tables[kind].extend(dict(row, stage=stage, category=category) for row in csv.DictReader(stream))
+                    model_tables[kind].extend(dict(row, stage=stage, category=category,
+                        view_id=directory.name if stage == 'fine' else '') for row in csv.DictReader(stream))
         status = 'failed' if failures else hierarchy['status']
         model_rows = []
         for stage in ('coarse', 'fine'):
@@ -417,10 +475,12 @@ def summarize_session(output, require_truth=False):
                 key: None for key in ('tp', 'fp', 'fn', 'precision', 'recall', 'f1')}
             model_rows.append(dict(model=model, stage=stage, status=status,
                 measured_frames=len(measured), evaluated_frames=sum(row['evaluated_frames'] for row in selected),
-                **distribution(measured), **totals, requested_categories=len(routes),
-                visited_categories=sum(route['status'] == 'visited' for route in routes),
+                **distribution(measured), **totals, requested_categories=len({route['category'] for route in routes}),
+                visited_categories=len({route['category'] for route in routes if route['status'] == 'visited'}),
+                requested_views=len(routes), visited_views=sum(route['status'] == 'visited' for route in routes),
                 not_observed_categories=sum(route['status'] == 'not_observed' for route in routes),
                 unreachable_categories=sum(route['status'] == 'unreachable' for route in routes),
+                framing_unreachable_views=sum(route['status'] == 'framing_unreachable' for route in routes),
                 depth_unavailable_categories=sum(route['status'] == 'depth_unavailable' for route in routes),
                 failed_categories=sum(route['status'] in ('failed', 'inference_failed') for route in routes),
                 unmeasured_gt=sum(obj['reason'] == 'depth_unavailable' for row in selected for obj in row['excluded_gt']),
@@ -438,7 +498,9 @@ def summarize_session(output, require_truth=False):
     for kind, table in combined.items():
         write_csv(output / (kind + '.csv'), table)
     write_json(output / 'summary.json', dict(schema='vision_project_hierarchical_results_v1', updated=stamp(),
-        models=reports, evaluation_scope='Separate per-frame upper-category and visited close-view SKU masks',
+        models=reports, scan_images_saved=config.get('scan_images_saved', True),
+        evaluation_scope=('Visited close-view SKU masks; upper detection metadata/timings only' if config.get('scan_images_saved') is False
+                          else 'Separate per-frame upper-category and visited close-view SKU masks'),
         fine_coverage='Not-observed/unreachable/depth-unavailable categories are unmeasured at fine stage; see routes',
         count_unit='Per-frame visible instances; frames/views can contain the same physical item',
         routing='Each model uses its own latest SCAN prediction; human GT never controls movement',
@@ -449,7 +511,7 @@ def summarize_session(output, require_truth=False):
 def annotate_session(output):
     from annotations import annotate
     config = json.loads((output / 'settings.json').read_text())
-    datasets = [dataset_directory(output, config)]
+    datasets = [] if config.get('scan_images_saved') is False else [dataset_directory(output, config)]
     for model in config['models']:
         path = output / model / 'hierarchy.json'
         if path.is_file():

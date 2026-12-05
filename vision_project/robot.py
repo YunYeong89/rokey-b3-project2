@@ -542,7 +542,7 @@ class ObservationRobot:
         for joints in path:
             self.validate_model(kinematics, joints)
 
-    def approach(self, points, intrinsics, geometry, validator=None, horizontal=False):
+    def approach(self, points, intrinsics, geometry, validator=None, horizontal=False, allow_retreat=True):
         current, joints = geometry.base_camera(self.pose()), self.joints()
         desired, center = approach_view(points, current, intrinsics)
         if horizontal:
@@ -551,7 +551,11 @@ class ObservationRobot:
             desired = observation_view(points, intrinsics, (int(intrinsics[3]*2), int(intrinsics[2]*2)), direction)
         direction = desired[:3, 2]
         near = np.linalg.norm(center-desired[:3, 3])
-        far = max(near, np.linalg.norm(center-current[:3, 3]))
+        current_distance = np.linalg.norm(center-current[:3, 3])
+        if not allow_retreat and near > current_distance+1e-6:
+            raise RuntimeError(f'No controller IK solution without retreat: framing requires {near:.3f} m, '
+                               f'current camera distance {current_distance:.3f} m')
+        far = max(near, current_distance) if allow_retreat else current_distance
         failures = dict(controller_ik=0, joint_limits=0, collision=0)
         for distance in np.unique(np.r_[np.arange(near, far, .05), far]):
             desired[:3, 3] = center-distance*direction
@@ -575,7 +579,8 @@ class ObservationRobot:
                     continue
                 solutions.append(q)
             if solutions:
-                print(f'Category approach: distance {distance:.3f} m; {len(solutions)} valid IK solutions; '
+                print(f'Category approach: distance {distance:.3f} m (current {current_distance:.3f} m); '
+                      f'{len(solutions)} valid IK solutions; '
                       f'rejections={failures}', flush=True)
                 self.move(min(solutions, key=lambda q: abs(q-joints).max()))
                 return float(distance)
