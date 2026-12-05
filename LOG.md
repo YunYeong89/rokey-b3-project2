@@ -630,3 +630,5 @@ ros2 run vision_project pick --instruction "Spam can" --headless
 - Default restock set: cola, pepsi (same coke PLY; the SAM3.1 label tells them apart), pepero, cup_ramen. Spam is excluded: no mesh. All products are assumed lying on the table.
 - Supervisor: new command `restock`, with the same hand-monitor readiness check as `order`. setup.py: console script `restock`.
 - Not run or tested here: the user tests it. Syntax check only. No colcon build, robot motion, commit or push. The shelf insertion path is a straight controller move without the collision planner. README unchanged.
+
+- Added `launch/restock.launch.py`: supervisor + worker (FoundationPose backend), the emergency monitor (`emergency:=auto`, on for the real robot) and the restock client (`start:=true`, `products:=...`). place and bridge are not started. The client now waits for the supervisor to report `idle` on `/robot_state` (`--wait`, default 900 s) before sending, so it can start together with the worker while the models load.

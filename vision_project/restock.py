@@ -5,7 +5,8 @@
   -> worker 액션 /restock (rokey_interfaces/PickPlace 형식 재사용: result picked = 진열한 상품, skipped/reasons, holding;
      feedback state/current/done/total/picked) -> supervisor /robot_state.
 
-    ros2 run vision_project restock [--products cola pepsi pepero cup_ramen]   # supervisor에 보내고 결과까지 표시
+    ros2 run vision_project restock [--products cola pepsi pepero cup_ramen]   # supervisor idle 뒤 보내고 결과까지 표시
+    ros2 launch vision_project restock.launch.py                                # supervisor·worker·emergency·클라이언트
 
 worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진행):
 1. HOME_J -> TCP를 base Z로 150 mm 올림 (home_lift): SAM3.1 하위 범주(products.json sam3_prompts) 마스크로 상품별 개수.
@@ -305,14 +306,16 @@ def main():
     from rokey_interfaces.srv import RobotCommand
     parser = argparse.ArgumentParser(description='Send a restock job to the supervisor and print its progress.')
     parser.add_argument('--products', nargs='*', default=list(RESTOCK), help='products.json ids to restock')
-    parser.add_argument('--timeout', type=float, default=1800.)
+    parser.add_argument('--wait', type=float, default=900., help='Seconds to wait for the supervisor to become idle.')
+    parser.add_argument('--timeout', type=float, default=1800., help='Seconds to wait for the restock result.')
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
     rclpy.init()
     node = rclpy.create_node('restock_client')
-    finished = {}
+    finished, supervisor = {}, {}
 
     def state(message):
         data = json.loads(message.data)
+        supervisor['state'] = data.get('state')
         if (data.get('job') or {}).get('kind') != 'restock':
             return
         if data.get('event') == 'feedback':
@@ -322,8 +325,14 @@ def main():
     node.create_subscription(String, 'robot_state', state, 10)
     client = node.create_client(RobotCommand, 'supervisor/command')
     try:
-        if not client.wait_for_service(timeout_sec=10.):
+        if not client.wait_for_service(timeout_sec=args.wait):
             raise RuntimeError('/supervisor/command unavailable (start the supervisor and worker first)')
+        # supervisor는 시작 때 HOME_J 이동과 worker 액션 서버(모델 로딩)를 기다린 뒤 idle이 됩니다.
+        deadline = time.monotonic()+args.wait
+        while rclpy.ok() and supervisor.get('state') != 'idle' and time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=.5)
+        if supervisor.get('state') != 'idle':
+            raise RuntimeError(f'supervisor not idle after {args.wait:.0f} s (state: {supervisor.get("state")})')
         future = client.call_async(RobotCommand.Request(command='restock', order_id=0,
                                                         payload=json.dumps(dict(product_ids=args.products))))
         rclpy.spin_until_future_complete(node, future, timeout_sec=10.)
