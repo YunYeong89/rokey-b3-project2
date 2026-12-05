@@ -3,7 +3,8 @@
 state: starting(tool/TCP 설정 · HOME_J · 액션 서버 대기) -> idle -> busy -> idle
        | holding (상품을 쥔 채 멈춤) | error (HOME_J로 못 돌아감). holding · error는 reset까지 명령을 받지 않습니다.
 /supervisor/command (RobotCommand): order {"product_ids", "new_bag"} -> /pick_and_place, inventory {"product_ids"} ->
-/inventory_check, new_bag (다음 주문은 봉투 기록을 비우고 시작), status,
+/inventory_check, restock {"product_ids"} -> /restock (PickPlace 형식, 비우면 진열 대상 전부: ros2 run vision_project restock),
+new_bag (다음 주문은 봉투 기록을 비우고 시작), status,
 reset (holding/error에서: 직원이 상품을 받친 상태로 RG2를 다 연 뒤 HOME_J -> idle).
 /robot_state (std_msgs/String JSON): state, job, event(started | feedback | result), feedback, result — 1초마다도 냄.
 """
@@ -33,7 +34,8 @@ class Supervisor:
         self.state, self.job, self.new_bag, self.message, self.lock = 'starting', None, True, '', Lock()
         self.publisher = self.node.create_publisher(String, 'robot_state', 10)
         self.actions = dict(order=ActionClient(self.node, PickPlace, 'pick_and_place', callback_group=group),
-                            inventory=ActionClient(self.node, InventoryCheck, 'inventory_check', callback_group=group))
+                            inventory=ActionClient(self.node, InventoryCheck, 'inventory_check', callback_group=group),
+                            restock=ActionClient(self.node, PickPlace, 'restock', callback_group=group))
         self.node.create_service(RobotCommand, 'supervisor/command', self.command, callback_group=group)
         self.node.create_timer(1., lambda: self.publish(), callback_group=group)
         self.args, self.callback_group, self.robot = args, group, None
@@ -60,7 +62,7 @@ class Supervisor:
             return
         with self.lock:
             self.emergency, self.emergency_at = status, time.monotonic()
-            if (self.job or {}).get('kind') == 'order' and self.state in ('busy', 'paused_safety'):
+            if (self.job or {}).get('kind') in ('order', 'restock') and self.state in ('busy', 'paused_safety'):
                 state = 'paused_safety' if status.get('block_motion') else 'busy'
                 changed = state != self.state
                 self.state = state
@@ -142,7 +144,7 @@ class Supervisor:
             elif command in self.actions:
                 if self.state != 'idle':
                     response.accepted, response.message = False, f'busy: robot {self.state}'
-                elif command == 'order' and self.args.emergency and not (
+                elif command in ('order', 'restock') and self.args.emergency and not (
                         time.monotonic()-self.emergency_at <= .5 and self.emergency.get('ready') and
                         self.emergency.get('proximity_state') == 'CLEAR' and
                         not self.emergency.get('block_motion')):
@@ -153,6 +155,8 @@ class Supervisor:
                         goal = self.PickPlace.Goal(order_id=request.order_id, product_ids=ids,
                                                    new_bag=bool(payload.get('new_bag')) or self.new_bag)
                         self.new_bag = False
+                    elif command == 'restock':
+                        goal = self.PickPlace.Goal(order_id=request.order_id, product_ids=ids, new_bag=False)
                     else:
                         goal = self.InventoryCheck.Goal(product_ids=ids)
                     self.job = dict(kind=command, order_id=request.order_id, product_ids=ids)

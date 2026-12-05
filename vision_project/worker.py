@@ -14,6 +14,8 @@ pick_and_place, 상품마다:
   잘못 검출했거나 너비가 맞지 않아도 그대로 집습니다. 못 찾음 · 봉투 자리 없음 · 집기 동작 실패는 그 상품만 건너뛰고,
   그리퍼를 닫은 뒤 실패하면 holding으로 멈춥니다 (supervisor reset 전까지). 취소는 상품 사이에서만 받습니다.
 inventory_check: SCAN_J 상위 범주 -> 범주 시점 접근 -> SAM3.1 단독 정밀 검출로 개수.
+restock (노드 /restock, 액션 restock, PickPlace 형식 재사용): 테이블에 눕혀 둔 상품을 가판대의 같은 상품 앞 빈자리에 진열
+  (vision_project/restock.py RestockTask; picked = 진열한 상품).
 
     ros2 run vision_project worker --headless
 """
@@ -35,12 +37,13 @@ from vision_project.inventory_check import InventoryCheck
 from vision_project.model_loader import package_resource, products
 from vision_project.motion_gate import PickRestart
 from vision_project.perception import create_parser, empty_payload
+from vision_project.restock import RestockTask
 from vision_project.robot import HOME_J, SCAN_J, home_lift
 
 
 @dataclass
 class Job:
-    kind: str                 # order | inventory
+    kind: str                 # order | inventory | restock
     goal: object
     handle: object
     finished: Event = field(default_factory=Event)
@@ -52,7 +55,7 @@ class Job:
     result: dict = field(default_factory=dict)
 
 
-class Worker(InventoryCheck, GraspDetector):
+class Worker(InventoryCheck, RestockTask, GraspDetector):
     def __init__(self, args):
         from rokey_interfaces.action import InventoryCheck as InventoryAction, PickPlace
         from rokey_interfaces.srv import PlaceItem, PreparePlace, RobotCommand
@@ -65,11 +68,15 @@ class Worker(InventoryCheck, GraspDetector):
         self.basket_localizing = False
         self.inventory_node = rclpy.create_node('inventory_check')
         self.executor.add_node(self.inventory_node)
+        self.restock_node = rclpy.create_node('restock')
+        self.executor.add_node(self.restock_node)
         options = dict(goal_callback=self.accept, cancel_callback=lambda goal: CancelResponse.ACCEPT)
         self.actions = [
             ActionServer(self.node, PickPlace, 'pick_and_place', self.run_goal, callback_group=self.callback_group,
                          **options),
             ActionServer(self.inventory_node, InventoryAction, 'inventory_check', self.run_goal,
+                         callback_group=ReentrantCallbackGroup(), **options),
+            ActionServer(self.restock_node, PickPlace, 'restock', lambda handle: self.run_goal(handle, 'restock'),
                          callback_group=ReentrantCallbackGroup(), **options)]
         self.prepare_client = self.node.create_client(PreparePlace, 'place/prepare', callback_group=self.callback_group)
         self.place_client = self.node.create_client(PlaceItem, 'place/item', callback_group=self.callback_group)
@@ -77,7 +84,7 @@ class Worker(InventoryCheck, GraspDetector):
         self.photo_cancel_client = self.node.create_client(RobotCommand, 'place/photo_cancel',
                                                            callback_group=self.callback_group)
         self.node.create_service(RobotCommand, 'place/locate', self.locate_basket, callback_group=self.callback_group)
-        print('Worker: actions /pick_and_place, /inventory_check (idle at HOME_J)', flush=True)
+        print('Worker: actions /pick_and_place, /inventory_check, /restock (idle at HOME_J)', flush=True)
 
     def locate_basket(self, request, response):
         """Read-only localization at the settled bag view, reusing the worker's existing SAM3 model."""
@@ -235,13 +242,20 @@ class Worker(InventoryCheck, GraspDetector):
         return (GoalResponse.ACCEPT if self.job is None and self.state == 'idle'
                 and not getattr(self, 'basket_localizing', False) else GoalResponse.REJECT)
 
-    def run_goal(self, handle):  # GraspDetector.execute(payload)는 집기 실행이라 이름을 구분
-        order = isinstance(handle.request, self.PickPlace.Goal)
-        job = Job('order' if order else 'inventory', handle.request, handle)
-        if order:
-            self.state = 'order_next'
-        else:
-            self.start_inventory(list(handle.request.product_ids))
+    def run_goal(self, handle, kind=None):  # GraspDetector.execute(payload)는 집기 실행이라 이름을 구분
+        kind = kind or ('order' if isinstance(handle.request, self.PickPlace.Goal) else 'inventory')
+        order = kind != 'inventory'  # order와 restock은 PickPlace 결과 형식
+        job = Job(kind, handle.request, handle)
+        try:
+            if kind == 'order':
+                self.state = 'order_next'
+            elif kind == 'restock':
+                self.start_restock(list(handle.request.product_ids))
+            else:
+                self.start_inventory(list(handle.request.product_ids))
+        except Exception as error:
+            handle.abort()
+            return (self.PickPlace if order else self.InventoryAction).Result(success=False, message=str(error))
         self.job = job  # 추론 스레드가 이 작업을 진행
         job.finished.wait()
         if job.result.pop('canceled', False):
@@ -259,6 +273,8 @@ class Worker(InventoryCheck, GraspDetector):
             return frame[0], 'Idle at HOME_J: waiting for an action goal'
         try:
             self.robot.gate.wait()
+            if job.kind == 'restock':
+                return self.restock_step(job, frame)
             if job.kind == 'inventory':
                 overlay, status = self.inventory_step(frame)
                 if self.state == 'inventory_done':
@@ -273,6 +289,10 @@ class Worker(InventoryCheck, GraspDetector):
             return self.order_step(job, frame)
         except PickRestart:
             self.robot.gate.accept_restart()
+            if job.kind == 'restock':  # 닫기 전 손 감지: 개수·선반 측정 전이면 처음부터, 아니면 같은 상품을 새로 검출
+                self.state = 'restock_next' if self.restock['measured'] else 'restock_start'
+                self.restock_feedback(job, 'replanning_after_hand')
+                return frame[0], 'Restock pick invalidated by hand; detecting the table again'
             pid = job.goal.product_ids[job.index]
             self.start_item(self.products[pid]['sam3_prompts'][0], self.products[pid]['category'], recovering=True)
             self.feedback(job, 'replanning_after_hand')
@@ -504,7 +524,10 @@ class Worker(InventoryCheck, GraspDetector):
         if self.robot.gate.phase != 'place':
             self.robot.gate.set_phase('idle')
         holding = result.get('holding', False)
-        if job.kind == 'order':
+        if job.kind == 'restock' and self.rg is not None and not holding:  # RG2 Modbus는 place 노드도 씀
+            self.rg.close_connection()
+            self.rg = None
+        if job.kind in ('order', 'restock'):
             result = dict(result, picked=job.picked, skipped=[p for p, _ in job.skipped],
                           reasons=[r for _, r in job.skipped], holding=holding)
         if not holding:

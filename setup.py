@@ -64,6 +64,7 @@ setup(
             'supervisor = vision_project.supervisor:main',
             'emergency = vision_project.emergency:main',
             'bridge = vision_project.bridge:main',
+            'restock = vision_project.restock:main',
         ],
     },
 )

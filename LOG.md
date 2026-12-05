@@ -607,3 +607,26 @@ ros2 run vision_project pick --instruction "Spam can" --headless
 - Actual pretrained MPS inference on controlled gray RGB-D renders of the exact scanned reference meshes: cup_ramen->cup similarity0.928, center error2.379 mm; pepero->pepero0.934 /0.064 mm; cola->coke_bc0.949 /0.248 mm. All 3 passed existing quality and expected-shape gates. Each observation scores all three models, about46.6/49.0/46.8 sec on this MPS machine. Truth is evaluation only. These self-render tests do not establish physical robot accuracy or unseen mesh generalization. Inputs/registered meshes/error images/report: ignored `images/mesh_check/foundationpose_package_20261203/`.
 - No ROS/colcon build, Docker image build, physical robot action, native CUDA timing/accuracy claim or repository README update. Existing untracked `rokey-b3-project2/` remains untouched.
 - Deployment after pull: host `python -m pip install gdown` if absent; `python model/FoundationPose/download_weights.py`; in the existing ROS image run `colcon build --symlink-install --packages-select vision_project`, source install/setup.bash, then `ros2 launch vision_project robot.launch.py` (FoundationPose is default). Diagnostic-only: `ros2 launch vision_project robot.launch.py dry_run:=true stationary:=true`.
+
+## 2026-12-05 — Restock action: products lying on the table back to the same product on the shelf
+
+- Added `vision_project/restock.py`, ported from the vision_with_ur5e `sim/restock.py` handover flow and simplified per the user. It has the same communication shape as pick_and_place:
+  1. `ros2 run vision_project restock [--products ...]` sends `restock {"product_ids": [...]}` to `/supervisor/command` (RobotCommand).
+  2. The supervisor sends a goal to the worker action `/restock` on node `restock`.
+  3. The action reuses `rokey_interfaces/PickPlace`, so no interface change: result `picked` = restocked ids, plus `skipped`/`reasons`/`holding`; feedback `state`/`current`/`done`/`total`/`picked`.
+  4. Progress and the result come back on `/robot_state`, which the client prints. The worker and supervisor must be running.
+- Worker (`RestockTask` mixin, HOME_J start/end, stepped by the inference thread like inventory_check; waits for a fresh settled frame after each motion):
+  1. HOME_J, then TCP +150 mm along base Z (`home_lift`). SAM3.1 sub-category masks (products.json `sam3_prompts`) count each product on the table. Products with more items go first.
+  2. SCAN_J: SAM3.1 locates the same products on the shelf. Each product gets a y-aligned lane ROI from the measured 300 mm shelf depth: support = the copies' bottom, x = their centers, front edge = 98th percentile y of the board points at that height, occupied front = the copies' max y. There is no lane without board points or without the same product on the shelf. Placing into empty lanes is not done yet.
+  3. Per product label, until all its items are done:
+     - Look again from the raised HOME view.
+     - Register the mask with FoundationPose, restricted to that product's mesh(es) in mesh_grasp.json.
+     - Grasp vertically at the registered cloud's center. The closing axis is the narrow horizontal width; the opening is the section width in the pad band + 10 mm. The controller TCP z is kept ≥ table + 5 mm: a lower pose is raised to exactly 5 mm, using the model's `pinch_controller` offset.
+     - Lift 100 mm, then put the product in front of the same product, 12 mm gap, standing as displayed. The hand is level and enters along −y; a can takes a free yaw, a box picks the 180° twin facing the entry; a hand off −y by more than 25° is skipped. Release 3 mm high, back out 120 mm.
+     - The lane's occupied front advances. A full lane skips the rest of that product.
+  - Motion gate as in the latest pick flow: phase `pick` (with the goal's order id) from the first move until the gripper closes (`grip(hold=True)` → `carrying`), then `place` for the shelf insertion; the controller motions pick up `pick_generation` themselves.
+  - A hand restart before closure restarts from the count if the shelf lanes are not measured yet, else re-detects the same product. The supervisor shows `paused_safety` for restock jobs too.
+  - Holding semantics as for orders (failure after closure → holding). RG2 Modbus is released at the end. Needs the worker's `--grasp-backend foundationpose`.
+- Default restock set: cola, pepsi (same coke PLY; the SAM3.1 label tells them apart), pepero, cup_ramen. Spam is excluded: no mesh. All products are assumed lying on the table.
+- Supervisor: new command `restock`, with the same hand-monitor readiness check as `order`. setup.py: console script `restock`.
+- Not run or tested here: the user tests it. Syntax check only. No colcon build, robot motion, commit or push. The shelf insertion path is a straight controller move without the collision planner. README unchanged.
