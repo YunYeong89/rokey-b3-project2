@@ -275,6 +275,7 @@ class ObservationRobot:
         self.clients = {}
         for name, kind in (('aux_control/get_current_posx', srv.GetCurrentPosx),
                            ('aux_control/get_current_posj', srv.GetCurrentPosj),
+                           ('aux_control/get_tool_force', srv.GetToolForce),
                            ('system/get_robot_mode', srv.GetRobotMode), ('system/set_robot_mode', srv.SetRobotMode),
                            ('motion/check_motion', srv.CheckMotion),
                            ('motion/fkin', srv.Fkin),

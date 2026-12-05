@@ -661,3 +661,11 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - Images: the shelf views now draw the lane ROI flat on the board (it looked like an oversized product box), the copies' boxes in cyan and the measured front edge as a thick white line. The top view also draws the copies' boxes.
   - Checked only with a synthetic shelf (bottom 15 mm off the board, finds the board and the front edge). Not run on the robot.
 - Restock stopped just before closing the gripper with "Controller response timed out: motion/move_line" (real robot, user report). The straight moves (descent to the grasp, lift, shelf insert and back-off) used the controller `move_line` service, which no other node uses on the robot. pick and place run model-IK joint paths through `move_spline_joint` (`move_path`). Now `RestockTask.move_tcp(line=True)` builds the straight path the same way: model IK (`solve_ik`) from the current joints in 5 mm TCP steps, rejecting >0.3 rad per step, executed with `robot.move_path` (pause/resume and pick restart as in pick). The joint moves to above the grasp and outside the slot are unchanged (`move_pose`). Not run on the robot.
+- Restock release (user: it dropped products from too high; asked to lower slowly to the board, then open). The release pose now puts the product bottom at the measured board height (was +3 mm). The sequence:
+  1. Joint move to 12 cm in front of the slot at 15 mm above the board (`HOVER`).
+  2. Horizontal insert at half speed.
+  3. `lower_until_contact`: down at 0.3x speed to 5 mm above the planned bottom, then 1 mm steps at 0.2x. Between steps, while stopped, it reads the controller's external tool force (`aux_control/get_tool_force`, base z, mean of 3). It stops when the change from the start of the steps reaches 3 N (`CONTACT_FORCE`), or at most 8 mm below the planned board height (`PRESS`).
+  4. RG2 open, then straight back out 12 cm along +y at half speed.
+  - The log prints `Restock release: bottom ... mm from the planned board height, tool force z change ... N (contact|no contact)`.
+  - robot.py registers the `aux_control/get_tool_force` client.
+  - Not run on the robot. The 3 N threshold and the torque-based force estimate's noise are untested.

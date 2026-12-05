@@ -36,6 +36,9 @@ PAD_DEPTH = .02       # m, 패드 중심 = 정합 중심에서 접근 방향으�
 OPEN_EXTRA = .01      # m, 그리퍼 여는 폭 = 패드 구간 단면 폭 + 10 mm
 INSERT = .12          # m, 선반 앞에서 들어가기 전 거리 (+y)
 LIFT = .10            # m, 집은 뒤 위로 들어 올리는 높이
+HOVER = .015          # m, 선반에 수평 진입할 때 상품 바닥과 판 사이 높이
+PRESS = .008          # m, 닿음이 감지되지 않을 때 계산한 판 높이보다 더 내려가는 한도
+CONTACT_FORCE = 3.    # N, 정지 상태 공구 외력 z가 진입 높이 대비 이만큼 바뀌면 판에 닿았다고 봄
 
 
 def count_labels(labels):
@@ -250,7 +253,7 @@ def release_pinch(pinch, object_pose, slot, rotational):
     """선반 자리에 세워 넣을 때의 집기 점 자세: 진열 자세(상품 위 = +z, 앞면 = +y)에서 손이 수평으로 -y(선반 안쪽)를 향하게.
 
     잡은 손과 상품의 관계(inv(pinch) @ object_pose)를 그대로 두고, 캔은 축 둘레 회전을 자유롭게, 상자는 앞뒤 180도 대칭
-    둘 중 손 진입이 -y에 더 가까운 쪽을 고릅니다. 손이 -y에서 25도 넘게 벗어나면 None. 놓는 높이는 3 mm 위.
+    둘 중 손 진입이 -y에 더 가까운 쪽을 고릅니다. 손이 -y에서 25도 넘게 벗어나면 None. 상품 바닥 = 계산한 판 높이.
     """
     relative = np.linalg.inv(pinch)@object_pose
     approach_object = np.linalg.inv(relative)[:3, :3][:, 2]  # 손 진입 방향 (상품 좌표계)
@@ -262,7 +265,7 @@ def release_pinch(pinch, object_pose, slot, rotational):
     best = None
     for rotation in rotations:
         target = np.eye(4)
-        target[:3, :3], target[:3, 3] = rotation, np.asarray(slot)+[0., 0., .003]
+        target[:3, :3], target[:3, 3] = rotation, np.asarray(slot)
         hand = target@np.linalg.inv(relative)
         score = hand[:3, 2]@[0., -1., 0.]
         if best is None or score > best[0]:
@@ -373,7 +376,7 @@ class RestockTask:
         else:
             self.robot.move(np.degrees(path[-1]))
 
-    def move_tcp(self, pinch, line=True):
+    def move_tcp(self, pinch, line=True, speed=1.):
         """pinch(4x4 base, m)로 이동. line: 지금 관절에서 모델 IK로 5 mm 간격 직선 관절 경로를 만들어 관절 스플라인으로
         (pick · place와 같은 실행 방식; 컨트롤러 move_line은 응답 시간 초과가 나서 쓰지 않음). 아니면 컨트롤러 IK 관절 이동."""
         if not line:
@@ -389,7 +392,28 @@ class RestockTask:
             if not ok or abs(q-path[-1]).max() > .3:
                 raise RuntimeError(f'No straight joint path to TCP {np.round(pinch[:3, 3]*1000, 1).tolist()} mm')
             path.append(q)
-        self.robot.move_path(np.array(path))
+        self.robot.move_path(np.array(path), speed)
+
+    def lower_until_contact(self, contact, step=.001):
+        """contact(상품 바닥이 계산한 판 높이에 닿는 집기 자세) 5 mm 위까지 천천히 내린 뒤 1 mm씩 내리며, 멈춘 상태의
+        공구 외력 z가 시작 대비 CONTACT_FORCE 넘게 바뀌면 멈춤 (판 높이 · 정합 오차를 실제 닿음으로 보정). 최대 contact보다
+        PRESS 아래까지 내려가고, 그때까지 닿지 않아도 그 자리에서 멈춤 -> 멈춘 집기 자세."""
+        def force_z():
+            request = self.robot.srv.GetToolForce.Request(ref=0)
+            return float(np.mean([self.robot.call('aux_control/get_tool_force', request).tool_force[2] for _ in range(3)]))
+        target = contact.copy()
+        target[2, 3] += .005
+        self.move_tcp(target, speed=.3)
+        baseline = force_z()
+        while True:
+            change = force_z()-baseline
+            if abs(change) >= CONTACT_FORCE or target[2, 3] <= contact[2, 3]-PRESS+1e-6:
+                print(f'Restock release: bottom {(target[2, 3]-contact[2, 3])*1000:+.0f} mm from the planned board height, '
+                      f'tool force z change {change:+.1f} N ({"contact" if abs(change) >= CONTACT_FORCE else "no contact"})',
+                      flush=True)
+                return target
+            target[2, 3] -= step
+            self.move_tcp(target, speed=.2)
 
     def restock_shelf(self, job, frame):
         """가판대 탐지 단계: inventory_step을 진행하며 범주 시점의 선반 점군을 모으고, 끝나면 상품별 ROI를 만듭니다."""
@@ -486,7 +510,8 @@ class RestockTask:
         print(f'Restock {pid}: grasp {np.round(pinch[:3, 3]*1000, 1).tolist()} mm, open {width*1000:.0f} mm, '
               f'slot {np.round(slot*1000, 1).tolist()} mm', flush=True)
         above = pinch.copy(); above[2, 3] += LIFT
-        outside = release.copy(); outside[1, 3] += INSERT
+        hover = release.copy(); hover[2, 3] += HOVER  # 판 위 HOVER 높이로 수평 진입
+        outside = hover.copy(); outside[1, 3] += INSERT
         self.grip(width*1000)
         self.move_tcp(above, line=False)
         self.move_tcp(pinch)
@@ -495,9 +520,11 @@ class RestockTask:
         self.restock_feedback(job, 'placing')
         self.robot.gate.set_phase('place', int(job.goal.order_id))
         self.move_tcp(outside, line=False)
-        self.move_tcp(release)
+        self.move_tcp(hover, speed=.5)
+        down = self.lower_until_contact(release)  # 천천히 내려 판에 닿으면 멈추고 놓음
         self.grip(width*1000, hold=False)
-        self.move_tcp(outside)
+        down[1, 3] += INSERT
+        self.move_tcp(down, speed=.5)
         task['lanes'][pid] = occupy(task['lanes'][pid], slot, size)
         task['queue'].pop(0)
         job.picked.append(pid)
