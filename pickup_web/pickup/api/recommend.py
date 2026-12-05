@@ -30,8 +30,11 @@ def build(svc):
         """장바구니 '함께 구매하면 좋은 상품'. basket 은 담은 순서 (마지막 = 방금 담은 상품 -> 그 상품 기준 2개 + 전체 기준 1개)"""
         ids = _ids(basket)
         cid = _cid(user)
-        items, rec_id = svc.serve_rec("cart", cid, lambda: rec.for_basket(ids, customer_id=cid))
-        return {"items": items, "rec_id": rec_id, "title": REC_TITLE["cart"]}
+        items, rec_id, arm = svc.serve_cart(cid, ids)    # PICKUP_REC_CART_MODE=bandit 이면 로그인 손님은 밴딧이 고른 팔
+        out = {"items": items, "rec_id": rec_id, "title": REC_TITLE["cart"]}
+        if arm is not None:
+            out["arm"] = arm                              # 확인용 (손님 화면은 쓰지 않음)
+        return out
 
     @r.get("/api/recommend/home")
     def recommend_home(basket: str = "", user=Depends(current_user)):
@@ -50,7 +53,24 @@ def build(svc):
         if req.event != "click" or req.slot not in ("home", "cart"):
             raise HTTPException(400, "event 는 click, slot 은 home / cart")
         row = {k: getattr(req, k) for k in ("event", "slot", "product_id", "algo", "rec_id", "rank")}
-        svc.hist("log_events", [{**row, "customer_id": _cid(user), "source": svc.mode}])
+        cid = _cid(user)
+        tag = svc.bandit_click(cid, req.rec_id, req.product_id) if req.slot == "cart" and cid else {}
+        svc.hist("log_events", [{**row, "customer_id": cid, "source": svc.mode, **tag}])
+        return {"ok": True}
+
+    @r.get("/api/bandit", dependencies=[Depends(require_admin)])
+    def bandit_stats():
+        """장바구니 밴딧: 팔별 세션 · 노출 · 클릭 · 새 상품 클릭 + 설정 (밴딧이 꺼져 있으면 enabled false)"""
+        if svc.bandit is None:
+            return {"enabled": False}
+        return {"enabled": True, **svc.bandit.stats()}
+
+    @r.post("/api/bandit/reset", dependencies=[Depends(require_admin)])
+    def bandit_reset():
+        """장바구니 밴딧 상태를 사전 학습 값(warm_start.json)으로 되돌리기 (관리자만)"""
+        if svc.bandit is None:
+            raise HTTPException(409, "장바구니 밴딧이 꺼져 있어요 (PICKUP_REC_CART_MODE=bandit)")
+        svc.bandit.reset()
         return {"ok": True}
 
     @r.get("/api/rec_stats", dependencies=[Depends(require_admin)])

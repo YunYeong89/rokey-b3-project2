@@ -11,13 +11,15 @@
       - (order_uid, product_id) 가 기본키 -> 같은 주문을 두 번 기록해도 한 번만 저장
       - order_status : completed(로봇 담기 완료) -> picked_up(수령) / expired(안 가져감)
   rec_events  추천 노출·클릭·구매 기록 (추천 영역 분리 방식이 실제로 효과가 있는지 나중에 확인용)
-      ts, customer_id, rec_id, slot(home/cart), algo(R/S/C/popular), product_id, rank, event, order_id
+      ts, customer_id, rec_id, slot(home/cart), algo(R/S/C/popular), product_id, rank, event, order_id, source,
+      arm, episode_id  (장바구니 밴딧이 고른 팔 · 세션, pickup/rec_bandit.py. 밴딧을 안 쓰면 NULL)
 
 R 점수 = 이 고객이 그 상품을 산 주문 수 / 이 고객의 구매 완료 주문 수
   (한 주문에서 같은 상품을 여러 개 사도 1번으로 셈, expired 주문은 빼고 계산)
 
 실행 (시연용 샘플 고객 만들기):
     python3 -m pickup.history seed           # user1, user2, user3 (로그인 계정) 에 샘플 구매 이력
+    python3 -m pickup.history seed --heavy   # + user4: 주문 20번 · 주문마다 4~5개 (이력 많은 손님, 밴딧 시연용)
     python3 -m pickup.history show user2     # 고객 이력·R 점수 보기
     python3 -m pickup.history events         # 추천 노출/클릭/구매 집계
 """
@@ -80,6 +82,10 @@ class CustomerHistory:
             cols = {r[1] for r in self.db.execute("PRAGMA table_info(rec_events)")}
             if "source" not in cols:
                 self.db.execute("ALTER TABLE rec_events ADD COLUMN source TEXT")
+            # 장바구니 밴딧 (pickup/rec_bandit.py): 고른 팔 · 세션 번호. 예전 기록 · 밴딧을 안 쓸 때는 NULL
+            for col, typ in (("arm", "TEXT"), ("episode_id", "INTEGER")):
+                if col not in cols:
+                    self.db.execute(f"ALTER TABLE rec_events ADD COLUMN {col} {typ}")
 
     # ------------------------------------------------------------ 구매 이력
     def record_order(self, customer_id, order_id, order_uid, items, purchased_at=None, status="completed"):
@@ -145,16 +151,18 @@ class CustomerHistory:
     # ------------------------------------------------------------ 추천 반응 기록
     def log_events(self, rows):
         """rows: [{"customer_id","rec_id","slot","algo","product_id","rank","event","order_id","source"}]
-        source: robot(실제 로봇) / mock(데모) / replay(Instacart 손님 재생) - 분석 화면의 데이터 필터"""
+        source: robot(실제 로봇) / mock(데모) / replay(Instacart 손님 재생) - 분석 화면의 데이터 필터
+        (선택) arm, episode_id: 장바구니 밴딧이 고른 팔 · 세션"""
         if not rows:
             return
         now = time.time()
         with self.lock, self.db:
             self.db.executemany(
-                "INSERT INTO rec_events (ts, customer_id, rec_id, slot, algo, product_id, rank, event, order_id, source)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO rec_events (ts, customer_id, rec_id, slot, algo, product_id, rank, event, order_id, source,"
+                " arm, episode_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 [(now, clean_customer_id(r.get("customer_id")), r.get("rec_id"), r["slot"], r.get("algo"),
-                  r["product_id"], r.get("rank"), r["event"], r.get("order_id"), r.get("source")) for r in rows])
+                  r["product_id"], r.get("rank"), r["event"], r.get("order_id"), r.get("source"),
+                  r.get("arm"), r.get("episode_id")) for r in rows])
 
     def event_summary(self):
         """slot·algo 별 노출 / 클릭 / 구매 수와 비율"""
@@ -183,9 +191,29 @@ SEED = {
 }
 
 
-def seed(h):
+# 이력이 많은 손님 (seed --heavy, 밴딧 시연용): 주문 20번, 주문마다 4~5개. 기존 SEED 손님은 그대로 두고 추가만
+HEAVY_ID = "user4"
+HEAVY_STAPLES = ["milk_pack", "bread", "egg_pack", "water"]           # 거의 매번 사는 상품 (돌아가며 3개)
+HEAVY_EXTRAS = ["yogurt", "cereal", "juice", "sausage", "cup_ramen", "can_coffee", "nuts", "cookie"]
+
+
+def heavy_orders(n=20):
+    """user4 의 주문 n 개 (난수 없이 정해진 규칙: 기본 상품 3개 + 다른 상품 1~2개 → 4~5개)"""
+    out = []
+    for i in range(n):
+        items = {p: 1 for j, p in enumerate(HEAVY_STAPLES) if j != i % len(HEAVY_STAPLES)}
+        for k in range(1 + i % 2):
+            items[HEAVY_EXTRAS[(i + 3 * k) % len(HEAVY_EXTRAS)]] = 1
+        out.append(items)
+    return out
+
+
+def seed(h, heavy=False):
     now = time.time()
-    for cid, orders in SEED.items():
+    seeds = dict(SEED)
+    if heavy:
+        seeds[HEAVY_ID] = heavy_orders()
+    for cid, orders in seeds.items():
         for i, items in enumerate(orders):
             uid = f"seed-{cid}-{i}"
             ok = h.record_order(cid, -(i + 1), uid, items, purchased_at=now - (len(orders) - i) * 86400)
@@ -196,7 +224,7 @@ if __name__ == "__main__":
     h = CustomerHistory()
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "seed":
-        seed(h)
+        seed(h, heavy="--heavy" in sys.argv[2:])
     elif cmd == "show" and len(sys.argv) > 2:
         cid = sys.argv[2]
         print("주문:", *h.orders(cid), sep="\n  ")

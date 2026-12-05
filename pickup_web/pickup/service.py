@@ -12,7 +12,7 @@ from .analytics import Analytics
 from .planner import describe_ko, make_plan
 from .catalog import split_items
 from .auth import Accounts
-from .config import HISTORY_FILE, ORDERS_FILE, PICKUP_EXPIRE_MIN, RUNTIME
+from .config import HISTORY_FILE, ORDERS_FILE, PICKUP_EXPIRE_MIN, REC_CART_MODE, RUNTIME
 from .history import CustomerHistory
 from .inventory import Store
 from .orders import Orders, order_uid
@@ -70,12 +70,29 @@ class PickupService:
             "inventory_change", p, kind, shelf, wh, ref, note)
         self.track("startup", self.store.products, self.orders.orders)
         # 추천: 재고는 store 의 실시간 값 사용 (store.lock 을 잡은 상태에서 호출)
+        orders_fn = lambda cid: user_orders(self.history, cid)  # noqa: E731
+        # REC_CART_MODE="bandit": 기본 추천기(첫 화면 · 비로그인 장바구니)는 A, 로그인 손님 장바구니는 밴딧이 팔을 고름
         self.rec = Recommender(stock_fn=self.store.stock,       # orders_fn: REC_HOME_MODEL="lgbm" 일 때만 씀
-                               orders_fn=lambda cid: user_orders(self.history, cid))
+                               orders_fn=orders_fn, cart_mode="A" if REC_CART_MODE == "bandit" else None)
+        self.bandit = self._make_bandit(orders_fn) if REC_CART_MODE == "bandit" else None
         self.robot = None   # robot.connect_robot() 이 채움 (RobotLink / MockRobot)
         self.last_status = {}            # 주문별 마지막 로봇 상태 (음성 주문이 결과를 물어볼 때)
         self.bag_pending = {}            # 봉투 명령 req_id → {"event", "reply"}
         self.bag_ids = itertools.count(1)
+
+    def _make_bandit(self, orders_fn):
+        """장바구니 밴딧 (pickup/rec_bandit.py). 구매 이력 DB 가 없거나 실패하면 None (→ 장바구니 A)"""
+        if self.history is None:
+            print("[web] 구매 이력 DB 가 없어 장바구니 밴딧 없이 A 로 동작")
+            return None
+        try:
+            from .rec_bandit import CartBandit, load_warm, make_arms
+            recs, missing = make_arms(self.store.stock, orders_fn, lgbm=self.rec.lgbm, newitem=self.rec.newitem)
+            return CartBandit(HISTORY_FILE, recs, orders_fn, missing=missing, warm=load_warm(),
+                              source_fn=lambda: self.mode)
+        except Exception as e:
+            print(f"[web] 장바구니 밴딧 켜기 실패 ({type(e).__name__}: {e}) → A 로 동작")
+            return None
 
     @property
     def mode(self):
@@ -125,8 +142,9 @@ class PickupService:
                                  for pid, a in attrib.items() if pid in bought and a.get("slot")])
 
     # ------------------------------------------------------------ 추천
-    def serve_rec(self, slot, customer_id, make):
-        """추천 만들기 + 노출 기록. 추천에서 오류가 나도 빈 목록으로 (웹은 계속 동작)"""
+    def serve_rec(self, slot, customer_id, make, extra=None):
+        """추천 만들기 + 노출 기록. 추천에서 오류가 나도 빈 목록으로 (웹은 계속 동작)
+        extra: make() 가 채우는 dict (장바구니 밴딧의 arm · episode_id) → 노출 기록에 같이 남김"""
         try:
             with self.store.lock:
                 items = make()
@@ -134,10 +152,52 @@ class PickupService:
             print(f"[web] 추천 실패 ({slot}): {e}")
             items = []
         rec_id = secrets.token_hex(4)  # 이 추천 묶음 id (클릭·구매 기록과 연결)
+        tag = {k: extra[k] for k in ("arm", "episode_id") if k in extra} if extra else {}
         self.hist("log_events", [{"customer_id": customer_id, "rec_id": rec_id, "slot": slot, "algo": it["algo"],
-                                  "product_id": it["id"], "rank": i + 1, "event": "impression", "source": self.mode}
+                                  "product_id": it["id"], "rank": i + 1, "event": "impression", "source": self.mode,
+                                  **tag}
                                  for i, it in enumerate(items)])
         return items, rec_id
+
+    def serve_cart(self, customer_id, basket):
+        """장바구니 추천 → (상품, rec_id, 팔 또는 None). 밴딧은 로그인 손님만 (비회원 · 밴딧 꺼짐 · 오류면 기존 A 그대로)"""
+        def plain():
+            return self.rec.for_basket(basket, customer_id=customer_id)
+        if self.bandit is None or not customer_id:
+            items, rec_id = self.serve_rec("cart", customer_id, plain)
+            return items, rec_id, None
+        tag = {}
+
+        def make():
+            try:
+                items, info = self.bandit.serve(customer_id, basket)
+            except Exception as e:                      # 밴딧 문제로 장바구니 추천이 멈추면 안 됨
+                print(f"[web] 장바구니 밴딧 실패 ({type(e).__name__}: {e}) → A")
+                return plain()
+            tag.update(info)
+            return items
+        items, rec_id = self.serve_rec("cart", customer_id, make, extra=tag)
+        return items, rec_id, tag.get("arm")
+
+    def bandit_click(self, customer_id, rec_id, product_id):
+        """장바구니 추천 클릭을 밴딧 세션에 반영 → {"arm", "episode_id"} (클릭 기록에 같이 남김) 또는 {}"""
+        if self.bandit is None:
+            return {}
+        try:
+            return self.bandit.click(customer_id, rec_id, product_id) or {}
+        except Exception as e:
+            print(f"[web] 밴딧 클릭 기록 실패: {e}")
+            return {}
+
+    def bandit_close(self, customer_id, reason="order"):
+        """주문할 때 장바구니 밴딧 세션 마감 (학습). 실패해도 주문은 그대로"""
+        if self.bandit is None or not customer_id:
+            return False
+        try:
+            return self.bandit.close_customer(customer_id, reason)
+        except Exception as e:
+            print(f"[web] 밴딧 세션 마감 실패: {e}")
+            return False
 
     # ------------------------------------------------------------ 주문 (손님 화면 · 음성 공통)
     plan_async = PLAN_ASYNC
@@ -168,6 +228,7 @@ class PickupService:
             # 바로 '재고 확인 중' (손님 화면이 주문 직후 진행 창을 띄움). 이 상태라 계획을 만드는 동안 다른 주문은 BusyError
             store.status = {"order_id": oid, "state": "checking", "message": "담는 순서를 정하고 있어요",
                             "done": 0, "total": sum(split_items(items)[0].values())}
+        self.bandit_close(customer_id)   # 장바구니 밴딧: 이 손님의 장바구니 세션 마감 (밴딧이 꺼져 있으면 아무것도 안 함)
         if self.plan_async:              # 담는 순서(LLM 최대 PLAN_TIMEOUT 초) → /order 발행은 뒤에서 — 주문 응답을 기다리게 하지 않음
             threading.Thread(target=self._plan_and_send, args=(oid, items, source, shelf), daemon=True).start()
         else:

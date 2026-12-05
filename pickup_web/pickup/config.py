@@ -24,7 +24,15 @@ REC_LGBM_EMPTY_BASKET = os.environ.get("PICKUP_REC_LGBM_EMPTY_BASKET", "zero")
 #   A 지금 (방금 담은 상품 S→C 2 + 장바구니 전체 1)   B 예전에 산 상품(R 순) 먼저, 남는 칸은 A
 #   C 1칸 최근에 산 상품 + 1칸 S→C + 1칸 안 사 본 인기 상품   D C 와 같은데 1칸을 LGBM 상위 예전 구매로
 #   R+sc_new / R+newpop / R+lgbm  R 1칸 (산 상품 R 1위) + 새 상품 후보 2칸 (S→C / item_new_pop / model_newitem)
+#   bandit  로그인 손님마다 LinUCB 가 A · B · C · D · A+newpop · R+newpop 중 하나를 골라 장바구니 세션 동안 고정
+#           (pickup/rec_bandit.py, 비로그인 손님은 A). 아래 PICKUP_BANDIT_* 는 bandit 일 때만 씀
 REC_CART_MODE = os.environ.get("PICKUP_REC_CART_MODE", "A")
+BANDIT_WARM_FILE = REC_DATA / "bandit_v1" / "warm_start.json"   # 사전 학습 값 (bandit_export_warm.py 가 만듦)
+BANDIT_LEARN = os.environ.get("PICKUP_BANDIT_LEARN", "1") != "0"          # 0: 고르기만 하고 학습 안 함 (시연 고정용)
+BANDIT_ALPHA = float(os.environ.get("PICKUP_BANDIT_ALPHA", "0.2"))         # UCB 탐색 폭
+BANDIT_LAMBDA = float(os.environ.get("PICKUP_BANDIT_LAMBDA", "3.5"))       # 보상 = (클릭 + λ × 새 상품 클릭) / 노출
+BANDIT_EPS = float(os.environ.get("PICKUP_BANDIT_EPS", "0.05"))            # 이 확률로 팔을 무작위로 (선택 확률을 기록, 0 이면 없음)
+BANDIT_IDLE_MIN = float(os.environ.get("PICKUP_BANDIT_IDLE_MIN", "30"))    # 장바구니 추천이 이만큼(분) 없으면 세션 마감
 # 장바구니 칸3 '새 상품 칸' (REC_CART_MODE="A" 일 때, pickup/rec_newitem.py). 칸1 · 칸2 는 그대로
 #   "sc" 장바구니 전체 S→C (지금 그대로, 기본) / "sc_new" 새 상품 후보 중 S→C / "newpop" 새 상품 인기 / "lgbm" model_newitem
 NEWITEM_MODE = os.environ.get("PICKUP_NEWITEM_MODE", "sc")

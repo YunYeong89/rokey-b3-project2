@@ -306,6 +306,19 @@ const Dash = (() => {
         {yTick: v => v + "%", tooltip: {label: x => ` ${x.dataset.label} ${x.raw ?? "-"}% · 노출 ${num(algos[x.dataIndex].impression)}`}});
       chart("rcProd", "bar", p.map(r => r.name), [{label: "노출", data: p.map(r => r.impression)}, {label: "구매", data: p.map(r => r.purchase)}],
         {horizontal: true, tooltip: {label: x => ` ${x.dataset.label} ${num(x.raw)} · CTR ${pct(p[x.dataIndex].ctr, 2)} · ${krw(p[x.dataIndex].revenue)}`}});
+      if (d.bandit) {   // 장바구니 밴딧을 켠 적이 있을 때만 (PICKUP_REC_CART_MODE=bandit)
+        const B = d.bandit;
+        body(panel("장바구니 밴딧 · 팔별", table([["팔"], ["세션", "num"], ["노출", "num"], ["클릭", "num"], ["CTR", "num"], ["새 상품 클릭", "num"], ["학습한 세션", "num"]],
+          B.map(r => [esc(r.arm), num(r.sessions) + (r.open ? ` <small>(열림 ${r.open})</small>` : ""), num(r.imp), num(r.clk), pct(r.ctr, 2), num(r.new_clk), num(r.learned)]),
+          {empty: "아직 밴딧 세션이 없어요 (로그인 손님이 장바구니에 담으면 시작)"})
+          + `<div class="note">로그인 손님의 장바구니 세션(주문 또는 30분 미사용으로 마감) · 상품 · 분류 필터는 적용 안 됨</div>`
+          + `<button class="btn ghost" id="bdReset" style="margin-top:10px">사전 학습 값으로 되돌리기</button>`, "기간 = 세션 시작 시각"));
+        $("#bdReset").addEventListener("click", async () => {
+          if (!confirm("장바구니 밴딧 학습 상태를 사전 학습 값으로 되돌릴까요? (지금까지 배운 값은 사라져요, 기록은 남아요)")) return;
+          try {await API.post("/api/bandit/reset"); toast("사전 학습 값으로 되돌렸어요"); load(true)} catch (e) {toast(e.message || "되돌리기 실패")}
+        });
+        setCsv("장바구니 밴딧", ["팔", "세션", "노출", "클릭", "CTR", "새 상품 클릭", "학습한 세션"], B.map(r => [r.arm, r.sessions, r.imp, r.clk, r.ctr, r.new_clk, r.learned]));
+      }
       setCsv("유형별", ["구분", "노출", "클릭", "CTR", "구매", "구매 전환율", "판매 금액"], algos.map(r => [r.name, r.impression, r.click, r.ctr, r.purchase, r.conversion, r.revenue]));
       setCsv("상품별", ["상품", "노출", "클릭", "CTR", "구매", "판매 금액"], p.map(r => [r.name, r.impression, r.click, r.ctr, r.purchase, r.revenue]));
     },

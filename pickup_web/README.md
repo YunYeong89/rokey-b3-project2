@@ -32,6 +32,7 @@ pickup_web/
 │   ├── recommender.py     추천 (Recommender.home / for_basket / substitute)
 │   ├── rec_lgbm.py        선택 옵션: 첫 화면 LightGBM 랭킹 (특징 계산 · 모델 점수, 아래 "LightGBM 첫 화면")
 │   ├── rec_newitem.py     선택 옵션: 장바구니 칸3 새 상품 칸 (아래 "새 상품 칸")
+│   ├── rec_bandit.py      선택 옵션: 장바구니 방식을 손님마다 고르는 LinUCB 밴딧 (아래 "장바구니 밴딧")
 │   ├── robot.py           웹 ↔ 로봇 연결: RobotLink(ROS2) / MockRobot(데모)
 │   ├── service.py         위를 하나로 묶은 서버 상태 (PickupService), 로봇 상태 처리
 │   └── api/               FastAPI 라우터 (화면별)
@@ -419,6 +420,7 @@ Instacart 주문 76,781건 (Validation 38,390 / Final Test 38,391), 11개 알고
 
 ```bash
 python3 -m pickup.history seed        # 시연용 샘플: user1·user2(우유·시리얼), user3(콜라·과자)
+python3 -m pickup.history seed --heavy  # + user4: 주문 20번 · 주문마다 4~5개 (이력 많은 손님, 장바구니 밴딧 시연용)
 python3 -m pickup.history show user1  # 이력과 R 점수
 python3 -m pickup.history events      # 추천 노출/클릭/구매 집계
 ```
@@ -431,6 +433,7 @@ python3 -m pickup.history events      # 추천 노출/클릭/구매 집계
 | `purchase` | 추천에서 담은 상품이 들어 있는 주문을 로봇이 완료했을 때 (주문의 `rec_attrib`로 연결) |
 
 `slot`(home / cart)과 `algo`(R / L / S / C / N / popular, L = LightGBM 옵션, N = 새 상품 칸)별로 모아서 화면 분리 방식이 효과가 있는지 비교할 수 있습니다 (`GET /api/rec_stats`).
+장바구니 밴딧을 켜면 장바구니 노출 · 클릭에 `arm`(고른 팔)과 `episode_id`(세션)가 같이 남습니다 (밴딧을 안 쓰면 NULL).
 
 ### Mock 모드로 추천 시험
 ```bash
@@ -579,6 +582,44 @@ R 1칸 + 새 상품 2칸 (같은 `REC_CART_MODE`):
 - 새 상품 2칸: 산 적 없고, 장바구니에 없고, 재고 있고, R 칸 상품이 아닌 것 (`NEWITEM_MODE` 와 같은 후보 · 점수, `algo` N). 코너 1개 제한은 없음
 - R 후보가 없으면(새 손님 · 비회원 등) R 칸도 새 상품으로 (`Recommender.r_fallback`), 새 상품이 모자라면 A 방식으로 채움 (`new_short`)
 - 비교: `python3 compare_rec_newitem_r.py --customers 1000 --seeds 1 2 3` → `data/rec_compare/newitem_r/newitem_r.csv`, `newitem_r.html`, `newitem_r_check.csv` (git 제외) 비교: `python3 compare_rec_cart.py --instacart data/instacart --customers 1000 --seeds 1 2 3` (표: `data/rec_compare/compare_cart.md`)
+
+### 선택 옵션: 장바구니 밴딧 (`REC_CART_MODE="bandit"`, `pickup/rec_bandit.py`)
+로그인 손님마다 LinUCB 가 장바구니 방식(팔) **A · B · C · D · A+newpop · R+newpop** 중 하나를 골라 그 장바구니 세션 동안 고정합니다.
+팔마다 위 표의 기존 방식을 그대로 쓰므로 재고 · 중복 · 코너 1개 규칙은 같습니다. 비회원은 A, 기본값(`A`)이면 밴딧 코드는 아예 쓰지 않습니다.
+
+- 오프라인 근거: `bandit_loop.py` (Instacart 재생 손님, 개발 70% / 최종 확인 30%). 최종 확인에서 클릭률은 B 와 같고(6.68% vs 6.67%) 새 상품 비율은 높음.
+  설정 α 0.2, λ 3.5, 기존 재생 손님 2,962명으로 미리 학습 (`data/recommend/bandit_v1/warm_start.json`, 팔별 A · b 합계 행렬만 — `python3 bandit_export_warm.py --src <bandit_loop 결과 폴더>`)
+- 특징 6개: `[1, 이력 있음, log1p(n)/3, 평균 장바구니/5, 최고 재구매율, min(지난 주문 뒤 날짜, 30)/30]` (n = 상품 2개 이상인 지난 주문 수, 표준화 없음)
+- 세션: 첫 장바구니 추천에서 팔을 고르고, **주문할 때** 또는 **30분 동안 장바구니 추천이 없으면** 마감
+- 보상: `(클릭 + λ × 새 상품 클릭) / 노출` (새 상품 = 세션 시작 때 산 적 없는 상품). 세션마다 한 번만 학습, 상태는 `bandit_state` 표 (서버를 다시 켜도 이어짐)
+- ε 확률로 무작위 팔, 고른 팔의 선택 확률을 `bandit_episodes.propensity` 에 기록 (나중에 오프라인 정책 평가용)
+- LightGBM 이 없으면 D, 새 상품 데이터가 없으면 A+newpop · R+newpop 은 고를 수 없는 팔로 빼고 동작
+
+| 환경변수 | 기본 | |
+|---|---|---|
+| `PICKUP_REC_CART_MODE` | `A` | `bandit` 이면 켬 |
+| `PICKUP_BANDIT_LEARN` | `1` | `0` 이면 고르기 · 기록만, 학습 안 함 |
+| `PICKUP_BANDIT_EPS` | `0.05` | 무작위 팔 확률 (`0` 이면 없음) |
+| `PICKUP_BANDIT_ALPHA` | `0.2` | UCB 탐색 폭 |
+| `PICKUP_BANDIT_LAMBDA` | `3.5` | 새 상품 클릭 가중치 |
+| `PICKUP_BANDIT_IDLE_MIN` | `30` | 세션 마감 (분) |
+
+관리자: `GET /api/bandit` (팔별 세션 · 노출 · 클릭 · 새 상품 클릭 · 학습 수), `POST /api/bandit/reset` (사전 학습 값으로 되돌리기).
+장바구니 추천 응답에 `arm` 이 붙음 (손님 화면은 쓰지 않음, 확인용).
+
+**시연** (고르기만, 학습 · 무작위 없음 → 같은 손님은 늘 같은 팔):
+```bash
+python3 -m pickup.history seed --heavy                 # user1~3 (주문 3번) + user4 (주문 20번 · 4~5개)
+python3 -m pickup.auth set user4 user                  # user4 로그인 계정 (비밀번호 입력, 예: user1234)
+PICKUP_REC_CART_MODE=bandit PICKUP_BANDIT_LEARN=0 PICKUP_BANDIT_EPS=0 python3 web_server.py --mock
+# 로그: "[bandit] 장바구니 밴딧 켜짐: 팔 [...] · ε 0.0 · 학습 끔"
+```
+| 손님 | 고르는 팔 | 화면 |
+|---|---|---|
+| user1 · user2 · user3 (주문 3번) | A+newpop | A 2칸 + 칸3 '처음 보는 상품' |
+| user4 (주문 20번, 4~5개) | B | 예전에 산 상품(R 순) 먼저 |
+| 처음 온 손님 (이력 없음) | C (이력이 없어 A 와 같은 추천) | A |
+| 비회원 | — | A |
 
 ## 상품 바꾸기
 `data/products.json` 하나만 고치면 서버·로봇 노드·브라우저 데모에 함께 반영됩니다.

@@ -23,6 +23,22 @@ def _rate(a, b):
     return round(a / b, 4) if b else None
 
 
+BANDIT_ARMS = ["A", "B", "C", "D", "A+newpop", "R+newpop"]
+
+
+def bandit_arms(db, f, s_ts, e_ts):
+    """장바구니 밴딧 (pickup/rec_bandit.py) 팔별 세션 · 노출 · 클릭 · 새 상품 클릭. 밴딧을 켠 적이 없으면 None (패널 숨김)
+    기간은 세션을 연 시각, 데이터 필터는 세션 출처(source). 상품 · 분류 필터는 적용하지 않음 (세션 단위라서)"""
+    if not db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='bandit_episodes'"):
+        return None
+    src, sargs = f.source_sql("COALESCE(source, 'unknown')")
+    rows = db.query("SELECT arm, COUNT(*) AS sessions, SUM(imp) AS imp, SUM(clk) AS clk, SUM(new_clk) AS new_clk,"
+                    " SUM(learned) AS learned, SUM(status='open') AS open FROM bandit_episodes"
+                    f" WHERE opened_at >= ? AND opened_at < ?{src} GROUP BY arm", (s_ts, e_ts, *sargs))
+    out = [{**r, "ctr": _rate(r["clk"], r["imp"])} for r in rows]
+    return sorted(out, key=lambda r: BANDIT_ARMS.index(r["arm"]) if r["arm"] in BANDIT_ARMS else 9)
+
+
 def recommendations(db, f):
     firsts = [t for t in (first_order_ts(db, f), db.query("SELECT MIN(ts) AS t FROM rec_events")[0]["t"]) if t]
     s_ts, e_ts, s, e = f.bounds(min(firsts) if firsts else None)
@@ -69,6 +85,7 @@ def recommendations(db, f):
            "by_product": sorted(rows(by_prod, {pid: pname(pid) for pid in by_prod}),
                                 key=lambda r: (-r["impression"], -r["purchase"]))[:15],
            "lift": association(db, f),
+           "bandit": bandit_arms(db, f, s_ts, e_ts),
            "notes": ["클릭 = 장바구니 추가 (추천 카드를 누르면 바로 담김)",
                      "추천 매출은 추천에서 담아 판매된 금액이며, A/B 테스트 없이 추천 때문에 늘어난 매출로 볼 수 없어요",
                      "데이터 필터는 추천 기록의 출처(robot / mock / replay)로 적용. 출처 칸이 생기기 전 기록은 unknown (전체에서만 보임)"]}
