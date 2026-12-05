@@ -756,3 +756,8 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - Logs `Restock release: bottom ... mm ..., tool force z change ... N (contact|no contact)`.
   - Not run on the robot. The force reading during the slow motion is untested.
 - Restock back-out after release 1.0x -> 2.5x (user: at least twice as fast): the straight move out of the shelf with an empty hand, both after placing and after the make-room push. Joint speed scales to 37.5 deg/s, acceleration by speed². Not run on the robot.
+- Restock shelf entry from outside the shelf (user: moving straight to an inner depth hit other products). The joint move from SCAN_J went to 12 cm in front of the slot. For a deep slot that pose was still inside the shelf: deepest point at −513 mm for a slot at −600 mm, with the front edge at −450. `outside_pose` now puts the start at least 12 cm out (`INSERT`), and far enough that the deepest point of hand and held product (TCP or product back face) is 3 cm (`OUTSIDE_MARGIN`) outside the lane front edge.
+  - Only that pose is reached by joint move; the shelf is entered and left by straight horizontal lines.
+  - The back-out after the release goes to the same outside rule (TCP 3 cm outside the edge), so the next joint move starts outside the shelf. The make-room push uses the same entry and back-out.
+  - `line_path` caps a straight line at 99 steps (spline limit 100 waypoints), so long inserts stay valid.
+  - Check: slots at −600 and −700 mm now start at TCP −417 mm, deepest point −420 mm. A front slot (−480) is unchanged at 12 cm. Not run on the robot.

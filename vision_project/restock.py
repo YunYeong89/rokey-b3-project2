@@ -50,6 +50,7 @@ CONTACT_ABOVE = .005  # m, 계산한 판 높이 위 이만큼까지는 빠르게
 PRESS = .008          # m, 닿음이 감지되지 않을 때 계산한 판 높이보다 더 내려가는 한도
 CONTACT_FORCE = 3.    # N, 공구 외력 z가 내리기 직전 대비 이만큼 두 번 연속 바뀌면 판에 닿았다고 보고 멈춤
 PUSH_STEP = .01       # m, 앞 개체를 밀어 넣는 깊이 탐색 간격
+OUTSIDE_MARGIN = .03  # m, 선반 진입 · 후퇴 자세: 손과 잡은 상품의 가장 깊은 끝이 선반 앞 끝에서 이만큼 밖
 CLEARANCE = .02       # m, 빈자리에 놓을 때 양옆 물체와의 최소 간격
 
 
@@ -265,6 +266,16 @@ def trim_copy(points, size, margin=.01):
     keep = (points[:, 1] > front-size[1]-margin) & (abs(points[:, 0]-x) < size[0]/2+margin) & \
         (points[:, 2] < bottom+size[2]+margin)
     return points[keep] if keep.sum() >= 30 else points
+
+
+def outside_pose(tcp, front, deepest=None, insert=INSERT, margin=OUTSIDE_MARGIN):
+    """선반 밖 자세: tcp에서 +y로 insert 이상, 그리고 손(TCP)과 잡은 상품의 가장 깊은(-y) 끝(deepest, tcp 자세 기준 y)이 선반
+    앞 끝(front) + margin보다 밖이 될 때까지. 안쪽 깊이로 바로 관절 이동하면 다른 물체와 부딪히므로, 여기까지만 관절 이동하고
+    선반 안은 수평 직선으로 드나듦."""
+    out = tcp.copy()
+    deepest = tcp[1, 3] if deepest is None else min(tcp[1, 3], deepest)
+    out[1, 3] = max(tcp[1, 3]+insert, tcp[1, 3]+front+margin-deepest)
+    return out
 
 
 def front_grasp(low, high, size, support):
@@ -611,7 +622,7 @@ class RestockTask:
         tf = self.engine.tf
         path = [np.radians(self.robot.joints())]
         start = tf.base_tcp(path[0])[:3, 3]
-        steps = max(2, int(np.ceil(np.linalg.norm(pinch[:3, 3]-start)/.005)))
+        steps = min(max(2, int(np.ceil(np.linalg.norm(pinch[:3, 3]-start)/.005))), 99)  # 스플라인 100점 한도
         for fraction in np.linspace(0, 1, steps+1)[1:]:
             q, ok = solve_ik(tf.model, tf.data, tf.site, path[-1], start+fraction*(pinch[:3, 3]-start), pinch[:3, :3],
                              iters=100)
@@ -645,7 +656,7 @@ class RestockTask:
             return False
         self.restock_feedback(job, 'making_room')
         self.robot.gate.set_phase('place', int(job.goal.order_id))
-        outside = tcp.copy(); outside[1, 3] += INSERT
+        outside = outside_pose(tcp, roi['front_y'], high[1]-size[1])
         lifted = tcp.copy(); lifted[2, 3] += HOVER/2
         self.grip(opened*1000)
         self.move_tcp(outside, line=False)
@@ -668,8 +679,7 @@ class RestockTask:
         self.move_tcp(down)
         self.robot.gate.set_phase('place', int(job.goal.order_id))  # grip(hold)이 바꾼 carrying -> 놓기
         self.grip(opened*1000, hold=False)
-        down[1, 3] += depth+INSERT
-        self.move_tcp(down, speed=2.5)  # 놓은 뒤 후퇴 (빈 손)
+        self.move_tcp(outside_pose(down, roi['front_y']), speed=2.5)  # 놓은 뒤 선반 밖까지 후퇴 (빈 손)
         # 민 개체: 줄 상자 · 점군을 옮기고, SCAN_J 점군에서 옛 자리를 지움 (다음 판단에서 빈 곳)
         stale = (abs(scene[:, 0]-(low[0]+high[0])/2) < size[0]/2+.01) & (scene[:, 1] > high[1]-size[1]-.01) & \
             (scene[:, 1] < high[1]+.01) & (scene[:, 2] > roi['support_z']+.005)
@@ -812,7 +822,8 @@ class RestockTask:
               f'slot {np.round(slot*1000, 1).tolist()} mm', flush=True)
         above = pinch.copy(); above[2, 3] += LIFT
         hover = release.copy(); hover[2, 3] += HOVER+RAISE  # 판 위 HOVER + RAISE 높이로 수평 진입
-        outside = hover.copy(); outside[1, 3] += INSERT
+        front = (task['lanes'][pid] if pid in task['lanes'] else roi)['front_y']
+        outside = outside_pose(hover, front, slot[1]-size[1]/2)  # 손 · 상품이 선반 앞 끝 밖인 곳까지만 관절 이동
         self.grip(width*1000)
         self.move_tcp(above, line=False)
         self.move_tcp(pinch, speed=1.5)
@@ -827,8 +838,7 @@ class RestockTask:
         self.move_tcp(hover)  # 수평 진입
         down = self.lower_until_contact(release)  # 힘을 보며 내려 판에 닿으면 멈추고 놓음
         self.grip(width*1000, hold=False)
-        down[1, 3] += INSERT
-        self.move_tcp(down, speed=2.5)  # 놓은 뒤 후퇴 (빈 손)
+        self.move_tcp(outside_pose(down, front), speed=2.5)  # 놓은 뒤 선반 밖까지 후퇴 (빈 손)
         if pid in task['lanes']:
             task['lanes'][pid] = occupy(task['lanes'][pid], slot, size)
         else:  # 빈자리에 놓은 것: 다음 빈자리 탐색에서 막힌 곳
