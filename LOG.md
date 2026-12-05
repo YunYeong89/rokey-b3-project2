@@ -761,3 +761,9 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - The back-out after the release goes to the same outside rule (TCP 3 cm outside the edge), so the next joint move starts outside the shelf. The make-room push uses the same entry and back-out.
   - `line_path` caps a straight line at 99 steps (spline limit 100 waypoints), so long inserts stay valid.
   - Check: slots at −600 and −700 mm now start at TCP −417 mm, deepest point −420 mm. A front slot (−480) is unchanged at 12 cm. Not run on the robot.
+- Restock insert, push and back-out speeds x1.5 (user):
+  - Shelf insert with the product: 1.0x -> 1.5x.
+  - Entry to the front copy for make-room: 1.0x -> 1.5x.
+  - Make-room push: 0.5x -> 0.75x.
+  - Back-outs after release (placement and push): 2.5x -> 3.75x, i.e. joint speed 56 deg/s and acceleration ×14 over base.
+  - The force-sensing descent (2x then 0.5x) is unchanged. Not run on the robot.

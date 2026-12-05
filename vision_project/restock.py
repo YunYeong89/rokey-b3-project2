@@ -660,7 +660,7 @@ class RestockTask:
         lifted = tcp.copy(); lifted[2, 3] += HOVER/2
         self.grip(opened*1000)
         self.move_tcp(outside, line=False)
-        self.move_tcp(tcp)
+        self.move_tcp(tcp, speed=1.5)  # 앞 개체 쪽으로 수평 진입
         self.grip(closed*1000, hold=True)
         self.move_tcp(lifted)
         target = lifted
@@ -668,7 +668,7 @@ class RestockTask:
             candidate = lifted.copy(); candidate[1, 3] -= depth
             path = self.line_path(candidate)
             if path is not None:
-                self.robot.move_path(path, .5)
+                self.robot.move_path(path, .75)  # 밀어 넣기
                 target = candidate
                 break
             depth -= PUSH_STEP
@@ -679,7 +679,7 @@ class RestockTask:
         self.move_tcp(down)
         self.robot.gate.set_phase('place', int(job.goal.order_id))  # grip(hold)이 바꾼 carrying -> 놓기
         self.grip(opened*1000, hold=False)
-        self.move_tcp(outside_pose(down, roi['front_y']), speed=2.5)  # 놓은 뒤 선반 밖까지 후퇴 (빈 손)
+        self.move_tcp(outside_pose(down, roi['front_y']), speed=3.75)  # 놓은 뒤 선반 밖까지 후퇴 (빈 손)
         # 민 개체: 줄 상자 · 점군을 옮기고, SCAN_J 점군에서 옛 자리를 지움 (다음 판단에서 빈 곳)
         stale = (abs(scene[:, 0]-(low[0]+high[0])/2) < size[0]/2+.01) & (scene[:, 1] > high[1]-size[1]-.01) & \
             (scene[:, 1] < high[1]+.01) & (scene[:, 2] > roi['support_z']+.005)
@@ -835,10 +835,10 @@ class RestockTask:
         self.restock_feedback(job, 'placing')
         self.robot.gate.set_phase('place', int(job.goal.order_id))
         self.move_tcp(outside, line=False)
-        self.move_tcp(hover)  # 수평 진입
+        self.move_tcp(hover, speed=1.5)  # 수평 진입
         down = self.lower_until_contact(release)  # 힘을 보며 내려 판에 닿으면 멈추고 놓음
         self.grip(width*1000, hold=False)
-        self.move_tcp(outside_pose(down, front), speed=2.5)  # 놓은 뒤 선반 밖까지 후퇴 (빈 손)
+        self.move_tcp(outside_pose(down, front), speed=3.75)  # 놓은 뒤 선반 밖까지 후퇴 (빈 손)
         if pid in task['lanes']:
             task['lanes'][pid] = occupy(task['lanes'][pid], slot, size)
         else:  # 빈자리에 놓은 것: 다음 빈자리 탐색에서 막힌 곳
