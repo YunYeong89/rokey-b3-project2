@@ -18,3 +18,5 @@ __pycache__/
 /images/mesh_check/
 /images/place/
 /images/handoff/
+/benchmark/data/
+/benchmark/results/

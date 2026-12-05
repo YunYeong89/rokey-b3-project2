@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""Capture up to 20 SCAN-pose RGB-D frames and compare four segmentation models.
+
+Source checkout, ROS Python environment (bringup/camera only; stop pickplace launch):
+  python benchmark/run.py capture --move-scan --steps 20
+  python benchmark/run.py annotate
+  python benchmark/run.py run
+Inference can precede annotation; then score saved predictions without rerunning models:
+  python benchmark/run.py evaluate --output benchmark/results/<run>
+
+capture: --move-scan is the only option that moves the robot. Otherwise verify SCAN_J.
+Every model sees the exact same saved RGB and product prompts, without category ROI.
+Ground truth is human-confirmed visible-instance masks, never SAM3 predictions.
+Model loading/warmups, capture, GT scoring and image/JSON/CSV I/O are outside request timing.
+FastSAM uses its own internal CLIP; SAM2 uses the same CLIP/crops/selection policy.
+SAM3.1 uses native text grounding. No DINOv3, Grounding DINO or upper-category motion.
+"""
+import argparse
+from collections import Counter
+import csv
+from datetime import datetime
+import importlib.metadata
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from zoneinfo import ZoneInfo
+
+import numpy as np
+from PIL import Image
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT))
+
+from annotations import annotate, digest, load_manifest, load_truth, overlay, write_json
+from backends import MODELS
+from scoring import evaluate, rates
+
+
+def stamp():
+    return datetime.now(ZoneInfo('Asia/Seoul')).isoformat(timespec='seconds')
+
+
+def write_csv(path, rows):
+    headers = {
+        'timings.csv': ['model', 'frame_id', 'step', 'inference_ms', 'segmentation_ms', 'clip_ms', 'postprocess_ms', 'raw_masks'],
+        'summary.csv': ['model', 'status', 'measured_frames', 'evaluated_frames', 'mean_ms', 'median_ms', 'p95_ms',
+                        'std_ms', 'tp', 'fp', 'fn', 'precision', 'recall', 'f1'],
+        'frames.csv': ['model', 'frame_id', 'step', 'tp', 'fp', 'fn', 'precision', 'recall', 'f1', 'iou_threshold',
+                       'f1_iou75', 'pixel_f1', 'counts_correct', 'masks_correct', 'inference_ms', 'segmentation_ms',
+                       'clip_ms', 'postprocess_ms', 'raw_masks'],
+        'products.csv': ['model', 'frame_id', 'step', 'product_id', 'gt_count', 'predicted_count', 'tp', 'fp', 'fn',
+                         'precision', 'recall', 'f1', 'count_correct', 'masks_correct', 'pixel_f1', 'pixel_iou'],
+    }
+    fields = list(dict.fromkeys(headers.get(Path(path).name, []) + [key for row in rows for key in row]))
+    with Path(path).open('w', newline='') as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def catalog(path, selected):
+    from vision_project.model_loader import products
+    available = products(path)
+    if selected and set(selected) - available.keys():
+        raise ValueError(f'Unknown product IDs: {sorted(set(selected) - available.keys())}')
+    result = {name: row for name, row in available.items() if not selected or name in selected}
+    for name, row in result.items():
+        prompts = row.get('sam3_prompts')
+        if (not re.fullmatch(r'[A-Za-z0-9_-]+', name) or not isinstance(prompts, list) or not prompts or
+                any(not isinstance(text, str) or not text.strip() for text in prompts)):
+            raise ValueError(f'Invalid product ID/prompts: {name}')
+    if not result:
+        raise ValueError('At least one product is required')
+    return result
+
+
+def capture(args):
+    import rclpy
+    from rclpy.callback_groups import ReentrantCallbackGroup
+    from vision_project.realsense import RosCamera
+    from vision_project.robot import ObservationRobot, SCAN_J, spin
+    products = catalog(args.products, args.product_ids)
+    if args.dataset.exists():
+        raise FileExistsError(f'Dataset already exists; choose a new --dataset: {args.dataset}')
+    rclpy.init()
+    node, camera, executor = rclpy.create_node('scan_benchmark_capture'), None, None
+    manifest = dict(schema='vision_project_scan_benchmark_v1', created=stamp(),
+                    stage='scan_pose_full_scene', products=products, scan_joints_deg=list(SCAN_J), frames=[])
+    try:
+        executor = spin(node)
+        robot = ObservationRobot(node, ReentrantCallbackGroup(), args.robot_namespace, args.motion_timeout,
+                                 configure=args.move_scan)
+        if args.move_scan:
+            robot.move(SCAN_J)
+        if np.max(np.abs(robot.joints() - SCAN_J)) > args.pose_tolerance_deg:
+            raise RuntimeError('Robot is not at SCAN_J; position it there or explicitly pass --move-scan')
+        camera = RosCamera()
+        after = node.get_clock().now().nanoseconds + int(args.settle * 1e9)
+        args.dataset.mkdir(parents=True)
+        for index in range(1, args.steps + 1):
+            deadline = time.monotonic() + args.frame_timeout
+            while True:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('No fresh synchronized frame at SCAN_J')
+                try:
+                    _, exposure, (bgr, depth) = camera.read(timeout=.2)
+                except TimeoutError:
+                    continue
+                if exposure >= after and 0 <= node.get_clock().now().nanoseconds - exposure <= 1_000_000_000:
+                    break
+            joints = robot.joints()
+            if np.max(np.abs(joints - SCAN_J)) > args.pose_tolerance_deg:
+                raise RuntimeError('Robot moved away from SCAN_J during capture; capture stopped')
+            frame_id = f'scan_{index:03d}'
+            folder = args.dataset / frame_id
+            folder.mkdir()
+            Image.fromarray(bgr[:, :, ::-1]).save(folder / 'rgb.png')
+            np.savez_compressed(folder / 'depth.npz', depth_m=depth)
+            manifest['frames'].append(dict(id=frame_id, rgb=f'{frame_id}/rgb.png', depth=f'{frame_id}/depth.npz',
+                rgb_sha256=digest(folder / 'rgb.png'), stamp_ns=int(exposure),
+                depth_stamp_ns=int(camera.depth_stamp_ns), intrinsics=camera.intrinsics,
+                joints_at_receipt_deg=joints.tolist(), width=bgr.shape[1], height=bgr.shape[0]))
+            write_json(args.dataset / 'manifest.json', manifest)
+            print(f'Captured {frame_id} ({index}/{args.steps})', flush=True)
+            after = exposure + max(1, int(args.interval * 1e9))
+    finally:
+        if camera is not None:
+            camera.close()
+        if executor is not None:
+            executor.shutdown(timeout_sec=2.)
+        node.destroy_node()
+        rclpy.try_shutdown()
+    print(f'Dataset saved: {args.dataset}. Confirm visible masks/counts with the annotate command.', flush=True)
+
+
+def infer_worker(output, name):
+    import torch
+    from backends import create_backend, infer, timed
+    config = json.loads((output / 'settings.json').read_text())
+    dataset = Path(config['dataset'])
+    manifest = load_manifest(dataset)
+    if digest(dataset / 'manifest.json') != config['manifest_sha256']:
+        raise ValueError('Dataset manifest changed after this benchmark run was configured')
+    frames = manifest['frames'][:config['steps']]
+    folder = output / name
+    folder.mkdir()
+    report = dict(model=name, status='running', frames=[], created=stamp())
+    try:
+        device = config['device']
+        if device == 'auto':
+            device = 'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu'
+        report['device'] = device
+        report['versions'] = {package: importlib.metadata.version(package) for package in
+                              ('torch', 'torchvision', 'ultralytics', 'numpy')}
+        with torch.inference_mode():
+            backend, load_ms = timed(torch, device, lambda: create_backend(name, config, manifest['products'], device))
+            report.update(load_ms=load_ms, backend=backend.metadata, warmup_requests=config['warmup'])
+            first = np.asarray(Image.open(dataset / frames[0]['rgb']).convert('RGB'))
+            for _ in range(config['warmup']):
+                infer(backend, first, config, torch, device)
+            for step, frame in enumerate(frames, 1):
+                rgb = np.asarray(Image.open(dataset / frame['rgb']).convert('RGB'))
+                prediction = infer(backend, rgb, config, torch, device)
+                destination = folder / frame['id']
+                destination.mkdir()
+                masks = prediction.pop('masks')
+                scores = np.asarray(prediction.pop('scores'), float)
+                labels = prediction['product_ids']
+                if masks.shape != (len(labels), *rgb.shape[:2]) or scores.shape != (len(labels),):
+                    raise ValueError('Backend returned inconsistent masks, labels or scores')
+                np.savez_compressed(destination / 'masks.npz', masks=masks, scores=scores)
+                row = dict(model=name, frame_id=frame['id'], step=step, stamp_ns=frame['stamp_ns'],
+                    rgb_sha256=frame['rgb_sha256'], predicted_count=len(masks),
+                    scores=scores.tolist(),
+                    counts={product: labels.count(product) for product in manifest['products']}, **prediction)
+                write_json(destination / 'prediction.json', row)
+                Image.fromarray(overlay(rgb, masks, [f'{label} {score:.2f}' for label, score in zip(labels, scores)])
+                                ).save(destination / 'overlay.png')
+                report['frames'].append(frame['id'])
+                print(f'{name} {step}/{len(frames)}: masks={len(masks)}, inference={row["inference_ms"]:.1f} ms', flush=True)
+            report['status'] = 'completed'
+    except Exception as error:
+        report.update(status='failed', error=f'{type(error).__name__}: {error}')
+        print(f'{name} failed: {report["error"]}', flush=True)
+    finally:
+        write_json(folder / 'model.json', report)
+    return report['status'] == 'completed'
+
+
+def distribution(values):
+    if not values:
+        return dict(mean_ms=None, median_ms=None, p95_ms=None, std_ms=None)
+    return dict(mean_ms=float(np.mean(values)), median_ms=float(np.median(values)),
+                p95_ms=float(np.percentile(values, 95)), std_ms=float(np.std(values)))
+
+
+def summarize(output, require_truth=False):
+    config = json.loads((output / 'settings.json').read_text())
+    dataset = Path(config['dataset'])
+    manifest = load_manifest(dataset)
+    if digest(dataset / 'manifest.json') != config['manifest_sha256']:
+        raise ValueError('Dataset manifest changed after this benchmark run was configured')
+    frames = manifest['frames'][:config['steps']]
+    truths, missing_gt = {}, []
+    for frame in frames:
+        folder = dataset / Path(frame['rgb']).parent
+        if not (folder / 'gt.json').is_file() or not (folder / 'gt.npz').is_file():
+            missing_gt.append(frame['id'])
+        else:
+            truths[frame['id']] = load_truth(dataset, frame, manifest['products'], (frame['height'], frame['width']))
+    if missing_gt and require_truth:
+        raise ValueError(f'Human-reviewed GT missing for {missing_gt}; run annotate before evaluate')
+    evaluated = not missing_gt
+    metrics, timing_rows, item_rows, model_rows, reports = [], [], [], [], []
+    for name in config['models']:
+        model_path = output / name / 'model.json'
+        model = json.loads(model_path.read_text()) if model_path.exists() else dict(status='failed', error='No worker report')
+        completed = model['status'] == 'completed'
+        if completed and any(not (output / name / frame['id'] / filename).is_file()
+                             for frame in frames for filename in ('prediction.json', 'masks.npz')):
+            model = dict(model, status='failed', error='Incomplete prediction artifacts; metrics withheld')
+            completed = False
+        results = []
+        elapsed = []
+        for step, frame in enumerate(frames, 1):
+            prediction_path = output / name / frame['id'] / 'prediction.json'
+            if not prediction_path.is_file():
+                continue
+            prediction = json.loads(prediction_path.read_text())
+            if prediction['rgb_sha256'] != frame['rgb_sha256']:
+                raise ValueError(f'Prediction refers to changed RGB: {name}/{frame["id"]}')
+            timing = {key: prediction[key] for key in ('model', 'frame_id', 'step', 'inference_ms',
+                                                       'segmentation_ms', 'clip_ms', 'postprocess_ms', 'raw_masks')}
+            timing_rows.append(timing)
+            elapsed.append(prediction['inference_ms'])
+            if not evaluated or not completed:
+                continue
+            with np.load(prediction_path.with_name('masks.npz'), allow_pickle=False) as saved:
+                masks, scores = saved['masks'].copy(), saved['scores'].copy()
+            gt, objects = truths[frame['id']]
+            result = evaluate(masks, prediction['product_ids'], scores, gt, objects,
+                              manifest['products'], config['iou_threshold'])
+            result75 = evaluate(masks, prediction['product_ids'], scores, gt, objects, manifest['products'], .75)
+            result.update(model=name, frame_id=frame['id'], step=step, inference_ms=prediction['inference_ms'])
+            write_json(prediction_path.with_name('evaluation.json'), result)
+            results.append(result)
+            metrics.append(dict(timing,
+                **{key: result[key] for key in ('tp', 'fp', 'fn', 'precision', 'recall', 'f1')},
+                iou_threshold=config['iou_threshold'], f1_iou75=result75['f1'], pixel_f1=result['pixel']['f1'],
+                counts_correct=result['all_counts_correct'], masks_correct=result['all_masks_correct']))
+            for item in result['products']:
+                item_rows.append(dict(model=name, frame_id=frame['id'], step=step,
+                    **{key: item[key] for key in ('product_id', 'gt_count', 'predicted_count', 'tp', 'fp', 'fn',
+                                                  'precision', 'recall', 'f1', 'count_correct', 'masks_correct')},
+                    pixel_f1=item['pixel']['f1'], pixel_iou=item['pixel_iou']))
+        totals = rates(*(sum(row[key] for row in results) for key in ('tp', 'fp', 'fn')))
+        products = {}
+        if results:
+            for product in manifest['products']:
+                selected = [next(item for item in row['products'] if item['product_id'] == product) for row in results]
+                products[product] = dict(**rates(*(sum(row[key] for row in selected) for key in ('tp', 'fp', 'fn'))),
+                    gt_opportunities=sum(row['gt_count'] for row in selected),
+                    predicted_instances=sum(row['predicted_count'] for row in selected),
+                    frames_with_correct_masks=sum(row['masks_correct'] for row in selected),
+                    frames_with_correct_counts=sum(row['count_correct'] for row in selected),
+                    measured_frames=len(selected))
+        summary = dict(model=name, status=model['status'], measured_frames=len(elapsed), evaluated_frames=len(results),
+                       timing=distribution(elapsed), instance_metrics=totals if results else None, products=products,
+                       missed_instances=[dict(frame_id=row['frame_id'], **obj) for row in results for obj in row['missed']],
+                       backend=model.get('backend'), error=model.get('error'))
+        reports.append(summary)
+        model_rows.append(dict(model=name, status=model['status'], measured_frames=len(elapsed),
+            evaluated_frames=len(results), **summary['timing'],
+            **(totals if results else {key: None for key in ('tp', 'fp', 'fn', 'precision', 'recall', 'f1')})))
+    write_csv(output / 'timings.csv', timing_rows)
+    write_csv(output / 'summary.csv', model_rows)
+    write_csv(output / 'frames.csv', metrics)
+    write_csv(output / 'products.csv', item_rows)
+    report = dict(schema='vision_project_scan_results_v1', updated=stamp(), dataset=str(dataset),
+        evaluated=evaluated, missing_gt=missing_gt, iou_threshold=config['iou_threshold'], models=reports,
+        scoring='Confidence-ordered, product-aware one-to-one mask IoU matching against human GT',
+        count_unit='Per-frame visible instances; the same physical item may occur in up to 20 frames',
+        empty_case='Precision/recall/F1 with a zero denominator are null, not invented perfect scores',
+        timings='Per full frame across all product prompts; no per-product request time duplication')
+    write_json(output / 'summary.json', report)
+    print(f'Saved JSON/CSV: {output}; evaluated={evaluated}', flush=True)
+    if missing_gt:
+        print('Masks/timings are saved. Confirm GT with annotate, then evaluate this output; inference need not repeat.', flush=True)
+    return all(model['status'] == 'completed' for model in reports)
+
+
+def run(args):
+    manifest = load_manifest(args.dataset)
+    from vision_project.model_loader import model_directory
+    model_dir = model_directory()
+    args.output.mkdir(parents=True, exist_ok=False)
+    config = dict(dataset=str(args.dataset), manifest_sha256=digest(args.dataset / 'manifest.json'),
+        models=args.models, steps=min(args.steps, len(manifest['frames'])),
+        device=args.device, warmup=args.warmup, model_dir=str(model_dir), points_per_side=args.points_per_side,
+        sam3_checkpoint=str(args.sam3_checkpoint or model_dir / 'sam3/checkpoints/sam3.1_multiplex.pt'),
+        fastsam_variant=args.fastsam_variant, sam3_confidence=args.sam3_confidence,
+        clip_min_score=args.clip_min_score, clip_margin=args.clip_margin,
+        min_mask_area=args.min_mask_area, max_mask_area=args.max_mask_area,
+        mask_nms_iou=args.mask_nms_iou, iou_threshold=args.iou_threshold,
+        prompts={product: row['sam3_prompts'] for product, row in manifest['products'].items()},
+        protocol='Native SAM3 text; FastSAM internal CLIP; SAM2 + same CLIP. No DINOv3 or category ROI.')
+    write_json(args.output / 'settings.json', config)
+    for name in args.models:
+        # Each process releases all accelerator memory before the next model is loaded.
+        subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '_infer',
+                        '--output', str(args.output), '--model', name], check=False)
+    return summarize(args.output)
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = p.add_subparsers(dest='command', required=True)
+    for command in ('capture', 'annotate', 'run', 'evaluate', '_infer'):
+        sub = commands.add_parser(command)
+        if command in ('capture', 'annotate', 'run'):
+            sub.add_argument('--dataset', type=Path, default=HERE / 'data/scan')
+        if command in ('run', 'evaluate', '_infer'):
+            sub.add_argument('--output', type=Path, required=command in ('evaluate', '_infer'),
+                default=HERE / 'results' / datetime.now(ZoneInfo('Asia/Seoul')).strftime('%Y%m%dT%H%M%S_%f'))
+        if command in ('capture', 'run'):
+            sub.add_argument('--steps', type=int, choices=range(1, 21), default=20)
+        if command == 'capture':
+            sub.add_argument('--products', type=Path, default=ROOT / 'resource/products.json')
+            sub.add_argument('--product-ids', nargs='+')
+            sub.add_argument('--move-scan', action='store_true', help='Explicitly initialize tool/TCP and move to SCAN_J once')
+            sub.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')
+            sub.add_argument('--motion-timeout', type=float, default=120.)
+            sub.add_argument('--pose-tolerance-deg', type=float, default=1.)
+            sub.add_argument('--settle', type=float, default=1.)
+            sub.add_argument('--interval', type=float, default=.25)
+            sub.add_argument('--frame-timeout', type=float, default=15.)
+        elif command == 'run':
+            sub.add_argument('--models', nargs='+', choices=MODELS, default=list(MODELS))
+            sub.add_argument('--device', choices=('auto', 'cuda', 'cpu', 'mps'), default='auto')
+            sub.add_argument('--warmup', type=int, default=1)
+            sub.add_argument('--sam3-checkpoint', type=Path)
+            sub.add_argument('--fastsam-variant', choices=('FastSAM-s', 'FastSAM-x'), default='FastSAM-s')
+            sub.add_argument('--points-per-side', type=int, default=32)
+            sub.add_argument('--sam3-confidence', type=float, default=.5)
+            sub.add_argument('--clip-min-score', type=float, default=.25)
+            sub.add_argument('--clip-margin', type=float, default=.025)
+            sub.add_argument('--min-mask-area', type=float, default=.001)
+            sub.add_argument('--max-mask-area', type=float, default=.8)
+            sub.add_argument('--mask-nms-iou', type=float, default=.5)
+            sub.add_argument('--iou-threshold', type=float, default=.5)
+        elif command == '_infer':
+            sub.add_argument('--model', choices=MODELS, required=True)
+    return p
+
+
+def main():
+    p = parser()
+    args = p.parse_args()
+    for key in ('dataset', 'output', 'products', 'sam3_checkpoint'):
+        if getattr(args, key, None) is not None:
+            setattr(args, key, getattr(args, key).expanduser().resolve())
+    if args.command == 'capture':
+        if (not np.isfinite([args.motion_timeout, args.pose_tolerance_deg, args.frame_timeout,
+                             args.interval, args.settle]).all() or
+                min(args.motion_timeout, args.pose_tolerance_deg, args.frame_timeout) <= 0 or
+                min(args.interval, args.settle) < 0):
+            p.error('Timeouts/tolerance must be positive and capture intervals nonnegative')
+        capture(args)
+    elif args.command == 'annotate':
+        annotate(args.dataset)
+    elif args.command == 'run':
+        if (args.warmup < 0 or args.points_per_side < 1 or len(set(args.models)) != len(args.models) or
+                not 0 <= args.clip_margin <= 2 or not -1 <= args.clip_min_score <= 1 or
+                not 0 <= args.sam3_confidence <= 1 or not 0 < args.mask_nms_iou <= 1 or
+                not 0 < args.iou_threshold <= 1 or not 0 <= args.min_mask_area < args.max_mask_area <= 1):
+            p.error('Invalid model, threshold, mask-area or warmup setting')
+        return 0 if run(args) else 1
+    elif args.command == 'evaluate':
+        return 0 if summarize(args.output, require_truth=True) else 1
+    elif args.command == '_infer':
+        return 0 if infer_worker(args.output, args.model) else 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
