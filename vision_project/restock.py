@@ -628,10 +628,10 @@ class RestockTask:
         self.restock_feedback(job, 'placing')
         self.robot.gate.set_phase('place', int(job.goal.order_id))
         self.move_tcp(outside, line=False)
-        self.move_tcp(hover, speed=.5)
+        self.move_tcp(hover)  # 수평 진입
         down = hover.copy()
         down[2, 3] -= HOVER/2+RAISE  # 더 올린 RAISE만큼 더 내려, 판 위 HOVER/2에서 놓음 (힘 감지 없음)
-        self.move_tcp(down)
+        self.move_tcp(down, speed=2.)
         self.grip(width*1000, hold=False)
         down[1, 3] += INSERT
         self.move_tcp(down)
