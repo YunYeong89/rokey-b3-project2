@@ -6,14 +6,18 @@ Source checkout, ROS Python environment (bringup/camera only; stop pickplace lau
   python benchmark/run.py --device cuda --steps 20
 Default/live: move to SCAN_J, capture, run all four models, save data, return HOME_J.
 Manual GT annotation and later F1 evaluation do not delay the robot's return:
-  python benchmark/run.py annotate --output benchmark/results/<run>
-  python benchmark/run.py evaluate --output benchmark/results/<run>
+  python benchmark/run.py annotate --output benchmark/data/<run>
+  python benchmark/run.py evaluate --output benchmark/data/<run>
 Separate capture/offline commands remain available:
   python benchmark/run.py capture --move-scan --steps 20
   python benchmark/run.py annotate
   python benchmark/run.py run
 Inference can precede annotation; then score saved predictions without rerunning models:
-  python benchmark/run.py evaluate --output benchmark/results/<run>
+  python benchmark/run.py evaluate --output benchmark/data/<run>
+
+Default layout: benchmark/data/<run>/inputs + <model>/step_001 ... step_020.
+Each step saves labeled overlays, a mask-only preview, per-instance binary PNGs,
+an integer instance map, labels.json and a complete overlapping-mask NPZ archive.
 
 Standalone capture moves only with --move-scan. Offline run/annotate/evaluate never move the robot.
 Every model sees the exact same saved RGB and product prompts, without category ROI.
@@ -42,7 +46,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 
-from annotations import annotate, digest, load_manifest, load_truth, overlay, write_json
+from annotations import annotate, digest, load_manifest, load_truth, write_json
+from artifacts import LAYOUT, dataset_directory, dataset_reference, save_step, step_directory
 from backends import MODELS
 from scoring import evaluate, rates
 
@@ -100,7 +105,8 @@ def capture(args, run_models=False):
     manifest = dict(schema='vision_project_scan_benchmark_v1', created=stamp(),
                     stage='scan_pose_full_scene', products=products, scan_joints_deg=list(SCAN_J), frames=[])
     robot, home_error, failed, result = None, None, False, False
-    session = dict(started=stamp(), dataset=str(args.dataset), home_attempted=False, home_reached=False,
+    session = dict(started=stamp(), dataset=(dataset_reference(args.dataset, args.output) if run_models else str(args.dataset)),
+                   home_attempted=False, home_reached=False,
                    benchmark_success=False)
     try:
         executor = spin(node)
@@ -142,7 +148,7 @@ def capture(args, run_models=False):
         camera.close()
         camera = None
         print(f'Dataset saved: {args.dataset}', flush=True)
-        result = run(args) if run_models else True
+        result = run(args, output_prepared=True) if run_models else True
         session['benchmark_success'] = bool(result)
     except BaseException as error:
         failed = True
@@ -186,7 +192,7 @@ def infer_worker(output, name):
     import torch
     from backends import create_backend, infer, timed
     config = json.loads((output / 'settings.json').read_text())
-    dataset = Path(config['dataset'])
+    dataset = dataset_directory(output, config)
     manifest = load_manifest(dataset)
     if digest(dataset / 'manifest.json') != config['manifest_sha256']:
         raise ValueError('Dataset manifest changed after this benchmark run was configured')
@@ -210,21 +216,19 @@ def infer_worker(output, name):
             for step, frame in enumerate(frames, 1):
                 rgb = np.asarray(Image.open(dataset / frame['rgb']).convert('RGB'))
                 prediction = infer(backend, rgb, config, torch, device)
-                destination = folder / frame['id']
-                destination.mkdir()
+                destination = step_directory(output, name, frame, step, config)
                 masks = prediction.pop('masks')
                 scores = np.asarray(prediction.pop('scores'), float)
                 labels = prediction['product_ids']
                 if masks.shape != (len(labels), *rgb.shape[:2]) or scores.shape != (len(labels),):
                     raise ValueError('Backend returned inconsistent masks, labels or scores')
-                np.savez_compressed(destination / 'masks.npz', masks=masks, scores=scores)
+                artifacts = save_step(destination, rgb, masks, labels, scores, frame, name, step,
+                                      manifest['products'], dataset / frame['rgb'])
                 row = dict(model=name, frame_id=frame['id'], step=step, stamp_ns=frame['stamp_ns'],
                     rgb_sha256=frame['rgb_sha256'], predicted_count=len(masks),
-                    scores=scores.tolist(),
+                    scores=scores.tolist(), artifacts=artifacts,
                     counts={product: labels.count(product) for product in manifest['products']}, **prediction)
                 write_json(destination / 'prediction.json', row)
-                Image.fromarray(overlay(rgb, masks, [f'{label} {score:.2f}' for label, score in zip(labels, scores)])
-                                ).save(destination / 'overlay.png')
                 report['frames'].append(frame['id'])
                 print(f'{name} {step}/{len(frames)}: masks={len(masks)}, inference={row["inference_ms"]:.1f} ms', flush=True)
             report['status'] = 'completed'
@@ -245,7 +249,7 @@ def distribution(values):
 
 def summarize(output, require_truth=False):
     config = json.loads((output / 'settings.json').read_text())
-    dataset = Path(config['dataset'])
+    dataset = dataset_directory(output, config)
     manifest = load_manifest(dataset)
     if digest(dataset / 'manifest.json') != config['manifest_sha256']:
         raise ValueError('Dataset manifest changed after this benchmark run was configured')
@@ -265,14 +269,14 @@ def summarize(output, require_truth=False):
         model_path = output / name / 'model.json'
         model = json.loads(model_path.read_text()) if model_path.exists() else dict(status='failed', error='No worker report')
         completed = model['status'] == 'completed'
-        if completed and any(not (output / name / frame['id'] / filename).is_file()
-                             for frame in frames for filename in ('prediction.json', 'masks.npz')):
+        if completed and any(not (step_directory(output, name, frame, step, config) / filename).is_file()
+                             for step, frame in enumerate(frames, 1) for filename in ('prediction.json', 'masks.npz')):
             model = dict(model, status='failed', error='Incomplete prediction artifacts; metrics withheld')
             completed = False
         results = []
         elapsed = []
         for step, frame in enumerate(frames, 1):
-            prediction_path = output / name / frame['id'] / 'prediction.json'
+            prediction_path = step_directory(output, name, frame, step, config) / 'prediction.json'
             if not prediction_path.is_file():
                 continue
             prediction = json.loads(prediction_path.read_text())
@@ -286,6 +290,8 @@ def summarize(output, require_truth=False):
                 continue
             with np.load(prediction_path.with_name('masks.npz'), allow_pickle=False) as saved:
                 masks, scores = saved['masks'].copy(), saved['scores'].copy()
+                if 'product_ids' in saved.files and saved['product_ids'].tolist() != prediction['product_ids']:
+                    raise ValueError(f'Mask archive/JSON product labels disagree: {name}/{frame["id"]}')
             gt, objects = truths[frame['id']]
             result = evaluate(masks, prediction['product_ids'], scores, gt, objects,
                               manifest['products'], config['iou_threshold'])
@@ -318,6 +324,11 @@ def summarize(output, require_truth=False):
                        missed_instances=[dict(frame_id=row['frame_id'], **obj) for row in results for obj in row['missed']],
                        backend=model.get('backend'), error=model.get('error'))
         reports.append(summary)
+        model_folder = output / name
+        model_folder.mkdir(exist_ok=True)
+        write_json(model_folder / 'summary.json', summary)
+        for filename, rows in (('timings.csv', timing_rows), ('frames.csv', metrics), ('products.csv', item_rows)):
+            write_csv(model_folder / filename, [row for row in rows if row['model'] == name])
         model_rows.append(dict(model=name, status=model['status'], measured_frames=len(elapsed),
             evaluated_frames=len(results), **summary['timing'],
             **(totals if results else {key: None for key in ('tp', 'fp', 'fn', 'precision', 'recall', 'f1')})))
@@ -338,12 +349,13 @@ def summarize(output, require_truth=False):
     return all(model['status'] == 'completed' for model in reports)
 
 
-def run(args):
+def run(args, output_prepared=False):
     manifest = load_manifest(args.dataset)
     from vision_project.model_loader import model_directory
     model_dir = model_directory()
-    args.output.mkdir(parents=True, exist_ok=False)
-    config = dict(dataset=str(args.dataset), manifest_sha256=digest(args.dataset / 'manifest.json'),
+    args.output.mkdir(parents=True, exist_ok=output_prepared)
+    config = dict(layout=LAYOUT, dataset=dataset_reference(args.dataset, args.output),
+        manifest_sha256=digest(args.dataset / 'manifest.json'),
         models=args.models, steps=min(args.steps, len(manifest['frames'])),
         device=args.device, warmup=args.warmup, model_dir=str(model_dir), points_per_side=args.points_per_side,
         sam3_checkpoint=str(args.sam3_checkpoint or model_dir / 'sam3/checkpoints/sam3.1_multiplex.pt'),
@@ -368,13 +380,12 @@ def parser():
     for command in ('live', 'capture', 'annotate', 'run', 'evaluate', '_infer'):
         sub = commands.add_parser(command)
         if command in ('live', 'capture', 'annotate', 'run'):
-            sub.add_argument('--dataset', type=Path,
-                default=HERE / 'data' / (f'scan_{session_id}' if command == 'live' else 'scan'))
+            sub.add_argument('--dataset', type=Path, default=None if command == 'live' else HERE / 'data/scan')
         if command == 'annotate':
             sub.add_argument('--output', type=Path, help='Use the dataset recorded in this benchmark output')
         if command in ('live', 'run', 'evaluate', '_infer'):
             sub.add_argument('--output', type=Path, required=command in ('evaluate', '_infer'),
-                default=HERE / 'results' / session_id)
+                default=HERE / 'data' / session_id)
         if command in ('live', 'capture', 'run'):
             sub.add_argument('--steps', type=int, choices=range(1, 21), default=20)
         if command in ('live', 'capture'):
@@ -418,6 +429,8 @@ def main():
     for key in ('dataset', 'output', 'products', 'sam3_checkpoint'):
         if getattr(args, key, None) is not None:
             setattr(args, key, getattr(args, key).expanduser().resolve())
+    if args.command == 'live' and args.dataset is None:
+        args.dataset = args.output / 'inputs'
     if args.command in ('capture', 'live'):
         if (not np.isfinite([args.motion_timeout, args.pose_tolerance_deg, args.frame_timeout,
                              args.interval, args.settle]).all() or
@@ -436,7 +449,7 @@ def main():
         capture(args)
     elif args.command == 'annotate':
         if args.output is not None:
-            args.dataset = Path(json.loads((args.output / 'settings.json').read_text())['dataset']).resolve()
+            args.dataset = dataset_directory(args.output, json.loads((args.output / 'settings.json').read_text()))
         annotate(args.dataset)
     elif args.command == 'run':
         return 0 if run(args) else 1
