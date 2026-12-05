@@ -703,3 +703,12 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - Computed with the pepero mesh lying broad: TCP −15 mm, pads 12-36 mm above the table at the 89 mm contact gap, fingertip 2.0 mm at the 74 mm close target.
   - A lying 66 mm can is no longer clamped: TCP −3 mm, pads 11-35 mm, about 8 mm lower than before. Before, the 5 mm TCP clamp also overrode the 10/20 mm depth for cans.
   - Not run on the robot.
+- Restock closing direction perpendicular to the product z axis (user: spam was grasped across its top/bottom instead of its sides).
+  - Registered products: `top_grasp(model_points, up)` now closes along the horizontal direction perpendicular to the FoundationPose z axis (the product's up) when the product lies (|z_xy| > 0.5). So z stands up when the product is shelved. It falls back to the old narrow-footprint axis when that section is wider than `GRIPPER_MAX` (RG2 110 mm) − 5 mm.
+  - Spam (no mesh, no FoundationPose): `box_object(points, size_mm)` takes the up axis from products.json `size_mm` [length, width, height]. The measured box (two footprint axes, table height) is matched to it by the closest permutation, and the footprint axis given the height becomes z. Standing or no `size_mm` keeps the long footprint axis.
+  - `top_grasp` returns (pinch, open, close): open = section + 10 mm capped at 110 mm, close = section − 15 mm.
+  - Synthetic checks, all with release hand −y, product z up, camera offset up:
+    - spam lying front up (100 x 75 footprint, rotated 30°): closes across the 100 mm length (open 106, close 81 mm);
+    - registered pepero lying broad: closes across the 90 mm width (open 100, close 75 mm);
+    - lying can: across the diameter.
+  - Not run on the robot. A real RG2 pad gap below about 105 mm cannot fit the spam's sides.

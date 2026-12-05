@@ -36,6 +36,7 @@ SLOT_GAP = .015       # m, 같은 상품 앞에 놓을 때 앞뒤 간격 (정합
 FRONT_OVERHANG = .25  # 놓은 상품 앞면이 선반 앞 끝 밖으로 나와도 되는 비율 (상품 깊이의 1/4; 3/4은 판 위)
 PAD_DEPTH = .01       # m, 패드 중심 = 정합 중심에서 접근 방향으로 10 mm 더 (실기: 20 mm는 너무 깊었음)
 OPEN_EXTRA = .01      # m, 그리퍼 여는 폭 = 패드 구간 단면 폭 + 10 mm
+GRIPPER_MAX = .110    # m, RG2 최대 여는 폭 (onrobot max_width 1100)
 GRIP_SQUEEZE = .015   # m, 닫는 폭 = 패드 구간 단면 폭 - 15 mm (끝까지 닫으면 빼빼로 상자가 찌그러짐; pick --grip-squeeze 방식)
 INSERT = .12          # m, 선반 앞에서 들어가기 전 거리 (+y)
 LIFT = .10            # m, 집은 뒤 위로 들어 올리는 높이
@@ -246,27 +247,34 @@ def occupy(roi, slot, size):
     return roi
 
 
-def top_grasp(model_points, floor=FINGER_MARGIN, band=.012, depth=PAD_DEPTH):
-    """정합 점군 중심을 위에서 수직으로 잡는 TCP(rg2_pinch, base<-TCP 4x4, m)와 여는 폭 (m).
+def top_grasp(model_points, up=None, floor=FINGER_MARGIN, band=.012, depth=PAD_DEPTH):
+    """정합 점군 중심을 위에서 수직으로 잡는 TCP(rg2_pinch, base<-TCP 4x4, m), 여는 폭, 닫는 폭 (m).
 
-    닫는 방향 = 점군 xy의 좁은 폭 방향 (누운 캔은 축에 수직, 누운 빼빼로는 88 mm 폭), 폭 = 패드 구간(닫는 방향에 수직으로
+    닫는 방향 = 누운 상품(up: 상품 z = FoundationPose 자세의 위, base)이면 z에 수직인 수평 방향 (세워 넣을 때 z가 위로 섬;
+    그 폭이 GRIPPER_MAX - 5 mm보다 넓으면 아래 방식), 아니면 점군 xy의 좁은 폭 방향. 폭 = 패드 구간(닫는 방향에 수직으로
     +-band) 단면의 폭. grasp.py 정면 진입처럼 패드 중심 = 정합 중심 + depth (접근 방향, 아래로 10 mm), TCP = 패드 중심 -
     그 폭에서의 패드 오프셋 (planning.fingers). 바닥 마진은 TCP가 아니라 실제 손가락 끝에: RG2 손가락은 호를 그려 벌릴수록
     끝이 올라가므로 (TCP = 다 닫았을 때의 끝), 닫는 목표 폭(단면 폭 - GRIP_SQUEEZE, 가장 낮아질 때)에서 패드 끝의 z가 floor보다
     낮으면 그만큼만 올립니다 (누운 빼빼로: TCP는 테이블 아래 가상점이어도 손가락은 2 mm 위).
-    여는 폭 = 단면 폭 + OPEN_EXTRA (닫는 폭 = 여는 폭 - OPEN_EXTRA - GRIP_SQUEEZE).
+    여는 폭 = 단면 폭 + OPEN_EXTRA (GRIPPER_MAX까지), 닫는 폭 = 단면 폭 - GRIP_SQUEEZE.
     """
     from vision_project.planning import fingers
     points = np.asarray(model_points, float)
     center = (points.min(0)+points.max(0))/2
     flat = points[:, :2]-center[:2]
     _, _, axes = np.linalg.svd(flat, full_matrices=False)
-    closing = np.r_[axes[1], 0.]
     approach = np.array([0., 0., -1.])
+
+    def section_width(closing):
+        across = flat@np.cross(closing, approach)[:2]
+        section = flat[abs(across) < band]
+        return float(np.ptp((section if len(section) > 8 else flat)@closing[:2]))
+    closing = np.r_[axes[1], 0.]
+    if up is not None and np.linalg.norm(up[:2]) > .5:  # 누운 상품: 상품 z에 수직으로 닫음
+        lying = np.r_[-up[1], up[0], 0.]/np.linalg.norm(up[:2])
+        closing = lying if section_width(lying) <= GRIPPER_MAX-.005 else closing
     rotation = np.column_stack((np.cross(closing, approach), closing, approach))
-    across = flat@np.cross(closing, approach)[:2]
-    section = flat[abs(across) < band]
-    width = float(np.ptp((section if len(section) > 8 else flat)@closing[:2]))
+    width = section_width(closing)
     _, _, _, gaps, (_, low, high) = fingers()
     order = np.argsort(gaps)
     contact = float(np.clip(width, gaps.min(), gaps.max()))
@@ -278,18 +286,25 @@ def top_grasp(model_points, floor=FINGER_MARGIN, band=.012, depth=PAD_DEPTH):
     tip = pinch[2, 3]-np.interp(close, gaps[order], high[order])  # 닫는 목표 폭에서 손가락 끝의 base z
     if tip < floor:
         pinch[2, 3] += floor-tip  # 손가락 끝이 바닥에서 2 mm 위보다 깊게는 내려가지 않음
-    return pinch, width+OPEN_EXTRA
+    return pinch, min(width+OPEN_EXTRA, GRIPPER_MAX), max(0., width-GRIP_SQUEEZE)
 
 
-def box_object(points):
+def box_object(points, size_mm=None):
     """FoundationPose 정합이 없을 때 (메쉬 없음 · 정합 실패, pick의 axis_box 대체와 같은 방식): 테이블에 누운 상품의 마스크
     점군(윗면 · 옆면)을 테이블(z=0)까지 내린 상자로 봄 (축마다 2~98 백분위) -> (상자 점, base<-상품 자세, 크기 (x, y, z), m).
-    진열 자세(놓을 때 손이 수평 -y): 위(z) = 바닥 긴 축, 앞(y) = 지금 윗면, x = 좁은 축 (위에서 잡을 때 닫는 방향).
+    진열 자세(놓을 때 손이 수평 -y): 앞(y) = 지금 윗면, 위(z) = 바닥의 두 축 중 products.json size_mm [길이, 폭, 높이]의
+    높이에 맞는 축 (잰 상자 치수와 가장 가까운 배정; 높이가 수직이거나 size_mm이 없으면 바닥 긴 축), x = 나머지 (닫는 방향).
     위 부호는 restock_one의 카메라 위 규칙이 집기 쪽을 뒤집어 맞춤."""
     from itertools import product
     flat = points[:, :2]
     _, _, axes = np.linalg.svd(flat-flat.mean(0), full_matrices=False)
-    up, front = np.r_[axes[0], 0.], np.array([0., 0., 1.])
+    k = 0
+    if size_mm is not None:
+        from itertools import permutations
+        measured = np.r_[np.ptp(np.percentile(flat@axes.T, (2, 98), axis=0), axis=0), np.percentile(points[:, 2], 98)]
+        order = min(permutations(range(3)), key=lambda o: np.abs(measured-np.asarray(size_mm)[list(o)]/1000).sum())
+        k = order.index(2) if order.index(2) < 2 else 0  # 높이에 배정된 바닥 축 (수직이면 긴 축)
+    up, front = np.r_[axes[k], 0.], np.array([0., 0., 1.])
     rotation = np.column_stack((np.cross(front, up), front, up))
     low, high = np.percentile(points@rotation, (2, 98), axis=0)
     low[1], high[1] = 0., np.percentile(points[:, 2], 98)  # 앞(y) = base z: 테이블부터 윗면까지
@@ -570,7 +585,8 @@ class RestockTask:
             cloud = self.pipeline.geometry.mask_to_base(depth, main_surface(depth, mask & np.isfinite(depth) & (depth > 0)),
                                                         intrinsics, pose)
             cloud = cloud[cloud[:, 2] > TABLE_CUT] if len(cloud) else cloud
-            model_points, object_pose, size = box_object(cloud if len(cloud) >= 30 else points)
+            model_points, object_pose, size = box_object(cloud if len(cloud) >= 30 else points,
+                                                         self.products[pid].get('size_mm'))
             rotational = False
             print(f'Restock {pid}: {"no mesh" if result is None else "registration not accepted"}; '
                   f'box from the mask cloud {np.round(size*1000).tolist()} mm (width, depth, height when shelved)',
@@ -586,7 +602,7 @@ class RestockTask:
             self.restock_images(f'noslot_{pid}', [pid], size)
             task['lanes'][pid] = None  # 같은 상품 줄이 찼음: 남은 같은 상품은 건너뜀
             return self.restock_skip(job, 'no free slot in front of the same product')
-        pinch, width = top_grasp(model_points)
+        pinch, width, close = top_grasp(model_points, object_pose[:3, 2])  # 상품 z에 수직으로 닫음
         # 위에서 잡기는 접근축 둘레 180도가 같은 집기: 카메라 쪽(집기 점 좌표계에서 접근축에 수직인 카메라 위치)이 상품 위
         # (표준 +z)를 향하는 쪽을 골라, 세워 넣을 때 카메라가 위에 오게 함 (손목이 뒤집힌 채 넣지 않음)
         side = self.engine.tf.tcp_camera[:3, 3]*[1., 1., 0.]
@@ -596,7 +612,7 @@ class RestockTask:
         if release is None:
             return self.restock_skip(job, 'no level shelf entry for this grasp')
         print(f'Restock {pid}: grasp {np.round(pinch[:3, 3]*1000, 1).tolist()} mm, open {width*1000:.0f} mm, '
-              f'close {max(0., width-OPEN_EXTRA-GRIP_SQUEEZE)*1000:.0f} mm, '
+              f'close {close*1000:.0f} mm, '
               f'slot {np.round(slot*1000, 1).tolist()} mm', flush=True)
         above = pinch.copy(); above[2, 3] += LIFT
         hover = release.copy(); hover[2, 3] += HOVER  # 판 위 HOVER 높이로 수평 진입
@@ -604,7 +620,7 @@ class RestockTask:
         self.grip(width*1000)
         self.move_tcp(above, line=False)
         self.move_tcp(pinch)
-        self.grip(max(0., width-OPEN_EXTRA-GRIP_SQUEEZE)*1000, hold=True)  # 정합 폭 - 15 mm까지만 닫음; 여기부터 실패하면 holding
+        self.grip(close*1000, hold=True)  # 정합 폭 - 15 mm까지만 닫음; 여기부터 실패하면 holding
         self.move_tcp(above)
         self.restock_feedback(job, 'placing')
         self.robot.gate.set_phase('place', int(job.goal.order_id))
