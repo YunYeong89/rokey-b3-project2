@@ -265,7 +265,7 @@ def capture_view(dataset, route, robot, camera, node, config, products):
         manifest['frames'].append(dict(id=frame_id, rgb=f'{frame_id}/rgb.png', depth=f'{frame_id}/depth.npz',
             rgb_sha256=digest(folder / 'rgb.png'), stamp_ns=int(exposure), depth_stamp_ns=int(camera.depth_stamp_ns),
             intrinsics=dict(camera.intrinsics), joints_at_receipt_deg=actual.tolist(),
-            tcp_pose_mm_deg=robot.pose().tolist(), region_base_m=route['region_base_m'],
+            tcp_pose_mm_deg=np.asarray(robot.pose(), dtype=float).tolist(), region_base_m=route['region_base_m'],
             width=bgr.shape[1], height=bgr.shape[0]))
         write_json(dataset / 'manifest.json', manifest)
         after = exposure + max(1, int(config['interval'] * 1e9))

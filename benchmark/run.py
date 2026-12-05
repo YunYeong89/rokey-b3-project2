@@ -149,7 +149,7 @@ def capture(args, run_models=False):
                 depth_stamp_ns=int(camera.depth_stamp_ns), intrinsics=camera.intrinsics,
                 joints_at_receipt_deg=joints.tolist(), width=bgr.shape[1], height=bgr.shape[0]))
             if getattr(args, 'hierarchical', False):
-                manifest['frames'][-1]['tcp_pose_mm_deg'] = robot.pose().tolist()
+                manifest['frames'][-1]['tcp_pose_mm_deg'] = np.asarray(robot.pose(), dtype=float).tolist()
             write_json(args.dataset / 'manifest.json', manifest)
             print(f'Captured {frame_id} ({index}/{args.steps})', flush=True)
             after = exposure + max(1, int(args.interval * 1e9))
