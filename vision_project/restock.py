@@ -13,7 +13,8 @@ worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진�
 2. 가판대의 같은 상품: inventory_check와 같은 상위 -> 하위 범주 탐지 (SCAN_J 상위 범주 -> 범주 시점 접근 -> 범주 영역 안
    SAM3.1 상품 프롬프트 정밀 검출, 같은 물리 개체는 하나로) -> 상품마다 y축 정렬 ROI (실측 가판대 깊이 300 mm, 앞 끝 =
    SCAN_J 선반 판 점군 +y 끝, 선반 앞면 법선 = planning.SHELF_NORMAL). 같은 상품이 선반에 없으면 판 위 빈자리 (empty_slot).
-3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: HOME +150 mm 재촬영 -> 마스크 기반 FoundationPose 정합 -> 정합 점군 중심을
+3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: HOME +150 mm 재촬영 -> 마스크 기반 FoundationPose 정합 (메쉬가 없거나
+   정합 실패면 pick처럼 마스크 점군 상자, box_object: 스팸) -> 정합 점군 중심을
    위에서 수직으로, 패드는 중심보다 10 mm 깊게, 정합 단면 폭 - 15 mm까지 닫아 잡음 (컨트롤러 TCP z >= 테이블 + 5 mm) ->
    들어 올림 -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 15 mm 높이로 -y 진입, 그 절반까지 천천히
    내려 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
@@ -27,7 +28,7 @@ import time
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-RESTOCK = ('cola', 'pepsi', 'pepero', 'cup_ramen')  # 실기 진열 대상 (스팸은 메쉬가 없어 제외)
+RESTOCK = ('cola', 'pepsi', 'pepero', 'cup_ramen', 'spam_can')  # 실기 진열 대상 (스팸: 메쉬 없음 -> 마스크 점군 상자)
 SHELF_DEPTH = .30     # m, 실측 가판대 깊이 (앞면에서 -y로)
 FLOOR_MARGIN = .005   # m, 컨트롤러 TCP z 하한 = 테이블 윗면(base z=0) + 5 mm
 SLOT_GAP = .015       # m, 같은 상품 앞에 놓을 때 앞뒤 간격 (정합·잡기 오차로 기존 상품을 밀지 않게)
@@ -276,6 +277,25 @@ def top_grasp(model_points, pinch_controller, floor=FLOOR_MARGIN, band=.012, dep
     return pinch, width+OPEN_EXTRA
 
 
+def box_object(points):
+    """FoundationPose 정합이 없을 때 (메쉬 없음 · 정합 실패, pick의 axis_box 대체와 같은 방식): 테이블에 누운 상품의 마스크
+    점군(윗면 · 옆면)을 테이블(z=0)까지 내린 상자로 봄 (축마다 2~98 백분위) -> (상자 점, base<-상품 자세, 크기 (x, y, z), m).
+    진열 자세(놓을 때 손이 수평 -y): 위(z) = 바닥 긴 축, 앞(y) = 지금 윗면, x = 좁은 축 (위에서 잡을 때 닫는 방향).
+    위 부호는 restock_one의 카메라 위 규칙이 집기 쪽을 뒤집어 맞춤."""
+    from itertools import product
+    flat = points[:, :2]
+    _, _, axes = np.linalg.svd(flat-flat.mean(0), full_matrices=False)
+    up, front = np.r_[axes[0], 0.], np.array([0., 0., 1.])
+    rotation = np.column_stack((np.cross(front, up), front, up))
+    low, high = np.percentile(points@rotation, (2, 98), axis=0)
+    low[1], high[1] = 0., np.percentile(points[:, 2], 98)  # 앞(y) = base z: 테이블부터 윗면까지
+    pose = np.eye(4)
+    pose[:3, :3], pose[:3, 3] = rotation, rotation@((low+high)/2)
+    size = high-low
+    corners = np.array(list(product(*[np.linspace(-.5, .5, 5)]*3)))*size
+    return corners@rotation.T+pose[:3, 3], pose, size
+
+
 def release_pinch(pinch, object_pose, slot, rotational):
     """선반 자리에 세워 넣을 때의 집기 점 자세: 진열 자세(상품 위 = +z, 앞면 = +y)에서 손이 수평으로 -y(선반 안쪽)를 향하게.
 
@@ -335,10 +355,12 @@ class RestockTask:
         return items
 
     def restock_register(self, view, pid, mask, points):
-        """그 상품 메쉬만으로 마스크 기반 FoundationPose 정합 -> 결과 (model_points, object_pose, asset, fit)."""
+        """그 상품 메쉬만으로 마스크 기반 FoundationPose 정합 -> 결과 (model_points, object_pose, asset, fit), 메쉬가 없으면 None."""
         rgb, depth, intrinsics, pose = view
         pipeline = self.engine.pipeline
         meshes = [key for key, entry in pipeline.config['objects'].items() if pid in entry['products']]
+        if not meshes:
+            return None
         everything, pipeline.assets = pipeline.assets, [asset for asset in pipeline.assets if asset.key in meshes]
         try:
             camera = self.pipeline.geometry.base_camera(pose)
@@ -349,10 +371,13 @@ class RestockTask:
             pipeline.assets = everything
 
     def restock_size(self, pid):
-        """진열 자세 크기 (x 폭, y 깊이, z 높이, m) = 그 상품 메쉬의 표준 좌표계 범위."""
+        """진열 자세 크기 (x 폭, y 깊이, z 높이, m) = 그 상품 메쉬의 표준 좌표계 범위, 메쉬가 없으면 선반 개체 상자, 없으면 None."""
         pipeline = self.engine.pipeline
-        asset = next(a for a in pipeline.assets if pid in pipeline.config['objects'][a.key]['products'])
-        return np.ptp(np.asarray(asset.points), axis=0)
+        asset = next((a for a in pipeline.assets if pid in pipeline.config['objects'][a.key]['products']), None)
+        if asset is not None:
+            return np.ptp(np.asarray(asset.points), axis=0)
+        roi = self.restock['lanes'].get(pid)
+        return np.max([np.subtract(high, low) for low, high in roi['boxes']], axis=0) if roi and roi['boxes'] else None
 
     def restock_images(self, name, pids, size=None, rois=None):
         """images/restock/<시각>_<name>: 위에서 본 진열 계획과 가판대 시점 투영, 판단 근거 로그."""
@@ -363,6 +388,8 @@ class RestockTask:
             for pid in pids:
                 roi = (rois or task['lanes']).get(pid)
                 item_size = size if size is not None else self.restock_size(pid)
+                if item_size is None:
+                    continue
                 report = slot_report(roi, item_size)
                 note = 'no lane' if report is None else ('slot ok' if report['spare'] >= 0 else 'no slot')
                 entries.append(dict(pid=pid, roi=roi, copies=task['copies'].get(pid, []), size=item_size, note=note))
@@ -529,9 +556,21 @@ class RestockTask:
             return self.restock_skip(job, 'not found on the table')
         _, mask, points = min(items, key=lambda item: np.linalg.norm(item[2].mean(0)[:2]))
         result = self.restock_register(view, pid, mask, points)
-        if not result.fit.get('registration_accepted', False):
-            return self.restock_skip(job, 'FoundationPose registration not accepted')
-        size = np.ptp(np.asarray(result.asset.points), axis=0)  # 진열 자세 크기 (표준 좌표계)
+        if result is not None and result.fit.get('registration_accepted', False):
+            model_points, object_pose = result.model_points, result.object_pose
+            size = np.ptp(np.asarray(result.asset.points), axis=0)  # 진열 자세 크기 (표준 좌표계)
+            rotational = result.asset.shape_class == 'rotational'
+        else:  # 메쉬가 없거나(스팸) 정합 실패: pick처럼 마스크 점군 상자로 잡고 넣음
+            from vision_project.grasp import main_surface
+            _, depth, intrinsics, pose = view
+            cloud = self.pipeline.geometry.mask_to_base(depth, main_surface(depth, mask & np.isfinite(depth) & (depth > 0)),
+                                                        intrinsics, pose)
+            cloud = cloud[cloud[:, 2] > FLOOR_MARGIN] if len(cloud) else cloud
+            model_points, object_pose, size = box_object(cloud if len(cloud) >= 30 else points)
+            rotational = False
+            print(f'Restock {pid}: {"no mesh" if result is None else "registration not accepted"}; '
+                  f'box from the mask cloud {np.round(size*1000).tolist()} mm (width, depth, height when shelved)',
+                  flush=True)
         if pid not in task['lanes']:  # 선반에 같은 상품이 없음: 판 위 빈자리에
             slot, roi = self.restock_empty(pid, size)
             if slot is None:
@@ -543,13 +582,13 @@ class RestockTask:
             self.restock_images(f'noslot_{pid}', [pid], size)
             task['lanes'][pid] = None  # 같은 상품 줄이 찼음: 남은 같은 상품은 건너뜀
             return self.restock_skip(job, 'no free slot in front of the same product')
-        pinch, width = top_grasp(result.model_points, self.engine.tf.pinch_controller)
+        pinch, width = top_grasp(model_points, self.engine.tf.pinch_controller)
         # 위에서 잡기는 접근축 둘레 180도가 같은 집기: 카메라 쪽(집기 점 좌표계에서 접근축에 수직인 카메라 위치)이 상품 위
         # (표준 +z)를 향하는 쪽을 골라, 세워 넣을 때 카메라가 위에 오게 함 (손목이 뒤집힌 채 넣지 않음)
         side = self.engine.tf.tcp_camera[:3, 3]*[1., 1., 0.]
-        if (pinch[:3, :3]@side)@result.object_pose[:3, 2] < 0:
+        if (pinch[:3, :3]@side)@object_pose[:3, 2] < 0:
             pinch[:3, :2] *= -1
-        release = release_pinch(pinch, result.object_pose, slot, result.asset.shape_class == 'rotational')
+        release = release_pinch(pinch, object_pose, slot, rotational)
         if release is None:
             return self.restock_skip(job, 'no level shelf entry for this grasp')
         print(f'Restock {pid}: grasp {np.round(pinch[:3, 3]*1000, 1).tolist()} mm, open {width*1000:.0f} mm, '

@@ -45,7 +45,7 @@ def nodes(context):
 
 def generate_launch_description():
     return LaunchDescription([
-        DeclareLaunchArgument('products', default_value='cola pepsi pepero cup_ramen',
+        DeclareLaunchArgument('products', default_value='cola pepsi pepero cup_ramen spam_can',
                               description='Space-separated products.json ids to restock.'),
         DeclareLaunchArgument('start', default_value='true',
                               description='Send the restock job once the supervisor is idle (false: nodes only).'),

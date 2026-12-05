@@ -686,3 +686,13 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - The log line `Restock <product>: grasp ...` also prints `close ... mm`.
   - `PAD_DEPTH` is back to the user's 10 mm: the previous 15 mm change was a misreading of this request.
   - Not run on the robot.
+- Restock for known products without FoundationPose registration (user: like pick-and-place, e.g. spam). Before, spam was not in the restock set, and a product with no mesh or a rejected registration was skipped. Now:
+  - `spam_can` is in `RESTOCK` and the restock.launch.py default `products`.
+  - `restock_register` returns None for a product with no mesh. With no mesh or a rejected registration, `box_object` builds a box from the mask cloud, the same fallback as pick's `axis_box`:
+    - points: the `main_surface`-cleaned mask points above the table;
+    - extent: the 2-98th percentile along the footprint axes, from the table (z = 0) up to the top;
+    - shelf pose: the long footprint axis becomes vertical, the current top face becomes the front, the short axis is the closing direction.
+  - The grasp, camera-up choice, slot/empty-spot choice and insert are the same as for registered products. Boxes are non-rotational.
+  - The log prints `Restock <product>: no mesh|registration not accepted; box from the mask cloud [...] mm`. The plan images use the shelf copy box size for products with no mesh.
+  - Synthetic check with a lying 100 x 75 x 60 mm box rotated 30°: box 76 x 60 x 95 mm, closing across the 75 mm side (open 86, close 61 mm), release hand -y, camera offset up, long axis vertical, bottom at the board.
+  - A lying spam therefore stands on its end (the hand must be level at the shelf). Not run on the robot.
