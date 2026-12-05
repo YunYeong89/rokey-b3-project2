@@ -50,7 +50,7 @@ def count_labels(labels):
 def lane(copies, scene, depth=SHELF_DEPTH, side=.03, band=.01):
     """같은 상품이 놓인 가판대 줄의 y축 정렬 ROI (base, m).
 
-    copies: 같은 상품 개체별 base 점군 [(N, 3)], scene: 가판대를 본 시점(범주 시점)들의 base 점군.
+    copies: 같은 상품 개체별 base 점군 [(N, 3)], scene: SCAN_J(1차 scan_pose)에서 본 가판대 base 점군.
     개체 범위 = 3~97 백분위 (마스크 경계 번짐 점 제외), 줄 x = 개체 중심 x 평균, 차 있는 앞쪽 = 개체 범위의 최대 y.
     받침 높이 = 개체 바닥 ±3 cm 안 줄 x 범위 점들의 z 히스토그램 최빈층 (선반 판 = 가장 넓은 수평면),
     앞 끝 = 그 높이 ±band 판 점의 98 백분위 y, 뒤 끝 = 앞 끝 - depth. 판 점이 없으면 None (앞 끝을 모르면 넣지 않음).
@@ -416,13 +416,16 @@ class RestockTask:
             self.move_tcp(target, speed=.2)
 
     def restock_shelf(self, job, frame):
-        """가판대 탐지 단계: inventory_step을 진행하며 범주 시점의 선반 점군을 모으고, 끝나면 상품별 ROI를 만듭니다."""
+        """가판대 탐지 단계: inventory_step을 진행하며 SCAN_J 선반 점군(앞 끝 · 판 높이용)과 시점 사진을 모으고,
+        끝나면 범주 시점에서 찾은 같은 상품 점군으로 상품별 ROI를 만듭니다."""
         task = self.restock
-        if self.state == 'inventory_count' and self.source.stamp_ns >= self.fresh_after_ns:
-            from vision_project.planning import voxelize
+        if self.state in ('inventory_scan', 'inventory_count') and self.source.stamp_ns >= self.fresh_after_ns:
             depth, intrinsics, pose = frame[1], self.camera_intrinsics(), self.robot.pose()
-            task['scene'].append(voxelize(self.pipeline.geometry.mask_to_base(depth, depth > 0, intrinsics, pose), .005))
-            task['views'].append((frame[0].copy(), intrinsics, pose))  # 진열 계획 시각화용
+            if not task['scene']:  # 첫 정착 프레임 = SCAN_J (1차 scan_pose): 가판대 앞 끝은 이 시점으로만 정함
+                from vision_project.planning import voxelize
+                cloud = self.pipeline.geometry.mask_to_base(depth, depth > 0, intrinsics, pose)
+                task['scene'].append(voxelize(cloud, .005))
+            task['views'].append((frame[0].copy(), intrinsics, pose))  # 진열 계획 시각화용 (SCAN_J + 범주 시점)
         overlay, status = self.inventory_step(frame)
         if self.state != 'inventory_done':
             return overlay, status
