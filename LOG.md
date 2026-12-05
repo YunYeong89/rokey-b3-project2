@@ -745,3 +745,4 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - At the job start it first goes straight up from HOME_J as before. Between products it goes straight to the view. Counting, detection and FoundationPose registration all run at this pose.
   - Model check: TCP (368, 6, 337) -> (318, 6, 337) mm, approach tilted 10.0° toward +x. The camera moves from x 444 to 352 mm (the rotation about the TCP adds about 42 mm). The optical axis tilts 11°, so the table point at the image center stays about the same (≈ x 457 -> 468 mm).
   - Not run on the robot.
+- Restock opening margin 10 -> 15 mm (user): the gripper opens to the pad-band section width + 15 mm (`OPEN_EXTRA`), and to `GRIPPER_MAX` (110 mm) when that is wider. This holds for the table grasp, the shelf front grasp (make room) and the release. The closing width (section − 15 mm) and the depth are unchanged. Not run on the robot.

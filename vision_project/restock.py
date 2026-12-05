@@ -37,7 +37,7 @@ FINGER_MARGIN = .002  # m, 손가락(패드) 끝 z 하한 = 테이블 윗면(bas
 SLOT_GAP = .015       # m, 같은 상품 앞에 놓을 때 앞뒤 간격 (정합·잡기 오차로 기존 상품을 밀지 않게)
 FRONT_OVERHANG = .25  # 놓은 상품 앞면이 선반 앞 끝 밖으로 나와도 되는 비율 (상품 깊이의 1/4; 3/4은 판 위)
 PAD_DEPTH = .01       # m, 패드 중심 = 정합 중심에서 접근 방향으로 10 mm 더 (실기: 20 mm는 너무 깊었음)
-OPEN_EXTRA = .01      # m, 그리퍼 여는 폭 = 패드 구간 단면 폭 + 10 mm
+OPEN_EXTRA = .015     # m, 그리퍼 여는 폭 = 패드 구간 단면 폭 + 15 mm (GRIPPER_MAX를 넘으면 GRIPPER_MAX로)
 GRIPPER_MAX = .110    # m, RG2 최대 여는 폭 (onrobot max_width 1100)
 GRIP_SQUEEZE = .015   # m, 닫는 폭 = 패드 구간 단면 폭 - 15 mm (끝까지 닫으면 빼빼로 상자가 찌그러짐; pick --grip-squeeze 방식)
 INSERT = .12          # m, 선반 앞에서 들어가기 전 거리 (+y)
