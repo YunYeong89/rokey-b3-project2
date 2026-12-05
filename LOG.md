@@ -680,3 +680,4 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - Choice: the x with the most side room. It needs ≥ 2 cm (`CLEARANCE`) to blocked bins and ≥ 1 cm to the board ends. The product front sits `SLOT_GAP` inside the front edge.
   - Later copies of the same product search for another empty spot (no lane is made from it). A same-product lane that is full is still skipped.
   - It saves `images/restock/*_empty_<product>_*` and logs `Restock <product>: not on the shelf; empty space x ...`. Checked on a synthetic shelf (two cans, back wall): the widest gap first, then the other gap, then none. Not run on the robot.
+- Restock grasp depth 10 -> 15 mm (user): `PAD_DEPTH`, the pad center below the FoundationPose-registered center along the downward approach. The opening (section width + 10 mm) and the 5 mm TCP floor margin are unchanged.
