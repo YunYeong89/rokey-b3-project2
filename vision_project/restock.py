@@ -30,7 +30,7 @@ from scipy.spatial.transform import Rotation
 RESTOCK = ('cola', 'pepsi', 'pepero', 'cup_ramen')  # 실기 진열 대상 (스팸은 메쉬가 없어 제외)
 SHELF_DEPTH = .30     # m, 실측 가판대 깊이 (앞면에서 -y로)
 FLOOR_MARGIN = .005   # m, 컨트롤러 TCP z 하한 = 테이블 윗면(base z=0) + 5 mm
-SLOT_GAP = .005       # m, 같은 상품 앞에 놓을 때 앞뒤 간격
+SLOT_GAP = .015       # m, 같은 상품 앞에 놓을 때 앞뒤 간격 (정합·잡기 오차로 기존 상품을 밀지 않게)
 FRONT_OVERHANG = .25  # 놓은 상품 앞면이 선반 앞 끝 밖으로 나와도 되는 비율 (상품 깊이의 1/4; 3/4은 판 위)
 PAD_DEPTH = .02       # m, 패드 중심 = 정합 중심에서 접근 방향으로 20 mm 더 (grasp.py 정면 진입과 같은 규칙)
 OPEN_EXTRA = .01      # m, 그리퍼 여는 폭 = 패드 구간 단면 폭 + 10 mm
@@ -44,23 +44,30 @@ def count_labels(labels):
     return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
-def lane(copies, scene, depth=SHELF_DEPTH, side=.03):
+def lane(copies, scene, depth=SHELF_DEPTH, side=.03, band=.01):
     """같은 상품이 놓인 가판대 줄의 y축 정렬 ROI (base, m).
 
     copies: 같은 상품 개체별 base 점군 [(N, 3)], scene: 가판대를 본 시점(범주 시점)들의 base 점군.
-    받침 높이 = 상품 바닥(2 백분위 z), 줄 x = 개체 중심 x 평균, 앞 끝 = 받침 높이의 선반 판 점들 중 줄 x 범위의 98 백분위 y,
-    뒤 끝 = 앞 끝 - depth, 차 있는 앞쪽 = 개체 점의 최대 y. 판 점이 없으면 None (앞 끝을 모르면 넣지 않음).
+    개체 범위 = 3~97 백분위 (마스크 경계 번짐 점 제외), 줄 x = 개체 중심 x 평균, 차 있는 앞쪽 = 개체 범위의 최대 y.
+    받침 높이 = 개체 바닥 ±3 cm 안 줄 x 범위 점들의 z 히스토그램 최빈층 (선반 판 = 가장 넓은 수평면),
+    앞 끝 = 그 높이 ±band 판 점의 98 백분위 y, 뒤 끝 = 앞 끝 - depth. 판 점이 없으면 None (앞 끝을 모르면 넣지 않음).
     """
-    support = min(np.percentile(points[:, 2], 2) for points in copies)
-    centers = np.array([(points.min(0)+points.max(0))/2 for points in copies])
-    width = max(np.ptp(points[:, 0]) for points in copies)
-    x = float(centers[:, 0].mean())
-    board = scene[(abs(scene[:, 2]-support) < .008) & (abs(scene[:, 0]-x) < width/2+side)]
+    boxes = [(np.percentile(points, 3, axis=0), np.percentile(points, 97, axis=0)) for points in copies]
+    x = float(np.mean([(low[0]+high[0])/2 for low, high in boxes]))
+    width = float(max(high[0]-low[0] for low, high in boxes))
+    guess = min(low[2] for low, _ in boxes)
+    near = scene[(abs(scene[:, 0]-x) < width/2+side) & (abs(scene[:, 2]-guess) < .03)]
+    if len(near) < 20:
+        return None
+    counts, edges = np.histogram(near[:, 2], bins=np.arange(guess-.03, guess+.0301, .004))
+    support = float(edges[counts.argmax()]+.002)
+    board = near[abs(near[:, 2]-support) < band]
     if len(board) < 20:
         return None
     front = float(np.percentile(board[:, 1], 98))
-    return dict(x=x, width=float(width), support_z=float(support), front_y=front, back_y=front-depth,
-                occupied_y=float(max(points[:, 1].max() for points in copies)))
+    return dict(x=x, width=width, support_z=support, front_y=front, back_y=front-depth,
+                occupied_y=float(max(high[1] for _, high in boxes)),
+                boxes=[(low.tolist(), high.tolist()) for low, high in boxes])
 
 
 def next_slot(roi, size, gap=SLOT_GAP, overhang=FRONT_OVERHANG):
@@ -102,7 +109,7 @@ def draw_lanes(path, entries, scene, scale=1500.):
             corners.append(np.array([[r['x']-r['width']/2-.03, r['back_y']], [r['x']+r['width']/2+.03, r['front_y']+d]]))
     xy = np.concatenate(corners)
     lo, hi = xy.min(0)-.05, xy.max(0)+.05
-    lines = [('green: lane ROI (support board, depth 30 cm) | white: shelf front | cyan: shelf copies, occupied front | '
+    lines = [('green: lane ROI (support board, depth 30 cm) | white: shelf front | cyan: shelf copies (3-97% box), occupied front | '
               'pink/red: planned slot (red = no slot)', MUTED)]
     for e in rows:
         report = slot_report(e['roi'], e['size'])
@@ -138,6 +145,8 @@ def draw_lanes(path, entries, scene, scale=1500.):
                 cv2.circle(image, px(x, y), 1, MEASURED, -1)
         if roi is None:
             continue
+        for low, high in roi['boxes']:
+            rect(low[0], high[0], low[1], high[1], MEASURED, 1)
         x0, x1 = roi['x']-roi['width']/2, roi['x']+roi['width']/2
         rect(x0-.03, x1+.03, roi['back_y'], roi['front_y'], BOX)
         cv2.line(image, px(x0-.05, roi['front_y']), px(x1+.05, roi['front_y']), TEXT, 2)          # 선반 앞 끝
@@ -155,7 +164,7 @@ def draw_views(directory, stamp, views, entries, geometry):
     """가판대 시점 RGB에 줄 ROI 상자와 놓을 자리 상자를 투영해 저장합니다 (views: [(bgr, intrinsics, pose)])."""
     import cv2
     from itertools import product
-    from vision_project.visualization import BOX, EDGES, TARGET, TEXT
+    from vision_project.visualization import BOX, EDGES, MEASURED, TARGET, TEXT
     saved = []
 
     def box(low, high):
@@ -164,26 +173,34 @@ def draw_views(directory, stamp, views, entries, geometry):
         image = bgr.copy()
         camera = np.linalg.inv(geometry.base_camera(pose))
         fx, fy, cx, cy = intrinsics
+
+        def project(points):
+            local = np.asarray(points)@camera[:3, :3].T+camera[:3, 3]
+            if (local[:, 2] <= .05).any():
+                return None
+            return np.rint(local[:, :2]/local[:, 2:]*[fx, fy]+[cx, cy]).astype(int)
         for e in entries:
             roi, size = e['roi'], e['size']
             if roi is None:
                 continue
+            z, x0, x1 = roi['support_z'], roi['x']-roi['width']/2-.03, roi['x']+roi['width']/2+.03
             y = roi['occupied_y']+SLOT_GAP+size[1]/2
             spare = slot_report(roi, size)['spare']
-            for corners, color in (
-                    (box([roi['x']-roi['width']/2-.03, roi['back_y'], roi['support_z']],
-                         [roi['x']+roi['width']/2+.03, roi['front_y'], roi['support_z']+size[2]]), BOX),
-                    (box([roi['x']-size[0]/2, y-size[1]/2, roi['support_z']],
-                         [roi['x']+size[0]/2, y+size[1]/2, roi['support_z']+size[2]]),
-                     TARGET if spare >= 0 else (60, 60, 255))):
-                local = corners@camera[:3, :3].T+camera[:3, 3]
-                if (local[:, 2] <= .05).any():
+            shapes = [(box([x0, roi['back_y'], z], [x1, roi['front_y'], z]), BOX, e['pid'])]  # 판 위 줄 ROI (납작)
+            shapes += [(box(low, high), MEASURED, '') for low, high in roi['boxes']]        # 선반 개체 범위
+            shapes.append((box([roi['x']-size[0]/2, y-size[1]/2, z], [roi['x']+size[0]/2, y+size[1]/2, z+size[2]]),
+                           TARGET if spare >= 0 else (60, 60, 255), 'slot' if spare >= 0 else 'no slot'))
+            for corners, color, label in shapes:
+                uv = project(corners)
+                if uv is None:
                     continue
-                uv = np.rint(local[:, :2]/local[:, 2:]*[fx, fy]+[cx, cy]).astype(int)
                 for i, j in EDGES:
                     cv2.line(image, tuple(uv[i]), tuple(uv[j]), color, 2, cv2.LINE_AA)
-                label = e['pid'] if color == BOX else ('slot' if spare >= 0 else 'no slot')
-                cv2.putText(image, label, tuple(uv.min(0)), cv2.FONT_HERSHEY_SIMPLEX, .6, TEXT, 2, cv2.LINE_AA)
+                if label:
+                    cv2.putText(image, label, tuple(uv.min(0)), cv2.FONT_HERSHEY_SIMPLEX, .6, TEXT, 2, cv2.LINE_AA)
+            front = project([[x0-.03, roi['front_y'], z], [x1+.03, roi['front_y'], z]])
+            if front is not None:  # 측정한 선반 앞 끝
+                cv2.line(image, tuple(front[0]), tuple(front[1]), TEXT, 3, cv2.LINE_AA)
         path = Path(directory)/f'{stamp}_view{index}.jpg'
         cv2.imwrite(str(path), image)
         saved.append(str(path))

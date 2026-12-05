@@ -654,3 +654,9 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - `noslot_<product>_*`: the same pair, drawn when `next_slot` refuses a product, with the size of the product being placed.
   - The log prints `Restock lane <product>: ...` with the same numbers, and lists the requested products not found on the shelf (these have no lane). A drawing failure only logs; restock continues.
   - Checked only with synthetic clouds (drawing runs; the slot/front geometry matches `next_slot`). Not run on the robot.
+- Restock "no free slot" on the real shelf with room in front of the coke (user photo `noslot_cola_view0`): the shelf front edge was measured right in front of the coke. The cause: board points were taken only within ±8 mm of the copies' 2nd-percentile bottom z. When that bottom sat off the board plane, the board points in front dropped out, and mostly the coke's own base ring remained. Fixes in `lane()`:
+  - Support height: the densest 4 mm z layer of the points within ±3 cm of the copies' bottom in the lane x band (the board is the widest horizontal surface). The board points are those within ±10 mm of it, so the front edge = their 98th-percentile y. The placement z uses this board height too.
+  - Copy extent: the 3-97th percentile box per copy instead of min/max, so mask-edge bleed no longer pushes the occupied front (and the lane width) out. The boxes are kept in the lane as `boxes`.
+  - `SLOT_GAP` 5 -> 15 mm (user: it was placing too close to the existing product).
+  - Images: the shelf views now draw the lane ROI flat on the board (it looked like an oversized product box), the copies' boxes in cyan and the measured front edge as a thick white line. The top view also draws the copies' boxes.
+  - Checked only with a synthetic shelf (bottom 15 mm off the board, finds the board and the front edge). Not run on the robot.
