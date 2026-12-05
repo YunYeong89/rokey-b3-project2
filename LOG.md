@@ -681,3 +681,8 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - Later copies of the same product search for another empty spot (no lane is made from it). A same-product lane that is full is still skipped.
   - It saves `images/restock/*_empty_<product>_*` and logs `Restock <product>: not on the shelf; empty space x ...`. Checked on a synthetic shelf (two cans, back wall): the widest gap first, then the other gap, then none. Not run on the robot.
 - Restock grasp depth 10 -> 15 mm (user): `PAD_DEPTH`, the pad center below the FoundationPose-registered center along the downward approach. The opening (section width + 10 mm) and the 5 mm TCP floor margin are unchanged.
+- Restock closing width (user: the RG2 closed fully and crushed a pepero box; the 1.5 cm they meant was the closing width, not the depth):
+  - The grasp now closes to the registered pad-band section width − 15 mm (`GRIP_SQUEEZE`), like pick's `--grip-squeeze` (20 mm default), instead of `close_gripper()` (full close at 40 N).
+  - The log line `Restock <product>: grasp ...` also prints `close ... mm`.
+  - `PAD_DEPTH` is back to the user's 10 mm: the previous 15 mm change was a misreading of this request.
+  - Not run on the robot.
