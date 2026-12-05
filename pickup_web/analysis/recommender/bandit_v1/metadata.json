@@ -1,0 +1,61 @@
+{
+ "source": "bandit_loop.py (analysis/scripts) — 결과 원본 data/rec_compare/bandit_loop 는 git 제외",
+ "customers": {
+  "all": 73819,
+  "dev": 51673,
+  "test": 22146,
+  "dev10k": 10000
+ },
+ "split": {
+  "seed": 2026,
+  "dev_frac": 0.7,
+  "names": {
+   "dev10k": "개발 앞 1만 명",
+   "dev": "개발 70%",
+   "test": "최종 확인 30%"
+  }
+ },
+ "stages": {
+  "quick": "개발 앞 1만 명 × seed 1~3",
+  "full": "개발 70% × seed 1~10",
+  "final": "최종 확인 30% × seed 1~10 (한 번만)"
+ },
+ "metrics": {
+  "ctr": "클릭 / 노출 (클릭 = 추천 카드가 실제 다음 장바구니에 있음, 시뮬레이션)",
+  "new_rate": "새 상품 클릭 / 노출 (새 상품 = 그 손님이 산 적 없는 상품)",
+  "d_clk_vs_B": "같은 손님에서 항상 B 를 쓸 때보다 많은 클릭 수 (seed 평균)",
+  "ci95": "1.96 × seed 간 표준편차 / √seed 수 (seed 1개면 0)",
+  "new_share_of_clk": "새 상품 클릭 / 클릭"
+ },
+ "arms": [
+  "A",
+  "B",
+  "C",
+  "D",
+  "A+newpop",
+  "R+newpop"
+ ],
+ "files": [
+  "exp0_1_quick.csv",
+  "exp0_full.csv",
+  "exp2_quick.csv",
+  "exp3_full.csv",
+  "exp4_full.csv",
+  "exp4_quick.csv",
+  "exp5_full.csv",
+  "exp5_quick.csv",
+  "exp6_quick.csv",
+  "exp7_full.csv",
+  "exp7_quick.csv",
+  "exp8_full.csv",
+  "exp8_quick.csv",
+  "final_dev.csv",
+  "final_test.csv"
+ ],
+ "note": "손님 ID · 손님별 행 없음. 숫자는 위 입력 CSV · table.npz 합계 그대로",
+ "stage1": {
+  "file": "stage1_summary.csv",
+  "source": "bandit_replay.py --customers 0 --seeds 1-10 (data/rec_compare/bandit_full/summary.csv)",
+  "rows": "실험(home / cart_click / cart_new / cart_lam*) × 정책, seed 10개 평균 · 95% 구간"
+ }
+}
