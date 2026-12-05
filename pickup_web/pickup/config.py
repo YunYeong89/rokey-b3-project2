@@ -62,6 +62,15 @@ FAIL_WINDOW_SEC = 60            #   그 IP 는 잠시 막음 (429). 로그인 �
 # 데모 로봇(--mock)이 건너뛸 상품: "spam_can" · "spam_can,cola" · "random:0.3" (상품마다 30%). 비우면 건너뛰지 않음
 MOCK_SKIP = os.environ.get("PICKUP_MOCK_SKIP", "").strip()
 
+# ---- 손 감지 일시정지 (원준 vision_project emergency 노드의 /emergency/status, pickup/emergency_watch.py)
+#   로봇이 집는 중 손이 다가와 멈추면 손님 진행 화면에 안내, 로봇이 fault 로 멈추면 직원 · 관리자 화면 배너
+# 받을 토픽. "off" 면 구독하지 않음 (손님 · 직원 화면 모두 예전과 같음)
+EMERGENCY_TOPIC = os.environ.get("PICKUP_EMERGENCY_TOPIC", "/emergency/status").strip() or "off"
+EMERGENCY_HOLD_SEC = 1.0        # 멈춤이 풀린 뒤에도 안내를 남겨 두는 시간 (깜빡임 방지)
+EMERGENCY_STALE_SEC = 3.0       # 이 시간 동안 토픽이 안 오면 손님 안내 자동 해제 (노드가 죽었을 때 계속 떠 있지 않게)
+# 데모 로봇(--mock)이 첫 상품을 집는 도중 멈춤을 흉내: "1"(= hand) · "hand" · "safety" · "fault" (fault 는 주문이 오류로 끝남). 기본 꺼짐
+MOCK_HAND_PAUSE = os.environ.get("PICKUP_MOCK_HAND_PAUSE", "").strip().lower()
+
 # ---- 봉투 사진 (로봇 /order_photo, pickup/photos.py). 없거나 실패해도 주문 완료 · QR 은 그대로
 PHOTO_MAX_BYTES = 1_000_000     # 로봇이 보낸 이미지가 이보다 크면 버림
 PHOTO_MAX_PIXELS = 4096 * 4096  # 압축 폭탄 막기 (픽셀을 풀기 전에 크기 확인)

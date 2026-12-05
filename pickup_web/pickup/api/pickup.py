@@ -53,7 +53,10 @@ def build(svc):
             o = my_order(order_id, secret)
             out = Orders.view(o, now)
             if o["status"] == "in_progress" and store.status.get("order_id") == order_id:
-                out["robot"] = store.status
+                out["robot"] = dict(store.status)
+                pause = svc.emergency.pause_for(store.status)   # 손 감지 일시정지 안내 (이 주문을 집는 중일 때만)
+                if pause:
+                    out["robot"]["hand_pause"] = pause
             if o["status"] == "ready_for_pickup" and o.get("photo_token"):   # 봉투 사진 주소는 본인(secret)에게만
                 out["photo_url"] = f"/api/pickup/photo/{o['photo_token']}.jpg"
             return out

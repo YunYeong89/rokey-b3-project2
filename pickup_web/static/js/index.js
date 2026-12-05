@@ -201,6 +201,7 @@ const Server = {
   event(e){return this.post("/api/rec_event",e).catch(()=>{})},  // 기록 실패는 무시
   customer(){return this.j("/api/customer")},  // 로그인한 본인 이력
   inventory(){return this.j("/api/inventory")},
+  robotAlert(){return this.j("/api/robot_alert")},  // 관리자: 로봇 fault 배너
   scan(){return this.post("/api/scan")},
   restock(id,qty,mode="move"){return this.post("/api/restock",{id,qty,mode})},
   myOrder(id,secret){return this.j(`/api/pickup/order/${id}?secret=${encodeURIComponent(secret)}`)},
@@ -552,6 +553,9 @@ const planDetail=(p,kc)=>{if(!p) return "";const r=(p.reasons||[]).map(x=>`<li>$
   return `<details class="plan"><summary>${planText(p)} <span class="tag">${p.source}</span></summary>
     <div class="meta">키워드: ${(p.keywords||[]).join(", ")||"-"}${sk?` · 키워드 없음: ${sk}`:""}${p.llm_error?` · 무게 순서로 바꾼 이유: ${p.llm_error}`:""}${kc?` · 잡기 서비스: ${KC_TXT[kc.status]||kc.status}${kc.message?` (${kc.message})`:""}`:""}</div>
     ${r?`<ol>${r}</ol>`:""}</details>`};
+/* 손 감지 일시정지 안내 (kind: hand · safety · fault, 문구는 서버 pickup/emergency_watch.py PAUSE_TEXT) */
+const PAUSE_ICON={hand:"✋",safety:"⏸",fault:"⏸"};
+const pauseHtml=hp=>`<div class="st-pause ${escA(hp.kind)}" role="status"><b>${PAUSE_ICON[hp.kind]||"⏸"} ${escA(hp.title)}</b><span>${escA(hp.text)}</span></div>`;
 /* 로봇 작업 중 화면 (재고 확인 / 손님 선택 / 담는 중) */
 function renderStatus(s,plan){
   const m=pmap(), st=s.state, stepHtml=stepsHtml(st);
@@ -566,10 +570,11 @@ function renderStatus(s,plan){
         ${sub&&sub.stock>0?`<button class="btn warn" data-c="substitute" data-s="${sub.id}">부족한 만큼 ${pic(sub,true)} ${sub.name}로 바꿀게요</button>`:""}
         <button class="btn ghost" data-c="cancel">주문 취소</button></div>`;
   }else{
-    const pct=s.total?Math.round((s.done||0)/s.total*100):0, cur=s.current&&m[s.current];
-    body=`<div class="robot busy">🤖</div>
+    const pct=s.total?Math.round((s.done||0)/s.total*100):0, cur=s.current&&m[s.current], hp=s.hand_pause;
+    // 손 감지 일시정지 (서버 hand_pause): 진행 문구 자리만 안내로, 제목 · 단계 · 진행 바는 그대로
+    body=`<div class="robot ${hp?"paused":"busy"}">🤖</div>
       <div class="st-title">${st==="checking"?"재고 확인 중":cur?`${pic(cur,true)} ${cur.name} 담는 중`:"담는 중"}</div>
-      <div class="st-msg">${s.message||""}</div>${planLine}
+      ${hp?pauseHtml(hp):`<div class="st-msg">${s.message||""}</div>${planLine}`}
       <div class="steps">${stepHtml}</div>
       <div class="prog"><i style="width:${pct}%"></i></div>
       <div class="meta" style="margin-top:6px"><span>진행</span><span>${s.done||0} / ${s.total||0}개</span></div>`;
@@ -674,6 +679,15 @@ const defaultView=()=>isAdmin()?"staff":"shop";
 function updateTabs(){const a=isAdmin();
   $("#shopTab").hidden=a;$("#historyTab").hidden=!sess||a;$("#staffTab").hidden=!a;$("#membersTab").hidden=!a;$("#analyticsTab").hidden=!a;
   $("#guardTab").hidden=!a;$("#guardBtn").hidden=!a}  // 🛒 반출 감시 (js/guard.js)
+/* 직원 · 관리자 화면 상단 배너: 로봇 fault 정지 (/emergency/status). 관리자일 때 어느 탭에서든 2초마다 확인 */
+let faultTimer=null;
+async function pollFault(){
+  clearTimeout(faultTimer);
+  const b=$("#faultBanner");
+  if(!isAdmin()||!API.robotAlert){b.hidden=true;return}
+  try{const d=await API.robotAlert();b.hidden=!d.fault;if(d.fault) b.textContent=d.fault.text}catch{}
+  faultTimer=setTimeout(pollFault,2000);
+}
 function show(v){
   if(!canView(v)) v=defaultView();
   view=v;
@@ -690,6 +704,7 @@ function show(v){
   else if(v==="members") loadMembers();
   else loadProducts();
   history.replaceState(null,"",v==="shop"?location.pathname:"#"+v);
+  pollFault();
 }
 document.querySelectorAll(".tab").forEach(t=>t.addEventListener("click",()=>show(t.dataset.v)));
 

@@ -12,7 +12,9 @@ from .analytics import Analytics
 from .planner import describe_ko, make_plan
 from .catalog import split_items
 from .auth import Accounts
+from . import config
 from .config import HISTORY_FILE, ORDERS_FILE, PICKUP_EXPIRE_MIN, REC_CART_MODE, RUNTIME
+from .emergency_watch import EmergencyWatch
 from .history import CustomerHistory
 from .inventory import Store
 from .orders import Orders, order_uid
@@ -77,6 +79,7 @@ class PickupService:
         self.bandit = self._make_bandit(orders_fn) if REC_CART_MODE == "bandit" else None
         self.robot = None   # robot.connect_robot() 이 채움 (RobotLink / MockRobot)
         self.last_status = {}            # 주문별 마지막 로봇 상태 (음성 주문이 결과를 물어볼 때)
+        self.emergency = EmergencyWatch()  # 손 감지 일시정지 (/emergency/status): 손님 안내 · 직원 fault 배너
         self.bag_pending = {}            # 봉투 명령 req_id → {"event", "reply"}
         self.bag_ids = itertools.count(1)
 
@@ -388,6 +391,8 @@ class PickupService:
                 if first:  # 같은 done 이 또 와도 이력은 한 번만 (DB 에서도 order_uid 로 한 번 더 막음)
                     self.record_purchase(o)
                     self.track("order_done", o)   # 판매 기록 (분석 DB 도 order_uid 로 한 번 더 막음)
+            if state in ("done", "cancelled", "error") and oid is not None:
+                self.emergency.order_ended(oid)   # 손 감지 안내 · fault 배너 해제
             if state in ("cancelled", "error") and oid is not None:
                 orders.finish(oid, state, st.get("message", ""))
                 self.photos.drop(oid)
@@ -398,6 +403,19 @@ class PickupService:
                 store.alert("error", f"로봇 오류: {st.get('message', '')}")
         if auto_choice:
             self.robot.send_choice({"order_id": oid, "choice": "partial", "substitute": None})
+
+    def handle_emergency(self, msg):
+        """원준 emergency 노드의 /emergency/status (RobotLink, MockRobot 이 호출, 초당 20번).
+        PICKUP_EMERGENCY_TOPIC=off 면 무시. fault 가 새로 시작되면 직원 알림 목록에도 한 줄 (배너는 fault_banner)"""
+        if config.EMERGENCY_TOPIC == "off":
+            return
+        started = self.emergency.update(msg)
+        if started is not None:
+            with self.store.lock:
+                banner = self.emergency.fault_banner(self.store.status)
+                if banner:
+                    self.store.alert("error", banner["text"])
+                    print(f"[web] {banner['text']} ({(msg or {}).get('reason', '')})")
 
     # ------------------------------------------------------------ 봉투 사진 (부가 기능: 예외를 밖으로 내지 않음)
     def handle_photo(self, oid, data):

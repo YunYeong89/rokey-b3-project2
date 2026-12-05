@@ -23,6 +23,12 @@ def build(svc):
             return {"rows": store.rows(), "vision_time": store.vision_time, "alerts": store.alerts,
                     "robot": store.status}
 
+    @r.get("/api/robot_alert")
+    def robot_alert():
+        """직원 · 관리자 화면 상단 배너: 로봇 fault 정지 (/emergency/status). 없으면 fault: null"""
+        with store.lock:
+            return {"fault": svc.emergency.fault_banner(store.status)}
+
     @r.post("/api/scan")
     def scan():
         svc.robot.request_scan()

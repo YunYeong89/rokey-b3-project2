@@ -4,6 +4,8 @@
 로봇이 보내는 상태는 svc.handle_status / svc.handle_vision 으로 넘김
 봉투 사진: /order_photo (sensor_msgs/CompressedImage, header.frame_id = 주문 번호) → svc.handle_photo
   (MockRobot 은 done 직전에 샘플 사진. PICKUP_MOCK_PHOTO=0 이면 사진 없이 — 사진 없는 화면 확인용)
+손 감지 일시정지: /emergency/status (std_msgs/String JSON, PICKUP_EMERGENCY_TOPIC) → svc.handle_emergency
+  (MockRobot 은 PICKUP_MOCK_HAND_PAUSE 일 때 첫 상품을 집는 도중 몇 초 멈춤을 흉내)
 """
 import json
 import os
@@ -12,6 +14,7 @@ import threading
 import time
 
 from .catalog import IS_ROBOT, split_items
+from . import config
 from .config import MOCK_SKIP
 from .planner import describe_ko
 
@@ -53,6 +56,7 @@ class RobotLink:
                                           QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE))
         except ImportError as e:
             print(f"[web] ⚠️ sensor_msgs 가 없어 봉투 사진({PHOTO_TOPIC})을 받지 않아요 ({e})")
+        self._subscribe_emergency()
         from .keywords_service import COMPLETE_BY_SERVICE, KeywordsCaller    # 팀원 잡기 코드에 키워드 (ROS2 서비스)
         self.keywords = KeywordsCaller(self.node, svc.handle_keywords_result)
         self.bridge = None
@@ -66,6 +70,27 @@ class RobotLink:
                 print(f"[web] ⚠️ RobotCommand 를 불러오지 못해 예전 토픽으로 보냅니다 ({e}) — ros_pkgs 빌드 · source 확인")
         threading.Thread(target=rclpy.spin, args=(self.node,), daemon=True).start()
         print("[web] ROS2 로봇 모드")
+
+    def _subscribe_emergency(self):
+        """손 감지 일시정지 상태 구독 (PICKUP_EMERGENCY_TOPIC=off 면 안 함). 보내는 쪽은 RELIABLE · TRANSIENT_LOCAL ·
+        depth 1 — 받는 쪽은 RELIABLE · VOLATILE (호환됨, 웹을 켤 때 지난 값을 받지 않음)"""
+        topic = config.EMERGENCY_TOPIC
+        if topic == "off":
+            print("[web] 손 감지 일시정지 토픽 구독 안 함 (PICKUP_EMERGENCY_TOPIC=off)")
+            return None
+        try:
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+            qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
+        except ImportError:
+            qos = 1
+        return self.node.create_subscription(self.String, topic, self._on_emergency, qos)
+
+    def _on_emergency(self, msg):
+        try:
+            data = json.loads(msg.data)
+        except ValueError:
+            return
+        self.svc.handle_emergency(data)
 
     def _pub(self, pub, data):
         pub.publish(self.String(data=json.dumps(data, ensure_ascii=False)))
@@ -144,6 +169,10 @@ def parse_mock_skip(text):
         elif part:
             ids.add(part)
     return ids, rate
+
+
+MOCK_PAUSE_KINDS = {"1": "hand", "hand": "hand", "safety": "safety", "fault": "fault"}
+MOCK_PAUSE_SEC = 4.0
 
 
 class MockRobot:
@@ -240,6 +269,7 @@ class MockRobot:
                 items = {k: v for k, v in items.items() if v > 0}
                 total = sum(items.values())
         picked, done, skipped = {}, 0, []
+        hand_pause = MOCK_PAUSE_KINDS.get(config.MOCK_HAND_PAUSE)   # 첫 상품을 집는 도중 한 번 멈춤 흉내
         seq, left = [], dict(items)                      # 웹 계획 순서대로 (남는 것은 뒤에) — 로봇 서버와 같은 규칙
         for pid in (plan or {}).get("pack_ids") or []:
             if left.get(pid, 0) > 0:
@@ -251,6 +281,11 @@ class MockRobot:
                 self._st(order_id=oid, state="picking", current=pid, done=done, total=total,
                          message="상품을 집어서 바구니에 담고 있어요" + (f" — {describe_ko(plan)}" if plan else ""), picked=picked)
                 time.sleep(2.0)
+                if hand_pause:
+                    kind, hand_pause = hand_pause, None
+                    if not self._mock_pause(oid, kind):          # fault: 주문이 오류로 끝남 (실제로는 직원이 확인)
+                        self._st(order_id=oid, state="error", message="로봇이 멈췄어요 (데모: 안전 정지)")
+                        return
                 why = self._skip_reason(pid)
                 if why is not None:            # 실제 로봇 worker.skip 처럼: 담지 않고 다음 상품으로
                     skipped.append([pid, why])
@@ -267,6 +302,31 @@ class MockRobot:
                  skipped=skipped,
                  slot=1 if oid % 2 else 2,      # 실제 로봇처럼 바구니를 둔 가져가는 구역 (데모: 홀수 1번 · 짝수 2번)
                  message=message)
+
+    def _emergency(self, oid, **kw):
+        msg = {"protocol": 1, "state": "running", "order_id": oid, "pause_id": None, "pause_cause": "",
+               "would_pause": False, "block_motion": False, "reason": "Clear"}
+        msg.update(kw)
+        self.svc.handle_emergency(msg)
+
+    def _mock_pause(self, oid, kind, seconds=MOCK_PAUSE_SEC, hz=5):
+        """/emergency/status 흉내: seconds 동안 멈춤 (초당 hz 번, 실제는 20번) → 풀림 1초. fault 면 풀리지 않고 False"""
+        cause = {"hand": "Hand within stop distance", "safety": "Perception unavailable: Hand depth is unreliable",
+                 "fault": "Hand within stop distance"}[kind]
+        pause_id = f"mock-{oid}-{int(time.time())}"
+        print(f"[mock] 일시정지 흉내 ({kind}) 주문 {oid}: {seconds:.0f}초")
+        for i in range(int(seconds * hz)):
+            state = "fault" if kind == "fault" and i >= hz else "paused_safety"
+            self._emergency(oid, state=state, pause_id=pause_id, pause_cause=cause, would_pause=kind == "hand",
+                            block_motion=True, distance_mm=120.0 if kind != "safety" else None,
+                            reason=("Robot did not stop after pause acknowledgement" if state == "fault" else cause))
+            time.sleep(1 / hz)
+        if kind == "fault":
+            return False
+        for _ in range(hz):                                  # 풀림: 손이 빠짐 → 재개
+            self._emergency(oid, reason="Motion clearance restored", distance_mm=None)
+            time.sleep(1 / hz)
+        return True
 
     def _photo(self, oid, picked):
         try:

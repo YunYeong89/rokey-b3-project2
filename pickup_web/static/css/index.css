@@ -62,6 +62,15 @@
   @keyframes up{from{transform:translateY(40px);opacity:0}}
   .robot{width:88px;height:88px;margin:4px auto 10px;border-radius:26px;background:#e6f4f2;display:grid;place-items:center;font-size:46px}
   .robot.busy{animation:bob 1.2s ease-in-out infinite}@keyframes bob{50%{transform:translateY(-6px)}}
+  /* 손 감지 일시정지 안내: 경고색(호박)이지만 놀라지 않게 — .skipbox 와 같은 톤, 깜빡임 없음 */
+  .robot.paused{background:#fffbeb;box-shadow:0 0 0 3px var(--accent) inset}
+  .st-pause{margin:8px 0 16px;border:2px solid var(--accent);border-radius:12px;background:#fffbeb;padding:10px 12px;
+    text-align:center;display:flex;flex-direction:column;gap:3px}
+  .st-pause b{font-size:15px;color:#92400e}.st-pause span{font-size:13px;color:var(--muted)}
+  .st-pause.fault{border-color:#d97706}
+  /* 관리자 화면 상단 배너: 로봇 fault 정지 (직원 확인 필요) */
+  .fault-banner{background:var(--danger);color:#fff;font-weight:800;text-align:center;padding:9px 12px;font-size:15px}
+  .fault-banner[hidden]{display:none}
   .st-title{text-align:center;font-weight:800;font-size:19px}
   .st-msg{text-align:center;color:var(--muted);font-size:14px;margin:6px 0 16px}
   .steps{display:flex;justify-content:space-between;margin:0 6px 14px;position:relative}

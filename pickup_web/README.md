@@ -131,6 +131,7 @@ python3 -m pickup.auth delete user1      # 계정 삭제
 | `/vision_count` | 로봇 → 웹 | `{"tuna_can":1,"spam_can":3}` |
 | `/bag_command` | 웹 → 로봇 | `{"req_id":1,"cmd":"remove","pid":"cola","count":1}` 음성 '빼줘' · '새 봉투' (`cmd`: remove / new_bag / clear_returned / status) |
 | `/bag_status` | 로봇 → 웹 | `{"req_id":1,"cmd":"remove","ok":true,"removed":1,"note":"","in_bag":{"tuna_can":1}}` |
+| `/emergency/status` | 로봇 → 웹 | 손 감지 감시 노드(원준 `vision_project/emergency.py`) 상태, 초당 20번. 웹은 `order_id` · `pause_id` · `pause_cause` · `state` 만 씀 (아래 '손 감지 일시정지') |
 
 `state` 값: `checking`(재고 확인) → `need_choice`(재고 부족, 손님 선택 대기) → `picking` → `done` / `cancelled` / `error`
 로봇 서버(`pickplace_LLM/pickplace_sam3/robot_server.py`)는 `picking` · `done` 에 LLM 이 정한 담는 순서와 이유(`plan`), 완료에 못 담은 상품(`skipped`) · 봉투 안(`in_bag`)을 더 보냅니다.
@@ -238,6 +239,37 @@ verify / manual 실패는 **400** `{"ok": false, "reason": ..., "message": ...}`
   키오스크 음성은 직원 상품과 같게 (`pickup_any` → `pickup_mixed`, 전부 건너뛰면 `pickup_staff`).
   직원 픽업 표에는 "⚠️ 담지 못함 N개" 태그와 목록 (마우스를 올리면 로봇 원문)
 - 맥북 시험: `PICKUP_MOCK_SKIP=spam_can python3 web_server.py --mock` (여러 개 `spam_can,cola`, 확률 `random:0.3`)
+
+### 손 감지 일시정지 (`/emergency/status`, `pickup/emergency_watch.py`)
+로봇이 상품을 집을 때 손이 150 mm 안에 들어오면 emergency 노드가 로봇을 멈추고, 손이 빠지면(200 mm 밖 또는 1초 동안 안 보임) 다시 찾아 집습니다.
+웹은 이 상태를 **화면에 보여 주기만** 합니다 (로봇 명령 없음).
+- 멈춤 판단: `pause_id` 가 있으면 멈춤 (`pause_cause` 가 `Hand…` 면 손, 아니면 안전 확인), `state: "fault"` 는 자동으로 다시 움직이지 않는 정지.
+  `would_pause` · `block_motion` 은 쓰지 않음 (센서 준비 안 됨 · 로그 전용 모드에서도 true)
+- 손님 진행 화면: 웹이 그 주문을 `picking` 중이고 `order_id` 가 같을 때만, 진행 문구 자리에 안내 (제목 · 단계 · 진행 바는 그대로)
+  | 종류 | 안내 |
+  |---|---|
+  | 손 (`pause_cause: Hand within stop distance`) | ✋ 매대에 손이 감지되어 잠시 멈췄어요 · 손이 빠지면 이어서 담아요 |
+  | 안전 확인 (센서 · 통신) | ⏸ 잠시 멈췄어요 · 안전을 확인한 뒤 이어서 담아요 |
+  | fault | ⏸ 로봇이 멈췄어요 · 직원이 확인하고 있어요 |
+
+  풀린 뒤 1초 유지(깜빡임 방지) · 토픽이 3초 안 오면 해제 · 주문이 done / error / cancelled 면 해제
+- 직원 · 관리자 화면: fault 가 나면 상단 빨간 배너 "⚠️ 로봇 정지 · 주문 #번호 · 확인 필요" (관리자면 어느 탭에서든, `GET /api/robot_alert` 2초마다) +
+  직원 알림 목록에 같은 줄. fault 가 풀리거나 주문이 done / error / cancelled 면 배너 해제 (토픽이 끊겨도 배너는 남김)
+- 설정: `PICKUP_EMERGENCY_TOPIC` (기본 `/emergency/status`, `off` 면 구독 안 함 — 화면 모두 예전과 같음)
+- 맥북 시험: `PICKUP_MOCK_HAND_PAUSE=1 python3 web_server.py --mock` → 첫 상품을 집는 도중 4초 멈춤 뒤 이어서 담음
+  (`safety` = 안전 확인 안내, `fault` = 1초 뒤 fault → 직원 배너 → 주문 오류로 끝남)
+- 실제 로봇 없이 ROS 로 시험 (가상 환경만: `export ROS_DOMAIN_ID=73 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, 웹은 `--mock` 없이 실행, 주문을 넣어 `picking` 일 때):
+  ```bash
+  # 멈춤 (주문 번호를 바꿔서). 노드처럼 계속 보내야 함 — Ctrl+C 로 멈추면 3초 뒤 손님 안내가 사라짐
+  ros2 topic pub --rate 5 /emergency/status std_msgs/msg/String \
+    "{data: '{\"protocol\": 1, \"state\": \"paused_safety\", \"order_id\": 3, \"pause_id\": \"test1\", \"pause_cause\": \"Hand within stop distance\"}'}"
+  # 풀림
+  ros2 topic pub --rate 5 /emergency/status std_msgs/msg/String \
+    "{data: '{\"protocol\": 1, \"state\": \"running\", \"order_id\": 3, \"pause_id\": null}'}"
+  # fault (직원 배너)
+  ros2 topic pub --rate 5 /emergency/status std_msgs/msg/String \
+    "{data: '{\"protocol\": 1, \"state\": \"fault\", \"order_id\": 3, \"pause_id\": \"test1\"}'}"
+  ```
 
 ### 키오스크 (`/kiosk`)
 픽업은 **손님이 휴대폰에 띄운 QR을 매장 키오스크 카메라가 읽는 방식** 하나입니다 (매장 화면에 QR을 띄우지 않음).
