@@ -18,7 +18,7 @@ worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진�
 3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: 테이블 자세 재촬영 -> 마스크 기반 FoundationPose 정합 (메쉬가 없거나
    정합 실패면 pick처럼 마스크 점군 상자, box_object: 스팸) -> 정합 점군 중심을
    위에서 수직으로, 패드는 중심보다 10 mm 깊게, 정합 단면 폭 - 15 mm까지 닫아 잡음 (손가락 끝 z >= 테이블 + 2 mm) ->
-   들어 올림 -> HOME_J -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 25 mm 높이로 -y 진입, 17.5 mm
+   들어 올림 -> HOME_J -> SCAN_J -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 25 mm 높이로 -y 진입, 17.5 mm
    내려 판 위 7.5 mm에서 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
 """
 from collections import Counter
@@ -777,8 +777,9 @@ class RestockTask:
         self.move_tcp(pinch, speed=1.5)
         self.grip(close*1000, hold=True)  # 정합 폭 - 15 mm까지만 닫음; 여기부터 실패하면 holding
         self.move_tcp(above, speed=1.5)
-        from vision_project.robot import HOME_J
-        self.robot.move(HOME_J)  # 집은 뒤 HOME_J를 거쳐 선반으로
+        from vision_project.robot import HOME_J, SCAN_J
+        self.robot.move(HOME_J)  # 집은 뒤 HOME_J -> SCAN_J를 거쳐 선반으로
+        self.robot.move(SCAN_J)
         self.restock_feedback(job, 'placing')
         self.robot.gate.set_phase('place', int(job.goal.order_id))
         self.move_tcp(outside, line=False)

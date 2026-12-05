@@ -746,3 +746,4 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - Model check: TCP (368, 6, 337) -> (318, 6, 337) mm, approach tilted 10.0° toward +x. The camera moves from x 444 to 352 mm (the rotation about the TCP adds about 42 mm). The optical axis tilts 11°, so the table point at the image center stays about the same (≈ x 457 -> 468 mm).
   - Not run on the robot.
 - Restock opening margin 10 -> 15 mm (user): the gripper opens to the pad-band section width + 15 mm (`OPEN_EXTRA`), and to `GRIPPER_MAX` (110 mm) when that is wider. This holds for the table grasp, the shelf front grasp (make room) and the release. The closing width (section − 15 mm) and the depth are unchanged. Not run on the robot.
+- Restock carry route (user): after the grasp and lift, the arm goes HOME_J -> SCAN_J (joint moves), then to 12 cm in front of the slot. The make-room push still goes from the table view straight to the front of the shelf copy. Not run on the robot.
