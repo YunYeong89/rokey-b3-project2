@@ -507,6 +507,11 @@ class RestockTask:
             task['lanes'][pid] = None  # 같은 상품 줄이 찼음: 남은 같은 상품은 건너뜀
             return self.restock_skip(job, 'no free slot in front of the same product')
         pinch, width = top_grasp(result.model_points, self.engine.tf.pinch_controller)
+        # 위에서 잡기는 접근축 둘레 180도가 같은 집기: 카메라 쪽(집기 점 좌표계에서 접근축에 수직인 카메라 위치)이 상품 위
+        # (표준 +z)를 향하는 쪽을 골라, 세워 넣을 때 카메라가 위에 오게 함 (손목이 뒤집힌 채 넣지 않음)
+        side = self.engine.tf.tcp_camera[:3, 3]*[1., 1., 0.]
+        if (pinch[:3, :3]@side)@result.object_pose[:3, 2] < 0:
+            pinch[:3, :2] *= -1
         release = release_pinch(pinch, result.object_pose, slot, result.asset.shape_class == 'rotational')
         if release is None:
             return self.restock_skip(job, 'no level shelf entry for this grasp')
