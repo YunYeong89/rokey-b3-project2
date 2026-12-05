@@ -1,0 +1,22 @@
+{
+  "model": "model_full.txt",
+  "model_source": "saved",
+  "n_trees": 126,
+  "lightgbm": "4.6.0",
+  "test_cases": 38391,
+  "test_rows": 939224,
+  "max_cases": null,
+  "sample_cases": 5000,
+  "sample_rows": 122311,
+  "sample_seed": 2026,
+  "n_ice": 50,
+  "shap_full": true,
+  "test_metrics": {
+    "n": 38391.0,
+    "Hit1": 0.39316506472871243,
+    "Hit3": 0.6490844208277982,
+    "MRR3": 0.5053788648381131
+  },
+  "base_rate": 0.040875233171213686,
+  "note": "27개 대리 상품군, 미국 Instacart. 05번 LGBM full 모델의 방향 분석 (연관, 인과 아님)"
+}
