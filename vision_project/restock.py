@@ -12,11 +12,11 @@ worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진�
 1. HOME_J -> TCP를 base Z로 150 mm 올림 (home_lift): SAM3.1 하위 범주(products.json sam3_prompts) 마스크로 상품별 개수.
 2. 가판대의 같은 상품: inventory_check와 같은 상위 -> 하위 범주 탐지 (SCAN_J 상위 범주 -> 범주 시점 접근 -> 범주 영역 안
    SAM3.1 상품 프롬프트 정밀 검출, 같은 물리 개체는 하나로) -> 상품마다 y축 정렬 ROI (실측 가판대 깊이 300 mm, 앞 끝 =
-   범주 시점들의 선반 판 점군 +y 끝, 선반 앞면 법선 = planning.SHELF_NORMAL). 같은 상품이 없으면 넣지 않습니다.
+   SCAN_J 선반 판 점군 +y 끝, 선반 앞면 법선 = planning.SHELF_NORMAL). 같은 상품이 선반에 없으면 판 위 빈자리 (empty_slot).
 3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: HOME +150 mm 재촬영 -> 마스크 기반 FoundationPose 정합 -> 정합 점군 중심을
    위에서 수직으로, 패드는 중심보다 10 mm 깊게 잡음 (컨트롤러 TCP z >= 테이블 + 5 mm; 더 낮으면 5 mm까지만) ->
-   들어 올림 -> 같은 상품 앞 빈자리에
-   세워 넣음 (손 수평, 선반 안쪽 -y로 진입) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
+   들어 올림 -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 15 mm 높이로 -y 진입, 그 절반까지 천천히
+   내려 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
 """
 from collections import Counter
 import json
@@ -36,9 +36,8 @@ PAD_DEPTH = .01       # m, 패드 중심 = 정합 중심에서 접근 방향으�
 OPEN_EXTRA = .01      # m, 그리퍼 여는 폭 = 패드 구간 단면 폭 + 10 mm
 INSERT = .12          # m, 선반 앞에서 들어가기 전 거리 (+y)
 LIFT = .10            # m, 집은 뒤 위로 들어 올리는 높이
-HOVER = .015          # m, 선반에 수평 진입할 때 상품 바닥과 판 사이 높이
-PRESS = .008          # m, 닿음이 감지되지 않을 때 계산한 판 높이보다 더 내려가는 한도
-CONTACT_FORCE = 3.    # N, 정지 상태 공구 외력 z가 진입 높이 대비 이만큼 바뀌면 판에 닿았다고 봄
+HOVER = .015          # m, 선반에 수평 진입할 때 상품 바닥과 판 사이 높이 (그 절반까지 천천히 내려 놓음)
+CLEARANCE = .02       # m, 빈자리에 놓을 때 양옆 물체와의 최소 간격
 
 
 def count_labels(labels):
@@ -102,7 +101,7 @@ def draw_lanes(path, entries, scene, scale=1500.):
     놓을 자리 (초록: 가능, 빨강: 자리 없음 = 필요한 자리). entries: [dict(pid, roi, copies, size, note)]."""
     import cv2
     from vision_project.visualization import BACKGROUND, BOX, MEASURED, MUTED, TARGET, TEXT
-    rows = [e for e in entries if e['copies']]
+    rows = [e for e in entries if e['copies'] or e['roi'] is not None]
     if not rows:
         return None
     corners = [c[:, :2] for e in rows for c in e['copies']]
@@ -210,6 +209,33 @@ def draw_views(directory, stamp, views, entries, geometry):
     return saved
 
 
+def empty_slot(scene, size, levels, placed=(), clearance=CLEARANCE, depth=SHELF_DEPTH):
+    """같은 상품이 선반에 없을 때 판 위 빈자리 -> (상품 중심 (x, y, z), 판 z, 앞 끝 y, 양옆 여유) 또는 None.
+
+    levels: [(판 높이 z, 앞 끝 y)]. 판 x 범위 = 판 높이 ±1 cm 점의 1~99 백분위. 막힌 곳 = 판 위 1.5 cm ~ 상품 높이 + 2 cm,
+    뒤 3 cm(뒷벽)를 뺀 깊이의 점이 5 mm 칸에 3개 이상인 x, 그리고 이번에 빈자리에 놓은 상품(placed: [(x0, x1, 바닥 z)]).
+    막힌 곳과 clearance, 판 끝과 1 cm 넘게 떨어진 x 중 여유가 가장 큰 곳에, 상품 앞면을 앞 끝에서 SLOT_GAP 안쪽에 둡니다.
+    """
+    best = None
+    for z, front in levels:
+        near = scene[(scene[:, 1] > front-depth) & (scene[:, 1] < front+.02)]
+        board = near[abs(near[:, 2]-z) < .01]
+        if len(board) < 20:
+            continue
+        lo, hi = np.percentile(board[:, 0], [1, 99])
+        above = near[(near[:, 2] > z+.015) & (near[:, 2] < z+size[2]+.02) & (near[:, 1] > front-depth+.03)]
+        edges = np.arange(lo, hi+.005, .005)
+        centers = (edges[:-1]+edges[1:])/2
+        blocked = np.r_[centers[np.histogram(above[:, 0], edges)[0] >= 3],
+                        [x for x0, x1, bottom in placed if abs(bottom-z) < .02 for x in np.arange(x0, x1+.005, .005)]]
+        for x in centers:
+            room = min(np.abs(blocked-x).min()-size[0]/2-clearance if len(blocked) else np.inf,
+                       min(x-lo, hi-x)-size[0]/2-.01)
+            if room >= 0 and (best is None or room > best[3]):
+                best = np.array([x, front-SLOT_GAP-size[1]/2, z+size[2]/2]), z, front, room
+    return best
+
+
 def occupy(roi, slot, size):
     """놓은 상품만큼 줄의 차 있는 앞쪽을 갱신 (다음 같은 상품은 그 앞에)."""
     roi = dict(roi)
@@ -281,7 +307,7 @@ class RestockTask:
         if self.engine is None or self.engine.pipeline is None or not hasattr(self.engine.pipeline, 'estimator'):
             raise RuntimeError('restock needs the worker with --grasp-backend foundationpose')
         wanted = [pid for pid in (product_ids or RESTOCK) if pid in self.products]
-        self.restock = dict(ids=wanted, queue=[], lanes={}, total=0, measured=False, views=[], scene=[],
+        self.restock = dict(ids=wanted, queue=[], lanes={}, total=0, measured=False, views=[], scene=[], placed=[],
                             copies={}, scene_cloud=np.empty((0, 3)), stamp=time.strftime('%Y%m%d_%H%M%S'))
         self.state = 'restock_start'
 
@@ -327,14 +353,14 @@ class RestockTask:
         asset = next(a for a in pipeline.assets if pid in pipeline.config['objects'][a.key]['products'])
         return np.ptp(np.asarray(asset.points), axis=0)
 
-    def restock_images(self, name, pids, size=None):
+    def restock_images(self, name, pids, size=None, rois=None):
         """images/restock/<시각>_<name>: 위에서 본 진열 계획과 가판대 시점 투영, 판단 근거 로그."""
         from vision_project.visualization import image_directory
         task = self.restock
         try:  # 시각화 실패로 진열을 멈추지 않음
             entries = []
             for pid in pids:
-                roi = task['lanes'].get(pid)
+                roi = (rois or task['lanes']).get(pid)
                 item_size = size if size is not None else self.restock_size(pid)
                 report = slot_report(roi, item_size)
                 note = 'no lane' if report is None else ('slot ok' if report['spare'] >= 0 else 'no slot')
@@ -351,6 +377,30 @@ class RestockTask:
             print(f'Restock images: {plan}, {len(views)} shelf view(s) in {directory}', flush=True)
         except Exception as error:
             print(f'Restock images failed: {error!r}', flush=True)
+
+    def restock_empty(self, pid, size):
+        """같은 상품이 선반에 없을 때 판 위 빈자리 -> (자리, 그림용 ROI) 또는 (None, None). 판 높이 · 앞 끝은 다른 상품 줄에서,
+        줄이 하나도 없으면 SCAN_J 점군의 판 (카메라보다 아래 수평면 중 가장 넓은 층)에서 정합니다."""
+        task = self.restock
+        scene = task['scene_cloud']
+        levels = [(roi['support_z'], roi['front_y']) for roi in task['lanes'].values() if roi]
+        if not levels and len(scene):
+            top = task.get('scan_camera_z', 1.)-.05
+            points = scene[(scene[:, 2] > .03) & (scene[:, 2] < top)]
+            if len(points) >= 50:
+                counts, edges = np.histogram(points[:, 2], np.arange(.03, top, .004))
+                z = float(edges[counts.argmax()]+.002)
+                levels = [(z, float(np.percentile(points[abs(points[:, 2]-z) < .01, 1], 98)))]
+        found = empty_slot(scene, size, levels, task['placed'])
+        if found is None:
+            print(f'Restock {pid}: no empty shelf space (levels {np.round(np.array(levels)*1000).tolist()} mm)', flush=True)
+            return None, None
+        slot, z, front, room = found
+        print(f'Restock {pid}: not on the shelf; empty space x {slot[0]*1000:.0f} mm at board z {z*1000:.0f}, '
+              f'side room {room*1000:.0f} mm, slot {np.round(slot*1000).tolist()} mm', flush=True)
+        roi = dict(x=float(slot[0]), width=float(size[0]), support_z=z, front_y=front, back_y=front-SHELF_DEPTH,
+                   occupied_y=float(slot[1]-size[1]/2-SLOT_GAP), boxes=[])
+        return slot, roi
 
     def restock_feedback(self, job, state):
         queue = self.restock['queue']
@@ -394,27 +444,6 @@ class RestockTask:
             path.append(q)
         self.robot.move_path(np.array(path), speed)
 
-    def lower_until_contact(self, contact, step=.001):
-        """contact(상품 바닥이 계산한 판 높이에 닿는 집기 자세) 5 mm 위까지 천천히 내린 뒤 1 mm씩 내리며, 멈춘 상태의
-        공구 외력 z가 시작 대비 CONTACT_FORCE 넘게 바뀌면 멈춤 (판 높이 · 정합 오차를 실제 닿음으로 보정). 최대 contact보다
-        PRESS 아래까지 내려가고, 그때까지 닿지 않아도 그 자리에서 멈춤 -> 멈춘 집기 자세."""
-        def force_z():
-            request = self.robot.srv.GetToolForce.Request(ref=0)
-            return float(np.mean([self.robot.call('aux_control/get_tool_force', request).tool_force[2] for _ in range(3)]))
-        target = contact.copy()
-        target[2, 3] += .005
-        self.move_tcp(target, speed=.3)
-        baseline = force_z()
-        while True:
-            change = force_z()-baseline
-            if abs(change) >= CONTACT_FORCE or target[2, 3] <= contact[2, 3]-PRESS+1e-6:
-                print(f'Restock release: bottom {(target[2, 3]-contact[2, 3])*1000:+.0f} mm from the planned board height, '
-                      f'tool force z change {change:+.1f} N ({"contact" if abs(change) >= CONTACT_FORCE else "no contact"})',
-                      flush=True)
-                return target
-            target[2, 3] -= step
-            self.move_tcp(target, speed=.2)
-
     def restock_shelf(self, job, frame):
         """가판대 탐지 단계: inventory_step을 진행하며 SCAN_J 선반 점군(앞 끝 · 판 높이용)과 시점 사진을 모으고,
         끝나면 범주 시점에서 찾은 같은 상품 점군으로 상품별 ROI를 만듭니다."""
@@ -425,6 +454,7 @@ class RestockTask:
                 from vision_project.planning import voxelize
                 cloud = self.pipeline.geometry.mask_to_base(depth, depth > 0, intrinsics, pose)
                 task['scene'].append(voxelize(cloud, .005))
+                task['scan_camera_z'] = float(self.pipeline.geometry.base_camera(pose)[2, 3])
             task['views'].append((frame[0].copy(), intrinsics, pose))  # 진열 계획 시각화용 (SCAN_J + 범주 시점)
         overlay, status = self.inventory_step(frame)
         if self.state != 'inventory_done':
@@ -464,8 +494,8 @@ class RestockTask:
                 return bgr, self.complete(job, success=not job.cancel, canceled=job.cancel,
                                           message='canceled' if job.cancel else 'restock complete')
             pid = task['queue'][0]
-            if task['lanes'].get(pid) is None:
-                return bgr, self.restock_skip(job, 'no same product lane on the shelf')
+            if pid in task['lanes'] and task['lanes'][pid] is None:  # 줄이 찼거나 판을 못 잼 (없는 상품은 빈자리로)
+                return bgr, self.restock_skip(job, 'no free slot in the same product lane')
             self.restock_feedback(job, 'picking')
             self.robot.gate.set_phase('pick', int(job.goal.order_id))
             self.move_raised_home()
@@ -489,7 +519,7 @@ class RestockTask:
         return bgr, f'Restock: unknown state {self.state}'
 
     def restock_one(self, job, view):
-        """테이블의 다음 상품 하나를 잡아 같은 상품 앞 빈자리에 세워 넣습니다."""
+        """테이블의 다음 상품 하나를 잡아 같은 상품 앞 빈자리 (선반에 같은 상품이 없으면 판 위 빈자리)에 세워 넣습니다."""
         task = self.restock
         pid = task['queue'][0]
         items = [item for item in self.restock_detect(view, lambda points: points[:, 2] > FLOOR_MARGIN)
@@ -501,7 +531,13 @@ class RestockTask:
         if not result.fit.get('registration_accepted', False):
             return self.restock_skip(job, 'FoundationPose registration not accepted')
         size = np.ptp(np.asarray(result.asset.points), axis=0)  # 진열 자세 크기 (표준 좌표계)
-        slot = next_slot(task['lanes'][pid], size)
+        if pid not in task['lanes']:  # 선반에 같은 상품이 없음: 판 위 빈자리에
+            slot, roi = self.restock_empty(pid, size)
+            if slot is None:
+                return self.restock_skip(job, 'no empty space on the shelf')
+            self.restock_images(f'empty_{pid}', [pid], size, {pid: roi})
+        else:
+            slot = next_slot(task['lanes'][pid], size)
         if slot is None:
             self.restock_images(f'noslot_{pid}', [pid], size)
             task['lanes'][pid] = None  # 같은 상품 줄이 찼음: 남은 같은 상품은 건너뜀
@@ -529,11 +565,16 @@ class RestockTask:
         self.robot.gate.set_phase('place', int(job.goal.order_id))
         self.move_tcp(outside, line=False)
         self.move_tcp(hover, speed=.5)
-        down = self.lower_until_contact(release)  # 천천히 내려 판에 닿으면 멈추고 놓음
+        down = hover.copy()
+        down[2, 3] -= HOVER/2  # 진입 높이의 절반까지 천천히 내리고 놓음 (힘 감지 없음)
+        self.move_tcp(down, speed=.3)
         self.grip(width*1000, hold=False)
         down[1, 3] += INSERT
         self.move_tcp(down, speed=.5)
-        task['lanes'][pid] = occupy(task['lanes'][pid], slot, size)
+        if pid in task['lanes']:
+            task['lanes'][pid] = occupy(task['lanes'][pid], slot, size)
+        else:  # 빈자리에 놓은 것: 다음 빈자리 탐색에서 막힌 곳
+            task['placed'].append((slot[0]-size[0]/2, slot[0]+size[0]/2, slot[2]-size[2]/2))
         task['queue'].pop(0)
         job.picked.append(pid)
         self.restock_feedback(job, 'placed')
