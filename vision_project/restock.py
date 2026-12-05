@@ -374,8 +374,22 @@ class RestockTask:
             self.robot.move(np.degrees(path[-1]))
 
     def move_tcp(self, pinch, line=True):
-        pose = self.engine.tf.controller_pose(pinch)
-        (self.robot.move_line if line else self.robot.move_pose)(pose)
+        """pinch(4x4 base, m)로 이동. line: 지금 관절에서 모델 IK로 5 mm 간격 직선 관절 경로를 만들어 관절 스플라인으로
+        (pick · place와 같은 실행 방식; 컨트롤러 move_line은 응답 시간 초과가 나서 쓰지 않음). 아니면 컨트롤러 IK 관절 이동."""
+        if not line:
+            return self.robot.move_pose(self.engine.tf.controller_pose(pinch))
+        from vision_project.robot import solve_ik
+        tf = self.engine.tf
+        path = [np.radians(self.robot.joints())]
+        start = tf.base_tcp(path[0])[:3, 3]
+        steps = max(2, int(np.ceil(np.linalg.norm(pinch[:3, 3]-start)/.005)))
+        for fraction in np.linspace(0, 1, steps+1)[1:]:
+            q, ok = solve_ik(tf.model, tf.data, tf.site, path[-1], start+fraction*(pinch[:3, 3]-start), pinch[:3, :3],
+                             iters=100)
+            if not ok or abs(q-path[-1]).max() > .3:
+                raise RuntimeError(f'No straight joint path to TCP {np.round(pinch[:3, 3]*1000, 1).tolist()} mm')
+            path.append(q)
+        self.robot.move_path(np.array(path))
 
     def restock_shelf(self, job, frame):
         """가판대 탐지 단계: inventory_step을 진행하며 범주 시점의 선반 점군을 모으고, 끝나면 상품별 ROI를 만듭니다."""
