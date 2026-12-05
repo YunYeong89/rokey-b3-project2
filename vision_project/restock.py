@@ -15,7 +15,7 @@ worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진�
    SCAN_J 선반 판 점군 +y 끝, 선반 앞면 법선 = planning.SHELF_NORMAL). 같은 상품이 선반에 없으면 판 위 빈자리 (empty_slot).
 3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: HOME +150 mm 재촬영 -> 마스크 기반 FoundationPose 정합 (메쉬가 없거나
    정합 실패면 pick처럼 마스크 점군 상자, box_object: 스팸) -> 정합 점군 중심을
-   위에서 수직으로, 패드는 중심보다 10 mm 깊게, 정합 단면 폭 - 15 mm까지 닫아 잡음 (컨트롤러 TCP z >= 테이블 + 5 mm) ->
+   위에서 수직으로, 패드는 중심보다 10 mm 깊게, 정합 단면 폭 - 15 mm까지 닫아 잡음 (손가락 끝 z >= 테이블 + 2 mm) ->
    들어 올림 -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 15 mm 높이로 -y 진입, 그 절반까지 천천히
    내려 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
 """
@@ -30,7 +30,8 @@ from scipy.spatial.transform import Rotation
 
 RESTOCK = ('cola', 'pepsi', 'pepero', 'cup_ramen', 'spam_can')  # 실기 진열 대상 (스팸: 메쉬 없음 -> 마스크 점군 상자)
 SHELF_DEPTH = .30     # m, 실측 가판대 깊이 (앞면에서 -y로)
-FLOOR_MARGIN = .005   # m, 컨트롤러 TCP z 하한 = 테이블 윗면(base z=0) + 5 mm
+TABLE_CUT = .005      # m, 테이블 위 상품 점 = base z > 5 mm (테이블 면 점 제외)
+FINGER_MARGIN = .002  # m, 손가락(패드) 끝 z 하한 = 테이블 윗면(base z=0) + 2 mm (닫는 목표 폭에서)
 SLOT_GAP = .015       # m, 같은 상품 앞에 놓을 때 앞뒤 간격 (정합·잡기 오차로 기존 상품을 밀지 않게)
 FRONT_OVERHANG = .25  # 놓은 상품 앞면이 선반 앞 끝 밖으로 나와도 되는 비율 (상품 깊이의 1/4; 3/4은 판 위)
 PAD_DEPTH = .01       # m, 패드 중심 = 정합 중심에서 접근 방향으로 10 mm 더 (실기: 20 mm는 너무 깊었음)
@@ -245,12 +246,14 @@ def occupy(roi, slot, size):
     return roi
 
 
-def top_grasp(model_points, pinch_controller, floor=FLOOR_MARGIN, band=.012, depth=PAD_DEPTH):
+def top_grasp(model_points, floor=FINGER_MARGIN, band=.012, depth=PAD_DEPTH):
     """정합 점군 중심을 위에서 수직으로 잡는 TCP(rg2_pinch, base<-TCP 4x4, m)와 여는 폭 (m).
 
     닫는 방향 = 점군 xy의 좁은 폭 방향 (누운 캔은 축에 수직, 누운 빼빼로는 88 mm 폭), 폭 = 패드 구간(닫는 방향에 수직으로
     +-band) 단면의 폭. grasp.py 정면 진입처럼 패드 중심 = 정합 중심 + depth (접근 방향, 아래로 10 mm), TCP = 패드 중심 -
-    그 폭에서의 패드 오프셋 (planning.fingers). 컨트롤러 TCP(TCP @ pinch_controller)의 z가 floor보다 낮으면 그만큼만 올립니다.
+    그 폭에서의 패드 오프셋 (planning.fingers). 바닥 마진은 TCP가 아니라 실제 손가락 끝에: RG2 손가락은 호를 그려 벌릴수록
+    끝이 올라가므로 (TCP = 다 닫았을 때의 끝), 닫는 목표 폭(단면 폭 - GRIP_SQUEEZE, 가장 낮아질 때)에서 패드 끝의 z가 floor보다
+    낮으면 그만큼만 올립니다 (누운 빼빼로: TCP는 테이블 아래 가상점이어도 손가락은 2 mm 위).
     여는 폭 = 단면 폭 + OPEN_EXTRA (닫는 폭 = 여는 폭 - OPEN_EXTRA - GRIP_SQUEEZE).
     """
     from vision_project.planning import fingers
@@ -271,9 +274,10 @@ def top_grasp(model_points, pinch_controller, floor=FLOOR_MARGIN, band=.012, dep
     pads = center+depth*approach
     pinch = np.eye(4)
     pinch[:3, :3], pinch[:3, 3] = rotation, pads-pad_offset*approach
-    lowest = (pinch@pinch_controller)[2, 3]
-    if lowest < floor:
-        pinch[2, 3] += floor-lowest  # 바닥에서 5 mm 마진: 그보다 깊게는 내려가지 않음
+    close = float(np.clip(width-GRIP_SQUEEZE, gaps.min(), gaps.max()))
+    tip = pinch[2, 3]-np.interp(close, gaps[order], high[order])  # 닫는 목표 폭에서 손가락 끝의 base z
+    if tip < floor:
+        pinch[2, 3] += floor-tip  # 손가락 끝이 바닥에서 2 mm 위보다 깊게는 내려가지 않음
     return pinch, width+OPEN_EXTRA
 
 
@@ -533,7 +537,7 @@ class RestockTask:
         if view is None:
             return bgr, 'Waiting for a fresh settled RGB-D frame'
         if self.state == 'restock_count':
-            table = self.restock_detect(view, lambda points: points[:, 2] > FLOOR_MARGIN)
+            table = self.restock_detect(view, lambda points: points[:, 2] > TABLE_CUT)
             counts = count_labels([pid for pid, _, _ in table])
             task['queue'] = [pid for pid, count in counts.items() for _ in range(count)]
             task['total'] = len(task['queue'])
@@ -550,7 +554,7 @@ class RestockTask:
         """테이블의 다음 상품 하나를 잡아 같은 상품 앞 빈자리 (선반에 같은 상품이 없으면 판 위 빈자리)에 세워 넣습니다."""
         task = self.restock
         pid = task['queue'][0]
-        items = [item for item in self.restock_detect(view, lambda points: points[:, 2] > FLOOR_MARGIN)
+        items = [item for item in self.restock_detect(view, lambda points: points[:, 2] > TABLE_CUT)
                  if item[0] == pid]
         if not items:
             return self.restock_skip(job, 'not found on the table')
@@ -565,7 +569,7 @@ class RestockTask:
             _, depth, intrinsics, pose = view
             cloud = self.pipeline.geometry.mask_to_base(depth, main_surface(depth, mask & np.isfinite(depth) & (depth > 0)),
                                                         intrinsics, pose)
-            cloud = cloud[cloud[:, 2] > FLOOR_MARGIN] if len(cloud) else cloud
+            cloud = cloud[cloud[:, 2] > TABLE_CUT] if len(cloud) else cloud
             model_points, object_pose, size = box_object(cloud if len(cloud) >= 30 else points)
             rotational = False
             print(f'Restock {pid}: {"no mesh" if result is None else "registration not accepted"}; '
@@ -582,7 +586,7 @@ class RestockTask:
             self.restock_images(f'noslot_{pid}', [pid], size)
             task['lanes'][pid] = None  # 같은 상품 줄이 찼음: 남은 같은 상품은 건너뜀
             return self.restock_skip(job, 'no free slot in front of the same product')
-        pinch, width = top_grasp(model_points, self.engine.tf.pinch_controller)
+        pinch, width = top_grasp(model_points)
         # 위에서 잡기는 접근축 둘레 180도가 같은 집기: 카메라 쪽(집기 점 좌표계에서 접근축에 수직인 카메라 위치)이 상품 위
         # (표준 +z)를 향하는 쪽을 골라, 세워 넣을 때 카메라가 위에 오게 함 (손목이 뒤집힌 채 넣지 않음)
         side = self.engine.tf.tcp_camera[:3, 3]*[1., 1., 0.]

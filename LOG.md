@@ -696,3 +696,10 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - The log prints `Restock <product>: no mesh|registration not accepted; box from the mask cloud [...] mm`. The plan images use the shelf copy box size for products with no mesh.
   - Synthetic check with a lying 100 x 75 x 60 mm box rotated 30°: box 76 x 60 x 95 mm, closing across the 75 mm side (open 86, close 61 mm), release hand -y, camera offset up, long axis vertical, bottom at the board.
   - A lying spam therefore stands on its end (the hand must be level at the shelf). Not run on the robot.
+- Restock floor margin on the real fingertip, 2 mm (user decision, after a lying pepero could not be grasped).
+  - The cause: the old rule kept the controller TCP ≥ table + 5 mm. That TCP is the RG2 fingertip only when fully closed: the fingers swing up as they open, about 25 mm at the pepero's 89 mm width. So for the lying pepero (32 mm tall) the TCP clamp left the pads 32-56 mm above the table, entirely above the box. This was the same for depth 20/15/10 mm.
+  - Now `top_grasp` keeps the pad tip ≥ table + 2 mm (`FINGER_MARGIN`) at the closing target width (section width − `GRIP_SQUEEZE`), from `planning.fingers`. That is the lowest the fingers reach while closing. The model TCP may then be a virtual point below the table.
+  - The table point cut for detection stays at 5 mm (`TABLE_CUT`, was `FLOOR_MARGIN`). `top_grasp` no longer takes `pinch_controller`.
+  - Computed with the pepero mesh lying broad: TCP −15 mm, pads 12-36 mm above the table at the 89 mm contact gap, fingertip 2.0 mm at the 74 mm close target.
+  - A lying 66 mm can is no longer clamped: TCP −3 mm, pads 11-35 mm, about 8 mm lower than before. Before, the 5 mm TCP clamp also overrode the 10/20 mm depth for cans.
+  - Not run on the robot.
