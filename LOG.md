@@ -755,3 +755,4 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - Then open and back out from the stopped height (planned pose, measured z).
   - Logs `Restock release: bottom ... mm ..., tool force z change ... N (contact|no contact)`.
   - Not run on the robot. The force reading during the slow motion is untested.
+- Restock back-out after release 1.0x -> 2.5x (user: at least twice as fast): the straight move out of the shelf with an empty hand, both after placing and after the make-room push. Joint speed scales to 37.5 deg/s, acceleration by speed². Not run on the robot.
