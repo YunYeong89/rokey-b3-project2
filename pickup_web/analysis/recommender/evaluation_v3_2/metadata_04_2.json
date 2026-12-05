@@ -1,0 +1,41 @@
+{
+  "seed": 42,
+  "max_cases": null,
+  "n_val": 38390,
+  "n_test": 38391,
+  "lifts": [
+    0,
+    0.25,
+    0.5,
+    0.75,
+    1.0
+  ],
+  "base_lift": 0.5,
+  "n_boot": 1000,
+  "boot_seed": 2026,
+  "c_grid": [
+    0.001,
+    0.01,
+    0.1,
+    1,
+    10,
+    100
+  ],
+  "check_vs_04": {
+    "compared": true,
+    "weight_search_rows": 66,
+    "weight_search_max_abs_diff": 0.0,
+    "weight_search_same_order": true,
+    "experiment_rows": 20,
+    "experiment_max_abs_diff": 0.0,
+    "n_val": 38390,
+    "n_test": 38391
+  },
+  "best_lift_by_val": {
+    "known": 0.0,
+    "cold": 0.5
+  },
+  "lgbm_same_test": true,
+  "logit_lift_weight": 0.5,
+  "note": "27개 대리 상품군 · 미국 Instacart 데이터. 실제 한국 편의점 구매 성과 아님"
+}

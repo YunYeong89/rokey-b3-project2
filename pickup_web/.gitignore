@@ -22,3 +22,5 @@ key.pem
 rootCA*.pem
 # 웹 테스트용 venv (httpx 등)
 .venv-web/
+# 04_2 노트북 로컬 실행용 venv
+.venv-nb/
