@@ -251,6 +251,16 @@ def occupy(roi, slot, size):
     return roi
 
 
+def trim_copy(points, size, margin=.01):
+    """선반 개체 점군에서 마스크 번짐 · 시점 간 어긋남으로 시선을 따라 뒤(위)로 끌린 점을 뺌 (진열 자세 size: x 폭, y 깊이,
+    z 높이): 앞면(97 백분위 y)에서 상품 깊이 + margin, x 중앙값 ± 폭/2 + margin, 바닥(3 백분위 z)에서 높이 + margin 안만.
+    남는 점이 30개 미만이면 그대로."""
+    front, x, bottom = np.percentile(points[:, 1], 97), np.median(points[:, 0]), np.percentile(points[:, 2], 3)
+    keep = (points[:, 1] > front-size[1]-margin) & (abs(points[:, 0]-x) < size[0]/2+margin) & \
+        (points[:, 2] < bottom+size[2]+margin)
+    return points[keep] if keep.sum() >= 30 else points
+
+
 def front_grasp(low, high, size, support):
     """선반에 서 있는 상품(개체 범위 low/high, 진열 크기 size)을 정면(+y)에서 수평으로 잡는 TCP와 여는 · 닫는 폭 (m).
     패드 중심 = (개체 x 중심, 앞면 - 깊이/2, 바닥 + 높이/2), 손 x = 위 (카메라 위, pick 정면 진입과 같은 손 자세), 닫는 방향 = base x,
@@ -267,19 +277,40 @@ def front_grasp(low, high, size, support):
     return tcp, min(size[0]+OPEN_EXTRA, GRIPPER_MAX), max(0., size[0]-GRIP_SQUEEZE)
 
 
-def push_depth(roi, index, size, scene, tcp, step=PUSH_STEP, gap=SLOT_GAP, wall=.03):
+def push_depth(roi, index, size, scene, tcp, view=None, step=PUSH_STEP, gap=SLOT_GAP, wall=.03):
     """줄의 index 개체를 정면에서 잡아 -y로 밀 수 있는 가장 깊은 거리 (m, 로봇 IK 제외).
     물체 한계: 그 뒤의 같은 상품 개체 앞면, 그 x 띠(상품 폭 + 손가락 15 mm씩) · 판 위 1.5 cm ~ 상품 높이의 SCAN_J 점, 판 뒤 끝 + wall
-    중 가장 앞 - gap. 손 한계: 경로를 step 간격으로 따라 손 고정부(planning.hand_cores 구)가 그 개체 자신을 뺀 SCAN_J 점과
-    HAND_GAP 안으로 들어가기 직전까지. 개체 뒷면 = 앞면 - 상품 깊이 (보이는 점은 대개 앞면뿐)."""
+    중 가장 앞 - gap (SCAN_J 점은 1 cm 조각에 10점 이상인 곳만). 손 한계: 경로를 step 간격으로 따라 손 고정부(planning.hand_cores
+    구)가 그 개체 자신을 뺀 SCAN_J 점 3개 이상과 HAND_GAP 안으로 들어가기 직전까지. 개체 뒷면 = 앞면 - 상품 깊이 (보이는 점은 대개 앞면뿐).
+    view (SCAN_J base<-카메라, (fx, fy, cx, cy), (높이, 너비)): 그 개체 실루엣(상자 투영 + 4 px) 안에 비치면서 개체보다 뒤인 점은
+    가려져 믿을 수 없는 점(가장자리 번짐 · 시선 줄무늬)으로 보고 뺌. 개체 위로 보이는 뒤 물체는 실루엣 밖이라 남음."""
     from scipy.spatial import cKDTree
     from vision_project.planning import HAND_GAP, hand_cores
     low, high = (np.asarray(b) for b in roi['boxes'][index])
     z, back, x = roi['support_z'], high[1]-size[1], (low[0]+high[0])/2
+    if view is not None and len(scene):
+        import cv2
+        from itertools import product
+        camera, (fx, fy, cx, cy), shape = view
+        inverse = np.linalg.inv(camera)
+
+        def pixels(points):
+            local = points@inverse[:3, :3].T+inverse[:3, 3]
+            return np.rint(local[:, :2]/np.maximum(local[:, 2:], 1e-6)*[fx, fy]+[cx, cy]).astype(np.int32)
+        corners = np.array(list(product((x-size[0]/2, x+size[0]/2), (back, high[1]), (z, z+size[2]))))
+        silhouette = np.zeros(shape, np.uint8)
+        cv2.fillConvexPoly(silhouette, cv2.convexHull(pixels(corners)), 1)
+        silhouette = cv2.dilate(silhouette, np.ones((9, 9), np.uint8))
+        uv = pixels(scene)
+        inside = (uv[:, 0] >= 0) & (uv[:, 0] < shape[1]) & (uv[:, 1] >= 0) & (uv[:, 1] < shape[0])
+        inside[inside] = silhouette[uv[inside, 1], uv[inside, 0]] > 0
+        scene = scene[~(inside & (scene[:, 1] < back))]
     band = scene[(abs(scene[:, 0]-x) < size[0]/2+.015) & (scene[:, 2] > z+.015) & (scene[:, 2] < z+size[2]) &
-                 (scene[:, 1] < back-.005)]
+                 (scene[:, 1] < back-.005), 1]
+    edges = np.arange(band.min(), band.max()+.02, .01) if len(band) else np.zeros(1)
+    solid = edges[1:][np.histogram(band, edges)[0] >= 10] if len(band) else []  # 1 cm 조각에 10점 이상 = 물체 (번짐 줄무늬 제외)
     behind = [h[1] for i, (_, h) in enumerate(roi['boxes']) if i != index and h[1] < back]
-    depth = back-gap-max([roi['back_y']+wall, *band[:, 1], *behind])
+    depth = back-gap-max([roi['back_y']+wall, *solid, *behind])
     own = (abs(scene[:, 0]-x) < size[0]/2+.01) & (scene[:, 1] > back-.01) & (scene[:, 1] < high[1]+.01) & \
         (scene[:, 2] > z+.005)
     if depth < step or own.all():
@@ -288,7 +319,7 @@ def push_depth(roi, index, size, scene, tcp, step=PUSH_STEP, gap=SLOT_GAP, wall=
     free = 0.
     for shift in np.arange(step, depth+1e-9, step):
         world = centers@tcp[:3, :3].T+tcp[:3, 3]-[0., shift, 0.]
-        if tree.query_ball_point(world, radii+HAND_GAP, return_length=True).any():
+        if (tree.query_ball_point(world, radii+HAND_GAP, return_length=True) >= 3).any():  # 드문 번짐 점은 무시
             break
         free = shift
     return free
@@ -550,7 +581,11 @@ class RestockTask:
         index = int(np.argmax([high[1] for _, high in roi['boxes']]))
         low, high = (np.asarray(b) for b in roi['boxes'][index])
         tcp, opened, closed = front_grasp(low, high, size, roi['support_z'])
-        depth = push_depth(roi, index, size, scene, tcp)
+        view = None
+        if task['views']:  # 첫 사진 = SCAN_J: 그 시점에서 개체 뒤에 가려진 점을 뺌
+            bgr, intrinsics, pose = task['views'][0]
+            view = self.pipeline.geometry.base_camera(pose), intrinsics, bgr.shape[:2]
+        depth = push_depth(roi, index, size, scene, tcp, view)
 
         def moved(d):
             boxes = [b if i != index else ((low-[0., d, 0.]).tolist(), (high-[0., d, 0.]).tolist())
@@ -618,6 +653,10 @@ class RestockTask:
                 # 첫 점군은 SCAN_J 상위 범주 마스크(먼 시점, 이웃과 붙을 수 있음): 접근 시점 점군이 있으면 그것만 씀
                 clouds = row['clouds'][1:] if len(row['clouds']) > 1 else row['clouds']
                 copies.setdefault(row['winner']['item'], []).append(np.concatenate(clouds))
+        for pid, clouds in copies.items():  # 시선을 따라 뒤로 끌린 점을 상품 크기로 잘라냄 (메쉬 있는 상품)
+            size = self.restock_size(pid)
+            if size is not None:
+                copies[pid] = [trim_copy(cloud, size) for cloud in clouds]
         scene = np.concatenate(task['scene']) if task['scene'] else np.empty((0, 3))
         task['lanes'] = {pid: lane(copies[pid], scene) for pid in dict.fromkeys(task['queue']) if pid in copies}
         task['copies'], task['scene_cloud'] = copies, scene

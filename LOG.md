@@ -734,3 +734,9 @@ ros2 run vision_project pick --instruction "Spam can" --headless
     - nothing behind: 170 mm (wall + 3 cm + gap);
     - upper board at 430 mm (hand top 433 mm): the hand limit gives 120 mm.
   - Occluded space directly behind the front copy is not seen in SCAN_J. Unseen objects there are only known through the inventory boxes. Not run on the robot.
+- Restock shelf copy boxes smeared backward (user photo `20261205_035630_plan_view1`: the coke at the front edge had a cyan box stretched back and up along the camera ray; the pepsi box was tight). The make-room push then saw those points as obstacles directly behind the coke and pushed 0 mm. Fixes:
+  - `trim_copy`: each shelf copy cloud of a product with a mesh is cut to its known size before the lanes are built: within the product depth + 1 cm behind the 97th-percentile front face, the median x ± half width + 1 cm, and the 3rd-percentile bottom + height + 1 cm.
+  - `push_depth(view=...)`: with the SCAN_J camera pose and intrinsics (the first saved view), it drops SCAN_J points behind the front copy that fall inside its projected silhouette (box projection, dilated 4 px). These are occluded or edge-smeared and unreliable. Objects behind that show above the copy fall outside the silhouette and still count.
+  - Obstacle SCAN_J points behind need ≥ 10 points per 1 cm slice, and the hand stops on ≥ 3 points within a sphere.
+  - Synthetic check (can at the front edge, flying-pixel streaks along camera rays stopping at the board and wall): push 0 mm without the view, 180 mm (to the wall margin) with it. With a taller box behind (front at −600 mm), the push is 60 mm (15 mm short of it). The trimmed box is −518..−457 mm instead of −573..−457.
+  - Not run on the robot.
