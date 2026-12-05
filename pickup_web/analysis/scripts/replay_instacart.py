@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """분석 탭 시뮬레이션 데이터: Instacart 손님 재생 (source='replay')
 
-    python3 replay_instacart.py --instacart ~/data/instacart            # 손님 300명, 최근 30일
-    python3 replay_instacart.py --instacart DIR --customers 500 --days 30 --seed 1 --fresh
+    python3 analysis/scripts/replay_instacart.py --instacart ~/data/instacart            # 손님 300명, 최근 30일
+    python3 analysis/scripts/replay_instacart.py --instacart DIR --customers 500 --days 30 --seed 1 --fresh
     python3 web_server.py --replay                                       # 재생 결과로 분석 화면 보기
-    python3 replay_instacart.py --instacart DIR --keep-gaps --home-model lgbm --empty-basket fill --fresh
+    python3 analysis/scripts/replay_instacart.py --instacart DIR --keep-gaps --home-model lgbm --empty-basket fill --fresh
         --keep-gaps    과거 주문 시각을 Instacart 주문 간격(일) 그대로 (LGBM 시간 특징용)
         --home-model   첫 화면 단골 추천 r(기본) / lgbm,  --empty-basket  LGBM 빈 장바구니 zero / fill
         --customers-cache FILE  고른 손님을 JSON 으로 저장 · 재사용 (같은 손님으로 여러 번 돌릴 때, CSV 읽기 생략)
@@ -22,7 +22,9 @@ import sqlite3
 import sys
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.dirname(os.path.abspath(__file__))         # pickup_web/analysis/scripts/
+HERE = os.path.dirname(os.path.dirname(SCRIPTS))             # pickup_web/ (data/ · pickup 패키지 기준)
+sys.path.insert(0, HERE)                                      # pickup 패키지
 DEFAULT_OUT = os.path.join(HERE, "data", "replay_runtime")
 
 

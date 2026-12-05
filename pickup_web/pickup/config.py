@@ -27,7 +27,7 @@ REC_LGBM_EMPTY_BASKET = os.environ.get("PICKUP_REC_LGBM_EMPTY_BASKET", "zero")
 #   bandit  로그인 손님마다 LinUCB 가 A · B · C · D · A+newpop · R+newpop 중 하나를 골라 장바구니 세션 동안 고정
 #           (pickup/rec_bandit.py, 비로그인 손님은 A). 아래 PICKUP_BANDIT_* 는 bandit 일 때만 씀
 REC_CART_MODE = os.environ.get("PICKUP_REC_CART_MODE", "A")
-BANDIT_WARM_FILE = REC_DATA / "bandit_v1" / "warm_start.json"   # 사전 학습 값 (bandit_export_warm.py 가 만듦)
+BANDIT_WARM_FILE = REC_DATA / "bandit_v1" / "warm_start.json"   # 사전 학습 값 (analysis/scripts/bandit_export_warm.py 가 만듦)
 BANDIT_LEARN = os.environ.get("PICKUP_BANDIT_LEARN", "1") != "0"          # 0: 고르기만 하고 학습 안 함 (시연 고정용)
 BANDIT_ALPHA = float(os.environ.get("PICKUP_BANDIT_ALPHA", "0.2"))         # UCB 탐색 폭
 BANDIT_LAMBDA = float(os.environ.get("PICKUP_BANDIT_LAMBDA", "3.5"))       # 보상 = (클릭 + λ × 새 상품 클릭) / 노출

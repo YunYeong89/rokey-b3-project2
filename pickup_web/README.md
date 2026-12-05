@@ -57,7 +57,8 @@ pickup_web/
 │       ├── orders.json          주문·픽업 기록. 서버를 다시 켜도 수령 대기 주문 유지
 │       ├── customer_history.db  고객 구매 이력·추천 반응
 │       └── users.json           로그인 계정 (비밀번호는 PBKDF2 해시). 없으면 기본 계정으로 새로 만듦
-└── analysis/              Colab 노트북(01~04)과 전체 분석 결과 (recommender/). 서버는 사용하지 않음
+└── analysis/              추천 실험 모음 (analysis/README.md): 노트북 01~06 · 04_2 · 05_1, scripts/ (웹 재생 · 비교 · 밴딧 실험),
+                           recommender/ (결과). 서버는 관리자 '실험' 탭에서 evaluation_v3/experiment_results.csv 만 읽음
 ```
 - `/data/*` 로는 `products.json`, `recommend/*` 만 내려받을 수 있음 (`runtime/` 은 404)
 - 화면 html 은 css·js 를 상대 경로로 불러서, 서버 없이 `static/index.html` 을 직접 열어도 동작
@@ -534,8 +535,8 @@ PICKUP_REC_HOME_MODEL=lgbm python3 web_server.py --mock      # 서버 로그: "[
 
 웹 재생 비교 (같은 손님으로 R / LGBM(zero) / LGBM(fill)):
 ```bash
-python3 replay_instacart.py --instacart data/instacart --keep-gaps --home-model lgbm --fresh   # 한 방식만
-python3 compare_rec_home.py --instacart data/instacart --customers 300 --seeds 1 2 3          # 표: data/rec_compare/compare.md
+python3 analysis/scripts/replay_instacart.py --instacart data/instacart --keep-gaps --home-model lgbm --fresh   # 한 방식만
+python3 analysis/scripts/compare_rec_home.py --instacart data/instacart --customers 300 --seeds 1 2 3          # 표: data/rec_compare/compare.md
 ```
 `--keep-gaps`: 과거 주문 시각을 Instacart 주문 간격(일) 그대로 (0일 = 같은 날 1시간 전) → 웹에서 다시 계산한 간격이 Instacart 값과 같음. 결과 표는 `analysis/recommender/lgbm_v1/replay_compare.md`
 
@@ -559,7 +560,7 @@ PICKUP_NEWITEM_MODE=lgbm python3 web_server.py --mock    # 로그: "[recommender
 - 특징 22개 (노트북 `score_table` 과 같은 정의, 테스트로 1e-5 안 일치 확인): 상품(`item`, `popularity`, `item_new_pop`), 장바구니(S · C … `basket_size`, `rec_lgbm` 계산 재사용),
   이력(`hist_S` · `hist_C` = R 가중 평균 같은/다른 코너 점수, `hist_lift_max`), 임베딩(`emb_basket` 장바구니 벡터 합과 코사인, `emb_basket_max`, `emb_user` R 가중 벡터와 코사인),
   손님(`n_prior_orders`, `user_distinct`, `user_new_rate` = 산 상품군 수 / 상품군별 산 주문 수 합, `days_since_prior_order`, `dow`, `hour`)
-- 웹 재생 비교: `python3 compare_rec_newitem.py --instacart data/instacart --customers 1000 --seeds 1 2 3` → `data/rec_compare/newitem/newitem_ab.csv`, `newitem_ab.html` (git 제외)
+- 웹 재생 비교: `python3 analysis/scripts/compare_rec_newitem.py --instacart data/instacart --customers 1000 --seeds 1 2 3` → `data/rec_compare/newitem/newitem_ab.csv`, `newitem_ab.html` (git 제외)
 
 ### 비교 실험용: 장바구니 3칸 방식 (`REC_CART_MODE`, 환경변수 `PICKUP_REC_CART_MODE`, 기본 `"A"`)
 | 값 | 3칸 |
@@ -581,14 +582,14 @@ R 1칸 + 새 상품 2칸 (같은 `REC_CART_MODE`):
 - R 칸: 장바구니에 없고 재고 있는 산 상품 중 R 1위 (동점 인기 → 재고 → id). 세 모드가 같은 규칙이라 같은 손님 · 같은 장바구니면 같은 상품. 추천 기록 `algo` R
 - 새 상품 2칸: 산 적 없고, 장바구니에 없고, 재고 있고, R 칸 상품이 아닌 것 (`NEWITEM_MODE` 와 같은 후보 · 점수, `algo` N). 코너 1개 제한은 없음
 - R 후보가 없으면(새 손님 · 비회원 등) R 칸도 새 상품으로 (`Recommender.r_fallback`), 새 상품이 모자라면 A 방식으로 채움 (`new_short`)
-- 비교: `python3 compare_rec_newitem_r.py --customers 1000 --seeds 1 2 3` → `data/rec_compare/newitem_r/newitem_r.csv`, `newitem_r.html`, `newitem_r_check.csv` (git 제외) 비교: `python3 compare_rec_cart.py --instacart data/instacart --customers 1000 --seeds 1 2 3` (표: `data/rec_compare/compare_cart.md`)
+- 비교: `python3 analysis/scripts/compare_rec_newitem_r.py --customers 1000 --seeds 1 2 3` → `data/rec_compare/newitem_r/newitem_r.csv`, `newitem_r.html`, `newitem_r_check.csv` (git 제외) 비교: `python3 analysis/scripts/compare_rec_cart.py --instacart data/instacart --customers 1000 --seeds 1 2 3` (표: `data/rec_compare/compare_cart.md`)
 
 ### 선택 옵션: 장바구니 밴딧 (`REC_CART_MODE="bandit"`, `pickup/rec_bandit.py`)
 로그인 손님마다 LinUCB 가 장바구니 방식(팔) **A · B · C · D · A+newpop · R+newpop** 중 하나를 골라 그 장바구니 세션 동안 고정합니다.
 팔마다 위 표의 기존 방식을 그대로 쓰므로 재고 · 중복 · 코너 1개 규칙은 같습니다. 비회원은 A, 기본값(`A`)이면 밴딧 코드는 아예 쓰지 않습니다.
 
-- 오프라인 근거: `bandit_loop.py` (Instacart 재생 손님, 개발 70% / 최종 확인 30%). 최종 확인에서 클릭률은 B 와 같고(6.68% vs 6.67%) 새 상품 비율은 높음.
-  설정 α 0.2, λ 3.5, 기존 재생 손님 2,962명으로 미리 학습 (`data/recommend/bandit_v1/warm_start.json`, 팔별 A · b 합계 행렬만 — `python3 bandit_export_warm.py --src <bandit_loop 결과 폴더>`)
+- 오프라인 근거: `analysis/scripts/bandit_loop.py` (Instacart 재생 손님, 개발 70% / 최종 확인 30%). 최종 확인에서 클릭률은 B 와 같고(6.68% vs 6.67%) 새 상품 비율은 높음.
+  설정 α 0.2, λ 3.5, 기존 재생 손님 2,962명으로 미리 학습 (`data/recommend/bandit_v1/warm_start.json`, 팔별 A · b 합계 행렬만 — `python3 analysis/scripts/bandit_export_warm.py --src <bandit_loop 결과 폴더>`)
 - 특징 6개: `[1, 이력 있음, log1p(n)/3, 평균 장바구니/5, 최고 재구매율, min(지난 주문 뒤 날짜, 30)/30]` (n = 상품 2개 이상인 지난 주문 수, 표준화 없음)
 - 세션: 첫 장바구니 추천에서 팔을 고르고, **주문할 때** 또는 **30분 동안 장바구니 추천이 없으면** 마감
 - 보상: `(클릭 + λ × 새 상품 클릭) / 노출` (새 상품 = 세션 시작 때 산 적 없는 상품). 세션마다 한 번만 학습, 상태는 `bandit_state` 표 (서버를 다시 켜도 이어짐)

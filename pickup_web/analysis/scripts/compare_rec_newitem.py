@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """장바구니 칸3 '새 상품 칸' 비교: NEWITEM_MODE sc / sc_new / newpop / lgbm 를 같은 Instacart 손님으로 웹 재생 (숫자만)
 
-    python3 compare_rec_newitem.py --instacart data/instacart --customers 1000 --seeds 1 2 3
+    python3 analysis/scripts/compare_rec_newitem.py --instacart data/instacart --customers 1000 --seeds 1 2 3
     → data/rec_compare/newitem/newitem_ab.csv, newitem_ab.html  (기록 폴더 data/rec_compare/newitem/s<seed>_<모드>/)
 
 칸1 · 칸2 는 모든 모드가 같음 (지금 A 방식), 칸3 만 모드별. 첫 화면은 모든 모드 R. --keep-gaps
@@ -22,7 +22,8 @@ import subprocess
 import sys
 from html import escape
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.dirname(os.path.abspath(__file__))         # pickup_web/analysis/scripts/
+HERE = os.path.dirname(os.path.dirname(SCRIPTS))             # pickup_web/ (data/ · pickup 패키지 기준)
 MODES = ["sc", "sc_new", "newpop", "lgbm"]
 SEGMENTS = [("all", "전체"), ("new", "새 손님"), ("returning", "단골")]
 
@@ -61,7 +62,7 @@ def metrics(db_path, mode):
 
 def run(args, seed, mode, cache):
     out = os.path.join(args.out, f"s{seed}_{mode}")
-    cmd = [sys.executable, os.path.join(HERE, "replay_instacart.py"), "--customers", str(args.customers),
+    cmd = [sys.executable, os.path.join(SCRIPTS, "replay_instacart.py"), "--customers", str(args.customers),
            "--seed", str(seed), "--days", str(args.days), "--out", out, "--fresh", "--keep-gaps",
            "--home-model", "r", "--cart-mode", "A", "--newitem-mode", mode, "--customers-cache", cache]
     if args.instacart:

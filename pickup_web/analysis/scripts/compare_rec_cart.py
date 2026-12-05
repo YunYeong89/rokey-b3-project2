@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """장바구니 추천 3칸 비교: A / B / C / D 를 같은 Instacart 손님으로 웹 재생 (표만 만듦)
 
-    python3 compare_rec_cart.py --instacart data/instacart --customers 1000 --seeds 1 2 3
+    python3 analysis/scripts/compare_rec_cart.py --instacart data/instacart --customers 1000 --seeds 1 2 3
     → <out>/compare_cart.md (+ compare_cart.json),  기록 폴더 <out>/s<seed>_cart_<방식>/
 
   A 지금 (방금 담은 상품 S→C 2칸 + 장바구니 전체 1칸)

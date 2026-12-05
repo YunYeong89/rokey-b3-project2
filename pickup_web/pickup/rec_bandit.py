@@ -1,13 +1,13 @@
 """장바구니 추천 방식(팔)을 손님마다 고르는 LinUCB 밴딧 (PICKUP_REC_CART_MODE=bandit 일 때만, 표준 라이브러리만)
 
-오프라인 실험 (bandit_loop.py, pickup/analytics/bandit_loop.py) 의 최종 설정을 웹에 그대로 옮김
+오프라인 실험 (analysis/scripts/bandit_loop.py, pickup/analytics/bandit_loop.py) 의 최종 설정을 웹에 그대로 옮김
   팔 6개  A · B · C · D · A+newpop · R+newpop  (= bandit_sim.CART_ARMS: 팔마다 기존 Recommender 하나, 규칙은 그대로)
   특징 6개 x = [1, 이력 있음, log1p(n)/3, 평균 장바구니/5, 최고 재구매율, min(지난 주문 뒤 날짜, 30)/30]
            n = 상품 2개 이상인 지난 주문 수 (오프라인 replay.MIN_ITEMS 와 같음). 평균 · 표준편차 표준화 없음
   LinUCB  팔마다 A = I + Σ x xᵀ, b = Σ r x, θ = A⁻¹ b, 점수 = θ·x + α √(xᵀ A⁻¹ x)   (α 0.2)
   보상    r = (클릭 + λ × 새 상품 클릭) / 노출 — 장바구니 세션(주문 하나) 전체에서 한 번  (λ 3.5)
           새 상품 = 세션을 열 때 그 손님이 산 적 없는 상품 (구매 이력 전체 기준)
-  시작값  data/recommend/bandit_v1/warm_start.json (기존 재생 손님 2,962명으로 미리 학습, bandit_export_warm.py)
+  시작값  data/recommend/bandit_v1/warm_start.json (기존 재생 손님 2,962명으로 미리 학습, analysis/scripts/bandit_export_warm.py)
           b 는 클릭 부분 · 새 상품 부분을 따로 들고 있어 λ 를 바꿔도 됨 (b = b_click + λ · b_new)
 
 세션 (bandit_episodes 표)

@@ -1,6 +1,6 @@
 """Instacart 손님 재생 (분석 탭 시뮬레이션 데이터, source='replay')
 
-무작위 더미(demo.py, source='mock') 대신 실제 장바구니로 웹을 돌려 봄. 실행: pickup_web/replay_instacart.py
+무작위 더미(demo.py, source='mock') 대신 실제 장바구니로 웹을 돌려 봄. 실행: pickup_web/analysis/scripts/replay_instacart.py
 
 1) 손님 고르기   Instacart 에서 마지막 주문(eval_set=train)이 있는 손님을 무작위로 고르고, 우리 상품 매핑
                  (analysis/recommender/pattern_analysis_v3/product_mapping.csv)으로 바꾼 상품이 2개 이상인 주문만 씀

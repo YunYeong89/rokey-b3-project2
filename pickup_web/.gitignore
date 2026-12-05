@@ -4,7 +4,7 @@ __pycache__/
 data/runtime/
 # --demo 더미 데이터 (분석 대시보드 시연)
 data/demo_runtime/
-# Instacart 손님 재생 기록 (replay_instacart.py), Instacart 원본 CSV
+# Instacart 손님 재생 기록 (analysis/scripts/replay_instacart.py), Instacart 원본 CSV
 data/replay_runtime/
 data/rec_compare/
 instacart/

@@ -2,7 +2,7 @@
 """장바구니 밴딧(LinUCB) 사전 학습 값 내보내기 → data/recommend/bandit_v1/warm_start.json (웹 pickup/rec_bandit.py 가 읽음)
 
     cd pickup_web
-    python3 bandit_export_warm.py --src <bandit_loop 결과 폴더>     # 기본 data/rec_compare/bandit_loop
+    python3 analysis/scripts/bandit_export_warm.py --src <bandit_loop 결과 폴더>     # 기본 data/rec_compare/bandit_loop
 
 입력 (git 제외, bandit_loop.py prepare-prior 가 만든 것):
   prior_table.npz   기존 재생 손님 2,962명 × 팔 6개의 노출 · 클릭 · 새 상품 클릭 수 (손님 ID 없음)
@@ -20,7 +20,8 @@ import sys
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.dirname(os.path.abspath(__file__))         # pickup_web/analysis/scripts/
+HERE = os.path.dirname(os.path.dirname(SCRIPTS))             # pickup_web/ (data/ · pickup 패키지 기준)
 OUT = os.path.join(HERE, "data", "recommend", "bandit_v1", "warm_start.json")
 FEATURES = ["bias", "has_history", "log_orders", "avg_basket", "max_repurchase", "gap_days"]
 SCALE = {   # 웹 pickup/rec_bandit.features() 와 오프라인 bandit_sim.context() 의 x 가 같은 규칙

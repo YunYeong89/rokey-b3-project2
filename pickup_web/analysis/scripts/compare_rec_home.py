@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """첫 화면 추천 비교: R / LGBM(zero) / LGBM(fill) 를 같은 Instacart 손님으로 웹 재생 (표만 만듦)
 
-    python3 compare_rec_home.py --instacart data/instacart                       # 300명 x seed 1,2,3 x 3 방식
-    python3 compare_rec_home.py --instacart DIR --customers 300 --seeds 1 2 3 --out data/rec_compare
+    python3 analysis/scripts/compare_rec_home.py --instacart data/instacart                       # 300명 x seed 1,2,3 x 3 방식
+    python3 analysis/scripts/compare_rec_home.py --instacart DIR --customers 300 --seeds 1 2 3 --out data/rec_compare
 
 seed 마다 손님을 한 번 고르고(--customers-cache) 세 방식 모두 같은 손님 · 같은 시각(--keep-gaps)으로 replay_instacart.py 를
 따로 돌림 (방식마다 기록 폴더가 따로: <out>/s<seed>_<방식>/). 결과 표: <out>/compare.md (+ compare.json)
@@ -20,7 +20,8 @@ import sqlite3
 import subprocess
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.dirname(os.path.abspath(__file__))         # pickup_web/analysis/scripts/
+HERE = os.path.dirname(os.path.dirname(SCRIPTS))             # pickup_web/ (data/ · pickup 패키지 기준)
 VARIANTS = [("R", "r", "zero"), ("LGBM(zero)", "lgbm", "zero"), ("LGBM(fill)", "lgbm", "fill")]
 
 
@@ -53,7 +54,7 @@ def metrics(db_path, slot="home"):
 
 def run(args, seed, name, model, empty, cache, extra=(), slot="home"):
     out = os.path.join(args.out, f"s{seed}_{name.replace('(', '_').replace(')', '')}")
-    cmd = [sys.executable, os.path.join(HERE, "replay_instacart.py"), "--customers", str(args.customers),
+    cmd = [sys.executable, os.path.join(SCRIPTS, "replay_instacart.py"), "--customers", str(args.customers),
            "--seed", str(seed), "--days", str(args.days), "--out", out, "--fresh", "--keep-gaps",
            "--home-model", model, "--empty-basket", empty, "--customers-cache", cache, *extra]
     if args.instacart:

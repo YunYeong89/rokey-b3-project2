@@ -1,4 +1,4 @@
-"""추천 방식 밴딧 재생 평가 (1단계: 시뮬레이션만, 웹 API 연결 없음). 실행: pickup_web/bandit_replay.py
+"""추천 방식 밴딧 재생 평가 (1단계: 시뮬레이션만, 웹 API 연결 없음). 실행: pickup_web/analysis/scripts/bandit_replay.py
 
 1) 보상표   손님마다(= Instacart 마지막 주문 1건) 모든 팔을 메모리 재생으로 미리 돌려 칸을 채움
             웹 재생(pickup/analytics/replay.py _replay_order)과 같은 순서 · 같은 클릭 정의:
@@ -137,7 +137,7 @@ def order_rows(arms, c, cx):
         row = dict.fromkeys(METRICS, 0)
         _score(arms.home_items(name, cx), want, [], bought, row, personal=True)
         out["home"][name] = row
-    start = []                                   # 장바구니 실험: 첫 화면은 R 고정 (compare_rec_cart.py 와 같음)
+    start = []                                   # 장바구니 실험: 첫 화면은 R 고정 (analysis/scripts/compare_rec_cart.py 와 같음)
     _score(arms.home_items("R", cx), want, start, bought, dict.fromkeys(METRICS, 0))
     for name, rec in arms.cart.items():
         basket, row = list(start), dict.fromkeys(METRICS, 0)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """장바구니 R 1칸 + 새 상품 2칸 비교: REC_CART_MODE A / R+sc_new / R+newpop / R+lgbm 웹 재생 (숫자만)
 
-    python3 compare_rec_newitem_r.py --customers 1000 --seeds 1 2 3
+    python3 analysis/scripts/compare_rec_newitem_r.py --customers 1000 --seeds 1 2 3
     → data/rec_compare/newitem_r/newitem_r.csv, newitem_r.html  (기록 폴더 data/rec_compare/newitem_r/s<seed>_<모드>/)
 
 A = 지금 그대로 (방금 담은 S→C 2칸 + 장바구니 S→C 1칸)
@@ -24,7 +24,8 @@ import subprocess
 import sys
 from html import escape
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.dirname(os.path.abspath(__file__))         # pickup_web/analysis/scripts/
+HERE = os.path.dirname(os.path.dirname(SCRIPTS))             # pickup_web/ (data/ · pickup 패키지 기준)
 MODES = ["A", "R+sc_new", "R+newpop", "R+lgbm"]
 RPLUS = MODES[1:]
 SEGMENTS = [("all", "전체"), ("new", "새 손님"), ("returning", "단골")]
@@ -71,7 +72,7 @@ def metrics(db_path):
 
 def run(args, seed, mode, cache):
     out = os.path.join(args.out, f"s{seed}_{mode.replace('+', '_')}")
-    cmd = [sys.executable, os.path.join(HERE, "replay_instacart.py"), "--customers", str(args.customers),
+    cmd = [sys.executable, os.path.join(SCRIPTS, "replay_instacart.py"), "--customers", str(args.customers),
            "--seed", str(seed), "--days", str(args.days), "--out", out, "--fresh", "--keep-gaps",
            "--home-model", "r", "--cart-mode", mode, "--newitem-mode", "sc", "--customers-cache", cache,
            "--basket-log", os.path.join(out + "_baskets.jsonl")]

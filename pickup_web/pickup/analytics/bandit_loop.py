@@ -1,4 +1,4 @@
-"""장바구니 문맥 밴딧 반복 실험 (실험 전용, 웹 API 와 연결 없음). 실행: pickup_web/bandit_loop.py
+"""장바구니 문맥 밴딧 반복 실험 (실험 전용, 웹 API 와 연결 없음). 실행: pickup_web/analysis/scripts/bandit_loop.py
 
 bandit_sim.py 의 보상표(손님 × 팔 → 노출 · 클릭 · 새 상품 클릭)를 한 번 만들어 두고, 그 위에서 정책만 바꿔 가며 돌림.
 - 특징 묶음 (FEATS): base = 지금 LinUCB 특징 (bandit_sim.context 의 x 그대로: 1, 이력 있음, log 주문 수, 평균 장바구니,
