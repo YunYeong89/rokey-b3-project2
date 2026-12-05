@@ -16,8 +16,8 @@ worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진�
 3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: HOME +150 mm 재촬영 -> 마스크 기반 FoundationPose 정합 (메쉬가 없거나
    정합 실패면 pick처럼 마스크 점군 상자, box_object: 스팸) -> 정합 점군 중심을
    위에서 수직으로, 패드는 중심보다 10 mm 깊게, 정합 단면 폭 - 15 mm까지 닫아 잡음 (손가락 끝 z >= 테이블 + 2 mm) ->
-   들어 올림 -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 15 mm 높이로 -y 진입, 그 절반까지 천천히
-   내려 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
+   들어 올림 -> HOME_J -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 25 mm 높이로 -y 진입, 17.5 mm
+   천천히 내려 판 위 7.5 mm에서 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
 """
 from collections import Counter
 import json
@@ -40,7 +40,8 @@ GRIPPER_MAX = .110    # m, RG2 최대 여는 폭 (onrobot max_width 1100)
 GRIP_SQUEEZE = .015   # m, 닫는 폭 = 패드 구간 단면 폭 - 15 mm (끝까지 닫으면 빼빼로 상자가 찌그러짐; pick --grip-squeeze 방식)
 INSERT = .12          # m, 선반 앞에서 들어가기 전 거리 (+y)
 LIFT = .10            # m, 집은 뒤 위로 들어 올리는 높이
-HOVER = .015          # m, 선반에 수평 진입할 때 상품 바닥과 판 사이 높이 (그 절반까지 천천히 내려 놓음)
+HOVER = .015          # m, 놓는 기준 높이: 상품 바닥과 판 사이 (그 절반까지 천천히 내려 놓음)
+RAISE = .01           # m, 선반 앞 이동 · 수평 진입은 HOVER보다 이만큼 더 높게, 그만큼 더 내려 놓음
 CLEARANCE = .02       # m, 빈자리에 놓을 때 양옆 물체와의 최소 간격
 
 
@@ -615,19 +616,21 @@ class RestockTask:
               f'close {close*1000:.0f} mm, '
               f'slot {np.round(slot*1000, 1).tolist()} mm', flush=True)
         above = pinch.copy(); above[2, 3] += LIFT
-        hover = release.copy(); hover[2, 3] += HOVER  # 판 위 HOVER 높이로 수평 진입
+        hover = release.copy(); hover[2, 3] += HOVER+RAISE  # 판 위 HOVER + RAISE 높이로 수평 진입
         outside = hover.copy(); outside[1, 3] += INSERT
         self.grip(width*1000)
         self.move_tcp(above, line=False)
         self.move_tcp(pinch)
         self.grip(close*1000, hold=True)  # 정합 폭 - 15 mm까지만 닫음; 여기부터 실패하면 holding
         self.move_tcp(above)
+        from vision_project.robot import HOME_J
+        self.robot.move(HOME_J)  # 집은 뒤 HOME_J를 거쳐 선반으로
         self.restock_feedback(job, 'placing')
         self.robot.gate.set_phase('place', int(job.goal.order_id))
         self.move_tcp(outside, line=False)
         self.move_tcp(hover, speed=.5)
         down = hover.copy()
-        down[2, 3] -= HOVER/2  # 진입 높이의 절반까지 천천히 내리고 놓음 (힘 감지 없음)
+        down[2, 3] -= HOVER/2+RAISE  # 더 올린 RAISE만큼 더 내려, 판 위 HOVER/2에서 놓음 (힘 감지 없음)
         self.move_tcp(down, speed=.3)
         self.grip(width*1000, hold=False)
         down[1, 3] += INSERT

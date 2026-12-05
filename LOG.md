@@ -712,3 +712,8 @@ ros2 run vision_project pick --instruction "Spam can" --headless
     - registered pepero lying broad: closes across the 90 mm width (open 100, close 75 mm);
     - lying can: across the diameter.
   - Not run on the robot. A real RG2 pad gap below about 105 mm cannot fit the spam's sides.
+- Restock carry and insert height (user):
+  - After the grasp and the straight 10 cm lift, the arm goes to HOME_J (joint move), then to the shelf.
+  - The move to 12 cm in front of the slot and the horizontal insert are 1 cm higher (`RAISE`): product bottom 25 mm above the planned board height (was 15 mm).
+  - The slow straight descent is 1 cm longer (17.5 mm), so the release height is unchanged at 7.5 mm above the board.
+  - Not run on the robot.
