@@ -28,6 +28,7 @@ def mock_photo_enabled():
 class RobotLink:
     """ROS2 토픽으로 로봇과 통신"""
     mode = "robot"
+    bridge = None   # 로봇 명령 서비스 클라이언트 (__init__ 이 채움). 기본값: rclpy 없이 만든 객체(테스트)는 예전 토픽으로
 
     def __init__(self, svc):
         import rclpy
