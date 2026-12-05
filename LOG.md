@@ -720,3 +720,17 @@ ros2 run vision_project pick --instruction "Spam can" --headless
 - Restock release descent and back-out at the normal straight-move speed (user: too slow). They were 0.3x and 0.5x; now 1.0x, the same as the other `move_tcp` lines. The horizontal insert stays at 0.5x. Not run on the robot.
 - Restock insert and release descent twice as fast (user): horizontal insert 0.5x -> 1.0x, descent 1.0x -> 2.0x. `move_path` speed scales joint velocity (15 deg/s base) and acceleration by speed². The back-out stays at 1.0x. Not run on the robot.
 - Restock grasp descent and lift a little faster (user): the straight descent to the grasp and the 10 cm lift went 1.0x -> 1.5x. The joint move to above the product is unchanged. Not run on the robot.
+- Restock grasp direction for products with no mesh (user: no spam-only heuristic): `box_object` closes along the widest footprint axis the gripper can take (≤ `GRIPPER_MAX` − 5 mm). The other footprint axis becomes the up axis, so a product whose long side fits stands on its larger base. The products.json `size_mm` matching from the previous change is removed.
+- Restock makes room in a full same-product lane (user). When `next_slot` finds no room in front, `restock_make_room` grasps the frontmost copy from the front and pushes it as deep as allowed:
+  - Grasp: hand level, camera up, approaching −y. The pad center is at the copy's x, front face − product depth/2, mid height (`front_grasp`). The new product's size is used for the copy (same product).
+  - Object limit (`push_depth`): the front face of the next box behind it in the lane, SCAN_J points behind it in its x band (product width + 15 mm per finger) between 1.5 cm above the board and the product height, or the board back + 3 cm. The push stops 15 mm (`SLOT_GAP`) short of the nearest.
+  - Hand limit: the fixed hand spheres (`planning.hand_cores` + `HAND_GAP`) are stepped along the push in 1 cm steps (`PUSH_STEP`) against the SCAN_J points minus the copy itself. The push stops at the last free step.
+  - Robot limit: at the copy, after a 7.5 mm lift, the deepest depth whose straight model-IK path exists (`line_path`, factored out of `move_tcp`), searched in 1 cm steps. The push runs at 0.5x.
+  - Then: lower, open, back out. The copy's lane box and cloud are shifted, and its old SCAN_J points are removed.
+  - It does not push if even the full allowed depth would not free a slot. When a push frees a slot, the same product restarts from the raised-HOME view; otherwise the lane is treated as full (skip, as before).
+  - Placed products are now added to the lane boxes (`occupy`), so a later push takes the last placed product.
+  - Synthetic shelf (cans, back wall at −750 mm):
+    - copy behind it: limited to 30 mm, not enough for a slot, so no push;
+    - nothing behind: 170 mm (wall + 3 cm + gap);
+    - upper board at 430 mm (hand top 433 mm): the hand limit gives 120 mm.
+  - Occluded space directly behind the front copy is not seen in SCAN_J. Unseen objects there are only known through the inventory boxes. Not run on the robot.

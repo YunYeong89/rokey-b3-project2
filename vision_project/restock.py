@@ -13,6 +13,7 @@ worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진�
 2. 가판대의 같은 상품: inventory_check와 같은 상위 -> 하위 범주 탐지 (SCAN_J 상위 범주 -> 범주 시점 접근 -> 범주 영역 안
    SAM3.1 상품 프롬프트 정밀 검출, 같은 물리 개체는 하나로) -> 상품마다 y축 정렬 ROI (실측 가판대 깊이 300 mm, 앞 끝 =
    SCAN_J 선반 판 점군 +y 끝, 선반 앞면 법선 = planning.SHELF_NORMAL). 같은 상품이 선반에 없으면 판 위 빈자리 (empty_slot).
+   같은 상품 앞에 자리가 없으면 맨 앞 개체를 정면에서 잡아 충돌 · 로봇 IK가 허락하는 가장 깊은 곳까지 밀어 넣음 (restock_make_room).
 3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: HOME +150 mm 재촬영 -> 마스크 기반 FoundationPose 정합 (메쉬가 없거나
    정합 실패면 pick처럼 마스크 점군 상자, box_object: 스팸) -> 정합 점군 중심을
    위에서 수직으로, 패드는 중심보다 10 mm 깊게, 정합 단면 폭 - 15 mm까지 닫아 잡음 (손가락 끝 z >= 테이블 + 2 mm) ->
@@ -42,6 +43,7 @@ INSERT = .12          # m, 선반 앞에서 들어가기 전 거리 (+y)
 LIFT = .10            # m, 집은 뒤 위로 들어 올리는 높이
 HOVER = .015          # m, 놓는 기준 높이: 상품 바닥과 판 사이 (그 절반까지 천천히 내려 놓음)
 RAISE = .01           # m, 선반 앞 이동 · 수평 진입은 HOVER보다 이만큼 더 높게, 그만큼 더 내려 놓음
+PUSH_STEP = .01       # m, 앞 개체를 밀어 넣는 깊이 탐색 간격
 CLEARANCE = .02       # m, 빈자리에 놓을 때 양옆 물체와의 최소 간격
 
 
@@ -245,7 +247,51 @@ def occupy(roi, slot, size):
     """놓은 상품만큼 줄의 차 있는 앞쪽을 갱신 (다음 같은 상품은 그 앞에)."""
     roi = dict(roi)
     roi['occupied_y'] = float(slot[1]+size[1]/2)
+    roi['boxes'] = roi['boxes']+[((np.asarray(slot)-np.asarray(size)/2).tolist(), (np.asarray(slot)+np.asarray(size)/2).tolist())]
     return roi
+
+
+def front_grasp(low, high, size, support):
+    """선반에 서 있는 상품(개체 범위 low/high, 진열 크기 size)을 정면(+y)에서 수평으로 잡는 TCP와 여는 · 닫는 폭 (m).
+    패드 중심 = (개체 x 중심, 앞면 - 깊이/2, 바닥 + 높이/2), 손 x = 위 (카메라 위, pick 정면 진입과 같은 손 자세), 닫는 방향 = base x,
+    접근 = -y, TCP = 패드 중심 - 그 폭의 패드 오프셋 (planning.fingers)."""
+    from vision_project.planning import fingers
+    _, _, _, gaps, (_, pad_low, pad_high) = fingers()
+    order = np.argsort(gaps)
+    contact = float(np.clip(size[0], gaps.min(), gaps.max()))
+    offset = float((np.interp(contact, gaps[order], pad_low[order])+np.interp(contact, gaps[order], pad_high[order]))/2)
+    approach = np.array([0., -1., 0.])
+    tcp = np.eye(4)
+    tcp[:3, :3] = np.column_stack(([0., 0., 1.], [-1., 0., 0.], approach))
+    tcp[:3, 3] = np.array([(low[0]+high[0])/2, high[1]-size[1]/2, support+size[2]/2])-offset*approach
+    return tcp, min(size[0]+OPEN_EXTRA, GRIPPER_MAX), max(0., size[0]-GRIP_SQUEEZE)
+
+
+def push_depth(roi, index, size, scene, tcp, step=PUSH_STEP, gap=SLOT_GAP, wall=.03):
+    """줄의 index 개체를 정면에서 잡아 -y로 밀 수 있는 가장 깊은 거리 (m, 로봇 IK 제외).
+    물체 한계: 그 뒤의 같은 상품 개체 앞면, 그 x 띠(상품 폭 + 손가락 15 mm씩) · 판 위 1.5 cm ~ 상품 높이의 SCAN_J 점, 판 뒤 끝 + wall
+    중 가장 앞 - gap. 손 한계: 경로를 step 간격으로 따라 손 고정부(planning.hand_cores 구)가 그 개체 자신을 뺀 SCAN_J 점과
+    HAND_GAP 안으로 들어가기 직전까지. 개체 뒷면 = 앞면 - 상품 깊이 (보이는 점은 대개 앞면뿐)."""
+    from scipy.spatial import cKDTree
+    from vision_project.planning import HAND_GAP, hand_cores
+    low, high = (np.asarray(b) for b in roi['boxes'][index])
+    z, back, x = roi['support_z'], high[1]-size[1], (low[0]+high[0])/2
+    band = scene[(abs(scene[:, 0]-x) < size[0]/2+.015) & (scene[:, 2] > z+.015) & (scene[:, 2] < z+size[2]) &
+                 (scene[:, 1] < back-.005)]
+    behind = [h[1] for i, (_, h) in enumerate(roi['boxes']) if i != index and h[1] < back]
+    depth = back-gap-max([roi['back_y']+wall, *band[:, 1], *behind])
+    own = (abs(scene[:, 0]-x) < size[0]/2+.01) & (scene[:, 1] > back-.01) & (scene[:, 1] < high[1]+.01) & \
+        (scene[:, 2] > z+.005)
+    if depth < step or own.all():
+        return max(depth, 0.)
+    tree, (centers, radii) = cKDTree(scene[~own]), hand_cores()
+    free = 0.
+    for shift in np.arange(step, depth+1e-9, step):
+        world = centers@tcp[:3, :3].T+tcp[:3, 3]-[0., shift, 0.]
+        if tree.query_ball_point(world, radii+HAND_GAP, return_length=True).any():
+            break
+        free = shift
+    return free
 
 
 def top_grasp(model_points, up=None, floor=FINGER_MARGIN, band=.012, depth=PAD_DEPTH):
@@ -290,21 +336,17 @@ def top_grasp(model_points, up=None, floor=FINGER_MARGIN, band=.012, depth=PAD_D
     return pinch, min(width+OPEN_EXTRA, GRIPPER_MAX), max(0., width-GRIP_SQUEEZE)
 
 
-def box_object(points, size_mm=None):
+def box_object(points):
     """FoundationPose 정합이 없을 때 (메쉬 없음 · 정합 실패, pick의 axis_box 대체와 같은 방식): 테이블에 누운 상품의 마스크
     점군(윗면 · 옆면)을 테이블(z=0)까지 내린 상자로 봄 (축마다 2~98 백분위) -> (상자 점, base<-상품 자세, 크기 (x, y, z), m).
-    진열 자세(놓을 때 손이 수평 -y): 앞(y) = 지금 윗면, 위(z) = 바닥의 두 축 중 products.json size_mm [길이, 폭, 높이]의
-    높이에 맞는 축 (잰 상자 치수와 가장 가까운 배정; 높이가 수직이거나 size_mm이 없으면 바닥 긴 축), x = 나머지 (닫는 방향).
+    진열 자세(놓을 때 손이 수평 -y): 앞(y) = 지금 윗면, x(닫는 방향) = 바닥의 두 축 중 그리퍼로 잡을 수 있는(GRIPPER_MAX
+    - 5 mm 이하) 가장 넓은 축, 위(z) = 나머지 바닥 축 (긴 축을 잡을 수 있으면 짧은 축이 위: 더 넓은 바닥으로 섬).
     위 부호는 restock_one의 카메라 위 규칙이 집기 쪽을 뒤집어 맞춤."""
     from itertools import product
     flat = points[:, :2]
     _, _, axes = np.linalg.svd(flat-flat.mean(0), full_matrices=False)
-    k = 0
-    if size_mm is not None:
-        from itertools import permutations
-        measured = np.r_[np.ptp(np.percentile(flat@axes.T, (2, 98), axis=0), axis=0), np.percentile(points[:, 2], 98)]
-        order = min(permutations(range(3)), key=lambda o: np.abs(measured-np.asarray(size_mm)[list(o)]/1000).sum())
-        k = order.index(2) if order.index(2) < 2 else 0  # 높이에 배정된 바닥 축 (수직이면 긴 축)
+    extents = np.ptp(np.percentile(flat@axes.T, (2, 98), axis=0), axis=0)
+    k = 1 if extents[0] <= GRIPPER_MAX-.005 else 0  # 긴 축을 잡을 수 있으면 짧은 축이 위
     up, front = np.r_[axes[k], 0.], np.array([0., 0., 1.])
     rotation = np.column_stack((np.cross(front, up), front, up))
     low, high = np.percentile(points@rotation, (2, 98), axis=0)
@@ -479,6 +521,13 @@ class RestockTask:
         (pick · place와 같은 실행 방식; 컨트롤러 move_line은 응답 시간 초과가 나서 쓰지 않음). 아니면 컨트롤러 IK 관절 이동."""
         if not line:
             return self.robot.move_pose(self.engine.tf.controller_pose(pinch))
+        path = self.line_path(pinch)
+        if path is None:
+            raise RuntimeError(f'No straight joint path to TCP {np.round(pinch[:3, 3]*1000, 1).tolist()} mm')
+        self.robot.move_path(path, speed)
+
+    def line_path(self, pinch):
+        """지금 관절에서 pinch까지 모델 IK 5 mm 간격 직선 관절 경로 (rad), 한 걸음 0.3 rad 넘거나 수렴하지 않으면 None."""
         from vision_project.robot import solve_ik
         tf = self.engine.tf
         path = [np.radians(self.robot.joints())]
@@ -488,9 +537,65 @@ class RestockTask:
             q, ok = solve_ik(tf.model, tf.data, tf.site, path[-1], start+fraction*(pinch[:3, 3]-start), pinch[:3, :3],
                              iters=100)
             if not ok or abs(q-path[-1]).max() > .3:
-                raise RuntimeError(f'No straight joint path to TCP {np.round(pinch[:3, 3]*1000, 1).tolist()} mm')
+                return None
             path.append(q)
-        self.robot.move_path(np.array(path), speed)
+        return np.array(path)
+
+    def restock_make_room(self, job, pid, size):
+        """같은 상품 줄 앞에 자리가 없을 때: 맨 앞 개체를 정면에서 잡아 살짝 들고, 물체 · 손 충돌(push_depth)과 로봇 직선
+        IK가 허락하는 가장 깊은 곳까지 밀어 넣고 내려놓음. 그만큼 밀어도 새 상품 자리가 안 생기면 밀지 않음.
+        -> 자리가 생겼으면 True (같은 상품을 다시 촬영부터), 아니면 False (줄이 찬 것으로 봄)."""
+        task = self.restock
+        roi, scene = task['lanes'][pid], task['scene_cloud']
+        index = int(np.argmax([high[1] for _, high in roi['boxes']]))
+        low, high = (np.asarray(b) for b in roi['boxes'][index])
+        tcp, opened, closed = front_grasp(low, high, size, roi['support_z'])
+        depth = push_depth(roi, index, size, scene, tcp)
+
+        def moved(d):
+            boxes = [b if i != index else ((low-[0., d, 0.]).tolist(), (high-[0., d, 0.]).tolist())
+                     for i, b in enumerate(roi['boxes'])]
+            return dict(roi, boxes=boxes, occupied_y=float(max(h[1] for _, h in boxes)))
+        print(f'Restock {pid}: no slot in front; front copy {index} at y {high[1]*1000:.0f} mm can go '
+              f'{depth*1000:.0f} mm deeper (objects behind, hand vs SCAN_J points)', flush=True)
+        if depth < PUSH_STEP or next_slot(moved(depth), size) is None:
+            return False
+        self.restock_feedback(job, 'making_room')
+        self.robot.gate.set_phase('place', int(job.goal.order_id))
+        outside = tcp.copy(); outside[1, 3] += INSERT
+        lifted = tcp.copy(); lifted[2, 3] += HOVER/2
+        self.grip(opened*1000)
+        self.move_tcp(outside, line=False)
+        self.move_tcp(tcp)
+        self.grip(closed*1000, hold=True)
+        self.move_tcp(lifted)
+        target = lifted
+        while depth >= PUSH_STEP:  # 직선 IK가 되는 가장 깊은 곳
+            candidate = lifted.copy(); candidate[1, 3] -= depth
+            path = self.line_path(candidate)
+            if path is not None:
+                self.robot.move_path(path, .5)
+                target = candidate
+                break
+            depth -= PUSH_STEP
+        else:
+            depth = 0.
+        down = target.copy()
+        down[2, 3] -= HOVER/2
+        self.move_tcp(down)
+        self.robot.gate.set_phase('place', int(job.goal.order_id))  # grip(hold)이 바꾼 carrying -> 놓기
+        self.grip(opened*1000, hold=False)
+        down[1, 3] += depth+INSERT
+        self.move_tcp(down)
+        # 민 개체: 줄 상자 · 점군을 옮기고, SCAN_J 점군에서 옛 자리를 지움 (다음 판단에서 빈 곳)
+        stale = (abs(scene[:, 0]-(low[0]+high[0])/2) < size[0]/2+.01) & (scene[:, 1] > high[1]-size[1]-.01) & \
+            (scene[:, 1] < high[1]+.01) & (scene[:, 2] > roi['support_z']+.005)
+        task['scene_cloud'] = scene[~stale]
+        if index < len(task['copies'].get(pid, [])):
+            task['copies'][pid][index] = task['copies'][pid][index]-[0., depth, 0.]
+        task['lanes'][pid] = moved(depth)
+        print(f'Restock {pid}: pushed the front copy {depth*1000:.0f} mm deeper', flush=True)
+        return next_slot(task['lanes'][pid], size) is not None
 
     def restock_shelf(self, job, frame):
         """가판대 탐지 단계: inventory_step을 진행하며 SCAN_J 선반 점군(앞 끝 · 판 높이용)과 시점 사진을 모으고,
@@ -567,7 +672,8 @@ class RestockTask:
         return bgr, f'Restock: unknown state {self.state}'
 
     def restock_one(self, job, view):
-        """테이블의 다음 상품 하나를 잡아 같은 상품 앞 빈자리 (선반에 같은 상품이 없으면 판 위 빈자리)에 세워 넣습니다."""
+        """테이블의 다음 상품 하나를 잡아 같은 상품 앞 빈자리 (선반에 같은 상품이 없으면 판 위 빈자리)에 세워 넣습니다.
+        앞에 자리가 없으면 먼저 맨 앞 개체를 밀어 넣고 같은 상품을 다시 촬영부터 진행합니다."""
         task = self.restock
         pid = task['queue'][0]
         items = [item for item in self.restock_detect(view, lambda points: points[:, 2] > TABLE_CUT)
@@ -586,8 +692,7 @@ class RestockTask:
             cloud = self.pipeline.geometry.mask_to_base(depth, main_surface(depth, mask & np.isfinite(depth) & (depth > 0)),
                                                         intrinsics, pose)
             cloud = cloud[cloud[:, 2] > TABLE_CUT] if len(cloud) else cloud
-            model_points, object_pose, size = box_object(cloud if len(cloud) >= 30 else points,
-                                                         self.products[pid].get('size_mm'))
+            model_points, object_pose, size = box_object(cloud if len(cloud) >= 30 else points)
             rotational = False
             print(f'Restock {pid}: {"no mesh" if result is None else "registration not accepted"}; '
                   f'box from the mask cloud {np.round(size*1000).tolist()} mm (width, depth, height when shelved)',
@@ -599,6 +704,9 @@ class RestockTask:
             self.restock_images(f'empty_{pid}', [pid], size, {pid: roi})
         else:
             slot = next_slot(task['lanes'][pid], size)
+        if slot is None and pid in task['lanes'] and self.restock_make_room(job, pid, size):
+            self.state = 'restock_next'  # 같은 상품을 다시 촬영 · 정합부터 (앞에 자리가 생김)
+            return f'{pid}: pushed the front copy deeper; retrying'
         if slot is None:
             self.restock_images(f'noslot_{pid}', [pid], size)
             task['lanes'][pid] = None  # 같은 상품 줄이 찼음: 남은 같은 상품은 건너뜀
