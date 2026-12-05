@@ -773,3 +773,9 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - Model check: at SCAN_J the deepest hand point is y −160 mm, so the farthest candidate (current distance) normally stays valid.
   - Logs `Restock: category approaches keep the hand 30 mm outside the shelf front y ... mm`. Not run on the robot.
 - Restock spam up-flip heuristic (user: spam was always shelved upside down; flip its grasp as a heuristic). Products in `FLIP_UP` (`spam_can`) get their object frame turned 180° about its front axis before the grasp: z (up) and x negated, front kept. The camera-up rule then turns the top grasp 180° about the approach, so the opposite end stands up. The label face and the camera-up hand stay the same. Synthetic check: the box's original +z now ends pointing down, front +y, camera offset up, hand −y. Not run on the robot.
+- robot.launch.py runs restock too (user). The worker there already serves `/restock` with the FoundationPose backend, and the supervisor accepts `restock`.
+  - New args: `restock:=true` starts the restock client, which sends one job once the supervisor is idle; `restock_products` (default `cola pepsi pepero cup_ramen spam_can`) and `restock_wait` (900 s).
+  - It raises if `grasp_backend` is not foundationpose. Dry-run launches are unchanged.
+  - With place running, the supervisor keeps its default hand-monitor roles (worker, place).
+  - Restock can also be sent at any time with `ros2 run vision_project restock`. The web bridge still does not forward `restock`.
+  - Not run on the robot.

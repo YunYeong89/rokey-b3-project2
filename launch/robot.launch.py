@@ -1,10 +1,14 @@
-"""supervisor, worker(/pick_and_place · /inventory_check), place, emergency, bridge를 함께 실행합니다.
+"""supervisor, worker(/pick_and_place · /inventory_check · /restock), place, emergency, bridge를 함께 실행합니다.
 
     ros2 launch vision_project robot.launch.py              # 실기 (SAM3.1 기본)
+    ros2 launch vision_project robot.launch.py restock:=true                          # 시작 뒤 진열(restock) 한 번
+    ros2 launch vision_project robot.launch.py restock:=true restock_products:='cola spam_can'
     ros2 launch vision_project robot.launch.py sim:=true    # simulation 브랜치 sim_robot: RG2 127.0.0.1,
                                                             # 봉투 = resource/place_sim.json (시뮬레이션 상자)
     ros2 launch vision_project robot.launch.py bridge:=false
 먼저: 두산 bringup(dsr_controller2) 또는 sim_robot, RealSense(aligned depth), rokey_interfaces source,
+restock은 worker가 FoundationPose 백엔드일 때 동작하고, 실행 중에도 언제든 ros2 run vision_project restock으로 보냅니다
+(supervisor가 idle일 때 받음; 주문 · 재고 확인과 같은 대기열 규칙).
 바구니 탐색은 주문의 첫 prepare에서만 실행합니다. HOME TCP를 base Z로 150 mm 올린 뒤 기존 고개 들기/좌우 탐색을 합니다.
 launch 직후에는 바구니를 찾거나 탐색 이동하지 않습니다. 수동 티칭: place --teach view|center.
 """
@@ -57,6 +61,11 @@ def nodes(context):
         actions.append(Node(executable='emergency', arguments=monitor, **common))
     if value('bridge').lower() in ('true', '1'):
         actions.append(Node(executable='bridge', **common))
+    if value('restock').lower() in ('true', '1'):
+        if backend != 'foundationpose':
+            raise ValueError('restock:=true requires grasp_backend:=foundationpose')
+        actions.append(Node(executable='restock', arguments=['--products', *value('restock_products').split(),
+                                                             '--wait', value('restock_wait')], **common))
     return actions
 
 
@@ -87,5 +96,11 @@ def generate_launch_description():
         DeclareLaunchArgument('coarse_backend', default_value='dino-reference',
                               choices=['dino-clip', 'dino-reference', 'sam3', 'direct'],
                               description='Inventory and ordered picks: category scan/approach, then fresh SAM3 product masks.'),
+        DeclareLaunchArgument('restock', default_value='false',
+                              description='Send one restock job once the supervisor is idle (FoundationPose worker).'),
+        DeclareLaunchArgument('restock_products', default_value='cola pepsi pepero cup_ramen spam_can',
+                              description='Space-separated products.json ids for restock:=true.'),
+        DeclareLaunchArgument('restock_wait', default_value='900',
+                              description='Seconds the restock client waits for the supervisor to become idle.'),
         OpaqueFunction(function=nodes),
     ])
