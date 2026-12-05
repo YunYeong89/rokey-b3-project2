@@ -643,3 +643,14 @@ ros2 run vision_project pick --instruction "Spam can" --headless
 - Restock grasp height and slot rule (user):
   - The grasp was too high: the model TCP (rg2_pinch) sat at the registered center while the RG2 pads are behind the TCP. Now, as in grasp.py's frontal entry, the pad center is the registered center + 20 mm along the approach (downward). The TCP = pad center − the pad offset at the contact width (`planning.fingers`). The controller TCP is still kept ≥ table + 5 mm, raised to exactly 5 mm if lower.
   - Slot rule relaxed: 5 mm gap to the same product (was 12 mm). The product front may stand up to 1/4 of its depth past the board front edge (was 10 mm inside it).
+- Restock slot visualization (user: it reports no free slot although there is room). Saved in `images/restock/<start time>_<name>`:
+  - `plan_top.png`: drawn after the shelf scan. A top-down shelf plan: shelf front at the bottom, left/right as seen from the front. It shows, per product:
+    - the board points at its support height and the merged shelf copies;
+    - the lane ROI (x ± half width + 3 cm, front edge − 30 cm);
+    - the front-edge line and the occupied-front line;
+    - the planned slot: pink if it fits, red if not;
+    - the numbers in the header (front y, occupied y, free depth, product depth, needed vs allowed front y, spare).
+  - `plan_view{i}.jpg`: the same lane and slot boxes projected onto each category-view RGB frame.
+  - `noslot_<product>_*`: the same pair, drawn when `next_slot` refuses a product, with the size of the product being placed.
+  - The log prints `Restock lane <product>: ...` with the same numbers, and lists the requested products not found on the shelf (these have no lane). A drawing failure only logs; restock continues.
+  - Checked only with synthetic clouds (drawing runs; the slot/front geometry matches `next_slot`). Not run on the robot.

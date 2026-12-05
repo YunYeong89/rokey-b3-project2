@@ -20,6 +20,7 @@ worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진�
 """
 from collections import Counter
 import json
+from pathlib import Path
 import sys
 import time
 
@@ -74,6 +75,119 @@ def next_slot(roi, size, gap=SLOT_GAP, overhang=FRONT_OVERHANG):
     if y+size[1]/2 > roi['front_y']+overhang*size[1]:
         return None
     return np.array([roi['x'], y, roi['support_z']+size[2]/2])
+
+
+def slot_report(roi, size, gap=SLOT_GAP, overhang=FRONT_OVERHANG):
+    """next_slot 판단 근거 (m): 줄 앞 끝, 차 있는 앞쪽, 새 상품 앞면이 와야 할 y, 허용 한계, 여유 (음수면 자리 없음)."""
+    if roi is None:
+        return None
+    needed = roi['occupied_y']+gap+size[1]
+    limit = roi['front_y']+overhang*size[1]
+    return dict(front_y=roi['front_y'], occupied_y=roi['occupied_y'], needed_front_y=needed, limit_y=limit,
+                spare=limit-needed, free_depth=roi['front_y']-roi['occupied_y'], product_depth=float(size[1]))
+
+
+def draw_lanes(path, entries, scene, scale=1500.):
+    """가판대를 위에서 본 진열 계획 (선반 앞 = 아래, 앞에서 본 좌우): 같은 상품 점군, 줄 ROI, 앞 끝·차 있는 앞쪽 선,
+    놓을 자리 (초록: 가능, 빨강: 자리 없음 = 필요한 자리). entries: [dict(pid, roi, copies, size, note)]."""
+    import cv2
+    from vision_project.visualization import BACKGROUND, BOX, MEASURED, MUTED, TARGET, TEXT
+    rows = [e for e in entries if e['copies']]
+    if not rows:
+        return None
+    corners = [c[:, :2] for e in rows for c in e['copies']]
+    for e in rows:
+        if e['roi'] is not None:
+            r, d = e['roi'], e['size'][1]
+            corners.append(np.array([[r['x']-r['width']/2-.03, r['back_y']], [r['x']+r['width']/2+.03, r['front_y']+d]]))
+    xy = np.concatenate(corners)
+    lo, hi = xy.min(0)-.05, xy.max(0)+.05
+    lines = [('green: lane ROI (support board, depth 30 cm) | white: shelf front | cyan: shelf copies, occupied front | '
+              'pink/red: planned slot (red = no slot)', MUTED)]
+    for e in rows:
+        report = slot_report(e['roi'], e['size'])
+        lines.append((f'{e["pid"]}: {e.get("note", "")}', TEXT))
+        lines.append(('  no board points at the copies\' support height' if report is None else
+                      f'  x {e["roi"]["x"]*1000:.0f} mm, front y {report["front_y"]*1000:.0f}, occupied y '
+                      f'{report["occupied_y"]*1000:.0f} (free {report["free_depth"]*1000:.0f}) vs product depth '
+                      f'{report["product_depth"]*1000:.0f}, need front y {report["needed_front_y"]*1000:.0f} <= '
+                      f'{report["limit_y"]*1000:.0f}, spare {report["spare"]*1000:.0f} mm', MUTED))
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    plot = (np.ceil((hi-lo)*scale)).astype(int)+1
+    top = 24*len(lines)+12
+    width = max(plot[0], max(cv2.getTextSize(text, font, .5, 1)[0][0] for text, _ in lines)+16)
+    left = (width-plot[0])//2
+    image = np.full((plot[1]+top, width, 3), BACKGROUND, np.uint8)
+    for k, (text, color) in enumerate(lines):
+        cv2.putText(image, text, (8, 20+24*k), font, .5, color, 1, cv2.LINE_AA)
+
+    def px(x, y):
+        return int(round((hi[0]-x)*scale))+left, int(round((y-lo[1])*scale))+top
+
+    def rect(x0, x1, y0, y1, color, thickness=2):
+        cv2.rectangle(image, px(x0, y0), px(x1, y1), color, thickness)
+    for e in rows:
+        roi, size = e['roi'], e['size']
+        if roi is not None and len(scene):
+            board = scene[(abs(scene[:, 2]-roi['support_z']) < .008) & (scene[:, 0] > lo[0]) & (scene[:, 0] < hi[0]) &
+                          (scene[:, 1] > lo[1]) & (scene[:, 1] < hi[1])]
+            for x, y in board[::3, :2]:
+                cv2.circle(image, px(x, y), 1, MUTED, -1)
+        for cloud in e['copies']:
+            for x, y in cloud[::4, :2]:
+                cv2.circle(image, px(x, y), 1, MEASURED, -1)
+        if roi is None:
+            continue
+        x0, x1 = roi['x']-roi['width']/2, roi['x']+roi['width']/2
+        rect(x0-.03, x1+.03, roi['back_y'], roi['front_y'], BOX)
+        cv2.line(image, px(x0-.05, roi['front_y']), px(x1+.05, roi['front_y']), TEXT, 2)          # 선반 앞 끝
+        cv2.line(image, px(x0-.03, roi['occupied_y']), px(x1+.03, roi['occupied_y']), MEASURED, 1)  # 차 있는 앞쪽
+        y = roi['occupied_y']+SLOT_GAP+size[1]/2
+        color = TARGET if slot_report(roi, size)['spare'] >= 0 else (60, 60, 255)
+        rect(roi['x']-size[0]/2, roi['x']+size[0]/2, y-size[1]/2, y+size[1]/2, color, 3)
+        cv2.putText(image, e['pid'], px(x0-.03, roi['back_y']-.01), font, .5, TEXT, 1, cv2.LINE_AA)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(path), image)
+    return str(path)
+
+
+def draw_views(directory, stamp, views, entries, geometry):
+    """가판대 시점 RGB에 줄 ROI 상자와 놓을 자리 상자를 투영해 저장합니다 (views: [(bgr, intrinsics, pose)])."""
+    import cv2
+    from itertools import product
+    from vision_project.visualization import BOX, EDGES, TARGET, TEXT
+    saved = []
+
+    def box(low, high):
+        return np.array(list(product(*zip(low, high))))
+    for index, (bgr, intrinsics, pose) in enumerate(views):
+        image = bgr.copy()
+        camera = np.linalg.inv(geometry.base_camera(pose))
+        fx, fy, cx, cy = intrinsics
+        for e in entries:
+            roi, size = e['roi'], e['size']
+            if roi is None:
+                continue
+            y = roi['occupied_y']+SLOT_GAP+size[1]/2
+            spare = slot_report(roi, size)['spare']
+            for corners, color in (
+                    (box([roi['x']-roi['width']/2-.03, roi['back_y'], roi['support_z']],
+                         [roi['x']+roi['width']/2+.03, roi['front_y'], roi['support_z']+size[2]]), BOX),
+                    (box([roi['x']-size[0]/2, y-size[1]/2, roi['support_z']],
+                         [roi['x']+size[0]/2, y+size[1]/2, roi['support_z']+size[2]]),
+                     TARGET if spare >= 0 else (60, 60, 255))):
+                local = corners@camera[:3, :3].T+camera[:3, 3]
+                if (local[:, 2] <= .05).any():
+                    continue
+                uv = np.rint(local[:, :2]/local[:, 2:]*[fx, fy]+[cx, cy]).astype(int)
+                for i, j in EDGES:
+                    cv2.line(image, tuple(uv[i]), tuple(uv[j]), color, 2, cv2.LINE_AA)
+                label = e['pid'] if color == BOX else ('slot' if spare >= 0 else 'no slot')
+                cv2.putText(image, label, tuple(uv.min(0)), cv2.FONT_HERSHEY_SIMPLEX, .6, TEXT, 2, cv2.LINE_AA)
+        path = Path(directory)/f'{stamp}_view{index}.jpg'
+        cv2.imwrite(str(path), image)
+        saved.append(str(path))
+    return saved
 
 
 def occupy(roi, slot, size):
@@ -147,7 +261,8 @@ class RestockTask:
         if self.engine is None or self.engine.pipeline is None or not hasattr(self.engine.pipeline, 'estimator'):
             raise RuntimeError('restock needs the worker with --grasp-backend foundationpose')
         wanted = [pid for pid in (product_ids or RESTOCK) if pid in self.products]
-        self.restock = dict(ids=wanted, queue=[], lanes={}, total=0, measured=False)
+        self.restock = dict(ids=wanted, queue=[], lanes={}, total=0, measured=False, views=[], scene=[],
+                            copies={}, scene_cloud=np.empty((0, 3)), stamp=time.strftime('%Y%m%d_%H%M%S'))
         self.state = 'restock_start'
 
     def restock_frame(self, frame):
@@ -186,6 +301,37 @@ class RestockTask:
         finally:
             pipeline.assets = everything
 
+    def restock_size(self, pid):
+        """진열 자세 크기 (x 폭, y 깊이, z 높이, m) = 그 상품 메쉬의 표준 좌표계 범위."""
+        pipeline = self.engine.pipeline
+        asset = next(a for a in pipeline.assets if pid in pipeline.config['objects'][a.key]['products'])
+        return np.ptp(np.asarray(asset.points), axis=0)
+
+    def restock_images(self, name, pids, size=None):
+        """images/restock/<시각>_<name>: 위에서 본 진열 계획과 가판대 시점 투영, 판단 근거 로그."""
+        from vision_project.visualization import image_directory
+        task = self.restock
+        try:  # 시각화 실패로 진열을 멈추지 않음
+            entries = []
+            for pid in pids:
+                roi = task['lanes'].get(pid)
+                item_size = size if size is not None else self.restock_size(pid)
+                report = slot_report(roi, item_size)
+                note = 'no lane' if report is None else ('slot ok' if report['spare'] >= 0 else 'no slot')
+                entries.append(dict(pid=pid, roi=roi, copies=task['copies'].get(pid, []), size=item_size, note=note))
+                if report is not None:
+                    print(f'Restock lane {pid}: x {roi["x"]*1000:.0f}, support z {roi["support_z"]*1000:.0f}, '
+                          f'front y {report["front_y"]*1000:.0f}, occupied y {report["occupied_y"]*1000:.0f}, '
+                          f'needed front y {report["needed_front_y"]*1000:.0f} <= limit {report["limit_y"]*1000:.0f} mm '
+                          f'(spare {report["spare"]*1000:.0f} mm, {note})', flush=True)
+            directory = image_directory('restock')
+            stamp = f'{task["stamp"]}_{name}'
+            plan = draw_lanes(directory/f'{stamp}_top.png', entries, task['scene_cloud'])
+            views = draw_views(directory, stamp, task['views'], entries, self.pipeline.geometry)
+            print(f'Restock images: {plan}, {len(views)} shelf view(s) in {directory}', flush=True)
+        except Exception as error:
+            print(f'Restock images failed: {error!r}', flush=True)
+
     def restock_feedback(self, job, state):
         queue = self.restock['queue']
         job.handle.publish_feedback(self.PickPlace.Feedback(
@@ -221,6 +367,7 @@ class RestockTask:
             from vision_project.planning import voxelize
             depth, intrinsics, pose = frame[1], self.camera_intrinsics(), self.robot.pose()
             task['scene'].append(voxelize(self.pipeline.geometry.mask_to_base(depth, depth > 0, intrinsics, pose), .005))
+            task['views'].append((frame[0].copy(), intrinsics, pose))  # 진열 계획 시각화용
         overlay, status = self.inventory_step(frame)
         if self.state != 'inventory_done':
             return overlay, status
@@ -232,8 +379,11 @@ class RestockTask:
                 copies.setdefault(row['winner']['item'], []).append(np.concatenate(clouds))
         scene = np.concatenate(task['scene']) if task['scene'] else np.empty((0, 3))
         task['lanes'] = {pid: lane(copies[pid], scene) for pid in dict.fromkeys(task['queue']) if pid in copies}
+        task['copies'], task['scene_cloud'] = copies, scene
         print(f'Restock shelf lanes: {sorted(pid for pid, roi in task["lanes"].items() if roi)} '
-              f'(shelf copies {dict((pid, len(c)) for pid, c in copies.items())})', flush=True)
+              f'(shelf copies {dict((pid, len(c)) for pid, c in copies.items())}; '
+              f'not on the shelf: {sorted(set(task["queue"])-set(copies))})', flush=True)
+        self.restock_images('plan', list(task['lanes']))
         task['measured'] = True
         self.state = 'restock_next'
         return overlay, 'Restock: shelf lanes measured'
@@ -273,7 +423,7 @@ class RestockTask:
             task['total'] = len(task['queue'])
             print(f'Restock table counts: {counts}', flush=True)
             self.restock_feedback(job, 'scanning_shelf')
-            task['scene'] = []
+            task['scene'], task['views'] = [], []
             self.start_inventory(list(counts))  # inventory_check의 상위 -> 하위 범주 탐지를 그대로 씀
             return bgr, f'Restock table: {counts}'
         if self.state == 'restock_pick':
@@ -295,6 +445,7 @@ class RestockTask:
         size = np.ptp(np.asarray(result.asset.points), axis=0)  # 진열 자세 크기 (표준 좌표계)
         slot = next_slot(task['lanes'][pid], size)
         if slot is None:
+            self.restock_images(f'noslot_{pid}', [pid], size)
             task['lanes'][pid] = None  # 같은 상품 줄이 찼음: 남은 같은 상품은 건너뜀
             return self.restock_skip(job, 'no free slot in front of the same product')
         pinch, width = top_grasp(result.model_points, self.engine.tf.pinch_controller)
