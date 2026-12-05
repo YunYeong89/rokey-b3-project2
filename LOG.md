@@ -719,3 +719,4 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - Not run on the robot.
 - Restock release descent and back-out at the normal straight-move speed (user: too slow). They were 0.3x and 0.5x; now 1.0x, the same as the other `move_tcp` lines. The horizontal insert stays at 0.5x. Not run on the robot.
 - Restock insert and release descent twice as fast (user): horizontal insert 0.5x -> 1.0x, descent 1.0x -> 2.0x. `move_path` speed scales joint velocity (15 deg/s base) and acceleration by speed². The back-out stays at 1.0x. Not run on the robot.
+- Restock grasp descent and lift a little faster (user): the straight descent to the grasp and the 10 cm lift went 1.0x -> 1.5x. The joint move to above the product is unchanged. Not run on the robot.

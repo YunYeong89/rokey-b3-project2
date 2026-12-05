@@ -620,9 +620,9 @@ class RestockTask:
         outside = hover.copy(); outside[1, 3] += INSERT
         self.grip(width*1000)
         self.move_tcp(above, line=False)
-        self.move_tcp(pinch)
+        self.move_tcp(pinch, speed=1.5)
         self.grip(close*1000, hold=True)  # 정합 폭 - 15 mm까지만 닫음; 여기부터 실패하면 holding
-        self.move_tcp(above)
+        self.move_tcp(above, speed=1.5)
         from vision_project.robot import HOME_J
         self.robot.move(HOME_J)  # 집은 뒤 HOME_J를 거쳐 선반으로
         self.restock_feedback(job, 'placing')
