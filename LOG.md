@@ -632,3 +632,14 @@ ros2 run vision_project pick --instruction "Spam can" --headless
 - Not run or tested here: the user tests it. Syntax check only. No colcon build, robot motion, commit or push. The shelf insertion path is a straight controller move without the collision planner. README unchanged.
 
 - Added `launch/restock.launch.py`: supervisor + worker (FoundationPose backend), the emergency monitor (`emergency:=auto`, on for the real robot) and the restock client (`start:=true`, `products:=...`). place and bridge are not started. The client now waits for the supervisor to report `idle` on `/robot_state` (`--wait`, default 900 s) before sending, so it can start together with the worker while the models load.
+- Restock with the hand monitor was always rejected ("hand monitor is not ready or hand clearance is pending"). The supervisor acknowledges the monitor only when the supervisor, worker and place gates are all fresh, and restock.launch.py has no place node, so the acknowledgement never became ready. Fixes:
+  - New supervisor `--emergency-roles` (default `worker place`, robot.launch.py unchanged); restock.launch.py passes `worker`.
+  - The emergency monitor now controls `restock` jobs like orders: pause/resume, pick restart and place-phase exemption.
+  - The restock client retries transient rejections (busy, monitor not ready) within `--wait` and reports a failure without a traceback.
+- Restock shelf detection now uses the inventory_check hierarchy instead of one SAM3.1 frame at SCAN_J (the same products were missed there). The steps are: upper categories at SCAN_J (`--coarse-backend`, dino-reference by default), approach each needed category, SAM3.1 product prompts inside the category region, physical instances merged across views.
+  - The lanes come from the merged instance clouds of the winning product, leaving out the far SCAN_J seed mask when closer views exist.
+  - The board front edge comes from the category views' depth clouds (5 mm voxels).
+  - The run also rewrites the inventory report (`inventory.json` next to the category map), which nothing else reads.
+- Restock grasp height and slot rule (user):
+  - The grasp was too high: the model TCP (rg2_pinch) sat at the registered center while the RG2 pads are behind the TCP. Now, as in grasp.py's frontal entry, the pad center is the registered center + 20 mm along the approach (downward). The TCP = pad center − the pad offset at the contact width (`planning.fingers`). The controller TCP is still kept ≥ table + 5 mm, raised to exactly 5 mm if lower.
+  - Slot rule relaxed: 5 mm gap to the same product (was 12 mm). The product front may stand up to 1/4 of its depth past the board front edge (was 10 mm inside it).

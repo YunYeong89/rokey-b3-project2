@@ -86,11 +86,13 @@ class Supervisor:
     def acknowledge_emergency(self):
         with self.lock:
             now, pause_id = time.monotonic(), self.emergency.get('pause_id')
-            participants = [self.gates.get(role, ({}, 0.)) for role in ('supervisor', 'worker', 'place')]
+            # 실행 중인 모션 노드의 게이트만 확인합니다 (restock.launch.py에는 place가 없음: --emergency-roles worker).
+            roles = ('supervisor', *self.args.emergency_roles)
+            participants = [self.gates.get(role, ({}, 0.)) for role in roles]
             ready = all(now-received <= .6 and gate.get('ready') is True for gate, received in participants)
             closed = bool(ready and pause_id and all(gate.get('pause_id') == pause_id and
                           gate.get('gates_closed') and gate.get('timers_frozen') for gate, _ in participants))
-            worker = participants[1][0]
+            worker = self.gates.get('worker', ({}, 0.))[0]
             motion_known = ready and all(isinstance(gate.get('motion_active'), bool) for gate, _ in participants)
             data = dict(protocol=1, ready=ready, pause_id=pause_id,
                         gates_closed=closed, timers_frozen=closed,
@@ -218,6 +220,9 @@ def main():
     parser.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')
     parser.add_argument('--motion-timeout', type=float, default=120.)
     parser.add_argument('--emergency', action='store_true', help='Integrate the hand monitor with worker/place motion gates.')
+    parser.add_argument('--emergency-roles', nargs='+', default=['worker', 'place'], choices=['worker', 'place'],
+                        help='Motion gates (besides the supervisor) that must acknowledge the hand monitor; '
+                             'restock.launch.py runs without place.')
     parser.add_argument('--gripper-ip', default='192.168.1.1')
     parser.add_argument('--gripper-port', type=int, default=502)
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])

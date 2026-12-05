@@ -26,7 +26,9 @@ def nodes(context):
     mesh = ['--mesh-grasp-config', value('mesh_grasp_config')] if value('mesh_grasp_config') else []
     worker = ['--headless', '--coarse-backend', value('coarse_backend'), '--no-normal',
               '--grasp-backend', 'foundationpose', '--observe-speed', value('observe_speed')]+robot+mesh
-    actions = [Node(executable='supervisor', arguments=robot, **common),
+    # place 노드를 띄우지 않으므로 supervisor는 worker 게이트만 손 감지 확인에 넣습니다.
+    supervisor = robot+(['--emergency-roles', 'worker'] if emergency else [])
+    actions = [Node(executable='supervisor', arguments=supervisor, **common),
                Node(executable='worker', arguments=worker, **common)]
     if emergency:
         monitor = ['--control', '--robot-namespace', value('robot_namespace'),

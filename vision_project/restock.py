@@ -10,10 +10,12 @@
 
 worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진행):
 1. HOME_J -> TCP를 base Z로 150 mm 올림 (home_lift): SAM3.1 하위 범주(products.json sam3_prompts) 마스크로 상품별 개수.
-2. SCAN_J: SAM3.1로 가판대의 같은 상품 -> 상품마다 y축 정렬 ROI (실측 가판대 깊이 300 mm, 앞 끝 = 선반 판 점군의 +y 끝,
-   선반 앞면 법선 = planning.SHELF_NORMAL). 가판대에 같은 상품이 없으면 넣지 않습니다 (빈 줄 배치는 아직 없음).
+2. 가판대의 같은 상품: inventory_check와 같은 상위 -> 하위 범주 탐지 (SCAN_J 상위 범주 -> 범주 시점 접근 -> 범주 영역 안
+   SAM3.1 상품 프롬프트 정밀 검출, 같은 물리 개체는 하나로) -> 상품마다 y축 정렬 ROI (실측 가판대 깊이 300 mm, 앞 끝 =
+   범주 시점들의 선반 판 점군 +y 끝, 선반 앞면 법선 = planning.SHELF_NORMAL). 같은 상품이 없으면 넣지 않습니다.
 3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: HOME +150 mm 재촬영 -> 마스크 기반 FoundationPose 정합 -> 정합 점군 중심을
-   위에서 수직으로 잡음 (컨트롤러 TCP z >= 테이블 + 5 mm; 더 낮으면 5 mm까지만) -> 들어 올림 -> 같은 상품 앞 빈자리에
+   위에서 수직으로, 패드는 중심보다 20 mm 깊게 잡음 (컨트롤러 TCP z >= 테이블 + 5 mm; 더 낮으면 5 mm까지만) ->
+   들어 올림 -> 같은 상품 앞 빈자리에
    세워 넣음 (손 수평, 선반 안쪽 -y로 진입) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
 """
 from collections import Counter
@@ -27,8 +29,9 @@ from scipy.spatial.transform import Rotation
 RESTOCK = ('cola', 'pepsi', 'pepero', 'cup_ramen')  # 실기 진열 대상 (스팸은 메쉬가 없어 제외)
 SHELF_DEPTH = .30     # m, 실측 가판대 깊이 (앞면에서 -y로)
 FLOOR_MARGIN = .005   # m, 컨트롤러 TCP z 하한 = 테이블 윗면(base z=0) + 5 mm
-SLOT_GAP = .012       # m, 같은 상품 앞에 놓을 때 앞뒤 간격
-FRONT_MARGIN = .01    # m, 놓은 상품 앞면과 선반 앞 끝 사이 최소 여유
+SLOT_GAP = .005       # m, 같은 상품 앞에 놓을 때 앞뒤 간격
+FRONT_OVERHANG = .25  # 놓은 상품 앞면이 선반 앞 끝 밖으로 나와도 되는 비율 (상품 깊이의 1/4; 3/4은 판 위)
+PAD_DEPTH = .02       # m, 패드 중심 = 정합 중심에서 접근 방향으로 20 mm 더 (grasp.py 정면 진입과 같은 규칙)
 OPEN_EXTRA = .01      # m, 그리퍼 여는 폭 = 패드 구간 단면 폭 + 10 mm
 INSERT = .12          # m, 선반 앞에서 들어가기 전 거리 (+y)
 LIFT = .10            # m, 집은 뒤 위로 들어 올리는 높이
@@ -43,7 +46,7 @@ def count_labels(labels):
 def lane(copies, scene, depth=SHELF_DEPTH, side=.03):
     """같은 상품이 놓인 가판대 줄의 y축 정렬 ROI (base, m).
 
-    copies: 같은 상품 개체별 base 점군 [(N, 3)], scene: SCAN_J 시야 전체 base 점군.
+    copies: 같은 상품 개체별 base 점군 [(N, 3)], scene: 가판대를 본 시점(범주 시점)들의 base 점군.
     받침 높이 = 상품 바닥(2 백분위 z), 줄 x = 개체 중심 x 평균, 앞 끝 = 받침 높이의 선반 판 점들 중 줄 x 범위의 98 백분위 y,
     뒤 끝 = 앞 끝 - depth, 차 있는 앞쪽 = 개체 점의 최대 y. 판 점이 없으면 None (앞 끝을 모르면 넣지 않음).
     """
@@ -59,15 +62,16 @@ def lane(copies, scene, depth=SHELF_DEPTH, side=.03):
                 occupied_y=float(max(points[:, 1].max() for points in copies)))
 
 
-def next_slot(roi, size, gap=SLOT_GAP, margin=FRONT_MARGIN):
+def next_slot(roi, size, gap=SLOT_GAP, overhang=FRONT_OVERHANG):
     """ROI에서 같은 상품 바로 앞 빈자리의 상품 중심 (x, y, z), 자리가 없으면 None.
 
     size: 진열 자세 상품 크기 (x 폭, y 깊이, z 높이, m) = 정합 메쉬의 표준 좌표계 범위 (mesh_grasp.json up/front).
+    상품 앞면이 선반 앞 끝보다 깊이의 overhang 비율까지 나오는 것은 허용합니다 (무게중심은 판 위).
     """
     if roi is None:
         return None
     y = roi['occupied_y']+gap+size[1]/2
-    if y+size[1]/2 > roi['front_y']-margin:
+    if y+size[1]/2 > roi['front_y']+overhang*size[1]:
         return None
     return np.array([roi['x'], y, roi['support_z']+size[2]/2])
 
@@ -79,12 +83,15 @@ def occupy(roi, slot, size):
     return roi
 
 
-def top_grasp(model_points, pinch_controller, floor=FLOOR_MARGIN, band=.012):
-    """정합 점군 중심을 위에서 수직으로 잡는 집기 점(pinch, base<-pinch 4x4, m)과 여는 폭 (m).
+def top_grasp(model_points, pinch_controller, floor=FLOOR_MARGIN, band=.012, depth=PAD_DEPTH):
+    """정합 점군 중심을 위에서 수직으로 잡는 TCP(rg2_pinch, base<-TCP 4x4, m)와 여는 폭 (m).
 
     닫는 방향 = 점군 xy의 좁은 폭 방향 (누운 캔은 축에 수직, 누운 빼빼로는 88 mm 폭), 폭 = 패드 구간(닫는 방향에 수직으로
-    +-band) 단면의 폭 + OPEN_EXTRA. 컨트롤러 TCP(pinch @ pinch_controller)의 z가 floor보다 낮으면 그만큼만 올립니다.
+    +-band) 단면의 폭. grasp.py 정면 진입처럼 패드 중심 = 정합 중심 + depth (접근 방향, 아래로 20 mm), TCP = 패드 중심 -
+    그 폭에서의 패드 오프셋 (planning.fingers). 컨트롤러 TCP(TCP @ pinch_controller)의 z가 floor보다 낮으면 그만큼만 올립니다.
+    여는 폭 = 단면 폭 + OPEN_EXTRA.
     """
+    from vision_project.planning import fingers
     points = np.asarray(model_points, float)
     center = (points.min(0)+points.max(0))/2
     flat = points[:, :2]-center[:2]
@@ -94,13 +101,18 @@ def top_grasp(model_points, pinch_controller, floor=FLOOR_MARGIN, band=.012):
     rotation = np.column_stack((np.cross(closing, approach), closing, approach))
     across = flat@np.cross(closing, approach)[:2]
     section = flat[abs(across) < band]
-    width = float(np.ptp((section if len(section) > 8 else flat)@closing[:2]))+OPEN_EXTRA
+    width = float(np.ptp((section if len(section) > 8 else flat)@closing[:2]))
+    _, _, _, gaps, (_, low, high) = fingers()
+    order = np.argsort(gaps)
+    contact = float(np.clip(width, gaps.min(), gaps.max()))
+    pad_offset = float((np.interp(contact, gaps[order], low[order])+np.interp(contact, gaps[order], high[order]))/2)
+    pads = center+depth*approach
     pinch = np.eye(4)
-    pinch[:3, :3], pinch[:3, 3] = rotation, center
-    low = (pinch@pinch_controller)[2, 3]
-    if low < floor:
-        pinch[2, 3] += floor-low
-    return pinch, width
+    pinch[:3, :3], pinch[:3, 3] = rotation, pads-pad_offset*approach
+    lowest = (pinch@pinch_controller)[2, 3]
+    if lowest < floor:
+        pinch[2, 3] += floor-lowest  # 바닥에서 5 mm 마진: 그보다 깊게는 내려가지 않음
+    return pinch, width+OPEN_EXTRA
 
 
 def release_pinch(pinch, object_pose, slot, rotational):
@@ -202,10 +214,35 @@ class RestockTask:
         pose = self.engine.tf.controller_pose(pinch)
         (self.robot.move_line if line else self.robot.move_pose)(pose)
 
+    def restock_shelf(self, job, frame):
+        """가판대 탐지 단계: inventory_step을 진행하며 범주 시점의 선반 점군을 모으고, 끝나면 상품별 ROI를 만듭니다."""
+        task = self.restock
+        if self.state == 'inventory_count' and self.source.stamp_ns >= self.fresh_after_ns:
+            from vision_project.planning import voxelize
+            depth, intrinsics, pose = frame[1], self.camera_intrinsics(), self.robot.pose()
+            task['scene'].append(voxelize(self.pipeline.geometry.mask_to_base(depth, depth > 0, intrinsics, pose), .005))
+        overlay, status = self.inventory_step(frame)
+        if self.state != 'inventory_done':
+            return overlay, status
+        copies = {}
+        for row in self.inventory_objects.objects:
+            if row['winner'] is not None:
+                # 첫 점군은 SCAN_J 상위 범주 마스크(먼 시점, 이웃과 붙을 수 있음): 접근 시점 점군이 있으면 그것만 씀
+                clouds = row['clouds'][1:] if len(row['clouds']) > 1 else row['clouds']
+                copies.setdefault(row['winner']['item'], []).append(np.concatenate(clouds))
+        scene = np.concatenate(task['scene']) if task['scene'] else np.empty((0, 3))
+        task['lanes'] = {pid: lane(copies[pid], scene) for pid in dict.fromkeys(task['queue']) if pid in copies}
+        print(f'Restock shelf lanes: {sorted(pid for pid, roi in task["lanes"].items() if roi)} '
+              f'(shelf copies {dict((pid, len(c)) for pid, c in copies.items())})', flush=True)
+        task['measured'] = True
+        self.state = 'restock_next'
+        return overlay, 'Restock: shelf lanes measured'
+
     def restock_step(self, job, frame):
-        from vision_project.robot import SCAN_J
         bgr = frame[0]
         task = self.restock
+        if self.state.startswith('inventory_'):
+            return self.restock_shelf(job, frame)
         if self.state == 'restock_start':
             self.restock_feedback(job, 'counting')
             # 주문의 start_item처럼 이동 전에 pick 단계: 손 개입은 집기 재시작(PickRestart)으로 처리됩니다.
@@ -236,19 +273,9 @@ class RestockTask:
             task['total'] = len(task['queue'])
             print(f'Restock table counts: {counts}', flush=True)
             self.restock_feedback(job, 'scanning_shelf')
-            self.robot.move(SCAN_J)
-            self.settle_after_motion('restock_shelf')
+            task['scene'] = []
+            self.start_inventory(list(counts))  # inventory_check의 상위 -> 하위 범주 탐지를 그대로 씀
             return bgr, f'Restock table: {counts}'
-        if self.state == 'restock_shelf':
-            rgb, depth, intrinsics, pose = view
-            shelf = self.restock_detect(view, lambda points: points[:, 2] > .05)
-            scene = self.pipeline.geometry.mask_to_base(depth, depth > 0, intrinsics, pose)
-            task['lanes'] = {pid: lane([points for label, _, points in shelf if label == pid], scene)
-                             for pid in dict.fromkeys(task['queue']) if any(label == pid for label, _, _ in shelf)}
-            print(f'Restock shelf lanes: {sorted(pid for pid, roi in task["lanes"].items() if roi)}', flush=True)
-            task['measured'] = True
-            self.state = 'restock_next'
-            return bgr, 'Restock: shelf lanes measured'
         if self.state == 'restock_pick':
             return bgr, self.restock_one(job, view)
         return bgr, f'Restock: unknown state {self.state}'
@@ -324,29 +351,47 @@ def main():
             finished.update(data.get('result') or {})
     node.create_subscription(String, 'robot_state', state, 10)
     client = node.create_client(RobotCommand, 'supervisor/command')
+
+    def spin(seconds):
+        until = time.monotonic()+seconds
+        while rclpy.ok() and time.monotonic() < until:
+            rclpy.spin_once(node, timeout_sec=.1)
+    code = 1
     try:
         if not client.wait_for_service(timeout_sec=args.wait):
             raise RuntimeError('/supervisor/command unavailable (start the supervisor and worker first)')
-        # supervisor는 시작 때 HOME_J 이동과 worker 액션 서버(모델 로딩)를 기다린 뒤 idle이 됩니다.
-        deadline = time.monotonic()+args.wait
-        while rclpy.ok() and supervisor.get('state') != 'idle' and time.monotonic() < deadline:
-            rclpy.spin_once(node, timeout_sec=.5)
-        if supervisor.get('state') != 'idle':
-            raise RuntimeError(f'supervisor not idle after {args.wait:.0f} s (state: {supervisor.get("state")})')
-        future = client.call_async(RobotCommand.Request(command='restock', order_id=0,
-                                                        payload=json.dumps(dict(product_ids=args.products))))
-        rclpy.spin_until_future_complete(node, future, timeout_sec=10.)
-        reply = future.result()
-        if reply is None or not reply.accepted:
-            raise RuntimeError(f'supervisor rejected restock: {None if reply is None else reply.message}')
+        # supervisor는 시작 때 HOME_J 이동과 worker 액션 서버(모델 로딩)를 기다린 뒤 idle이 되고, 손 감지 연동이 켜져 있으면
+        # emergency가 준비·CLEAR여야 받습니다: 그 전의 거절(busy, hand monitor not ready)은 대기 시간 안에서 다시 보냅니다.
+        deadline, last = time.monotonic()+args.wait, None
+        while True:
+            spin(.5)
+            if supervisor.get('state') == 'idle':
+                future = client.call_async(RobotCommand.Request(
+                    command='restock', order_id=0, payload=json.dumps(dict(product_ids=args.products))))
+                rclpy.spin_until_future_complete(node, future, timeout_sec=10.)
+                reply = future.result()
+                if reply is not None and reply.accepted:
+                    break
+                message = 'no reply' if reply is None else reply.message
+                if message != last:
+                    print(f'Restock not accepted yet: {message}; retrying', flush=True)
+                last = message
+                spin(2.)
+            if not rclpy.ok() or time.monotonic() > deadline:
+                raise RuntimeError(f'restock not accepted within {args.wait:.0f} s '
+                                   f'(supervisor state {supervisor.get("state")}, last reply: {last})')
         print('Restock accepted by the supervisor', flush=True)
         deadline = time.monotonic()+args.timeout
         while rclpy.ok() and not finished and time.monotonic() < deadline:
-            rclpy.spin_once(node, timeout_sec=.5)
+            spin(.5)
         print(f'Restock result: {finished or "timed out waiting for the result"}', flush=True)
+        code = 0
+    except RuntimeError as error:
+        print(f'Restock client: {error}', flush=True)
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
+    sys.exit(code)
 
 
 if __name__ == '__main__':

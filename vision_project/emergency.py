@@ -15,7 +15,7 @@ mediapipe가 별도로 필요합니다. 모델은 model/hand_skeleton/download_w
 로봇 충돌 형상의 보수적인 OBB와 손가락 선분·손바닥 사이의 최소거리를 사용합니다.
 
 연동 계약 (std_msgs/String JSON):
-  /robot_state: 기존 supervisor 상태. job.kind == 'order'일 때 제어합니다.
+  /robot_state: 기존 supervisor 상태. job.kind가 'order' 또는 'restock'일 때 제어합니다.
   /emergency/status: ready, would_pause, block_motion, pause_id, pause_elapsed_s,
       paused_total_s, distance_mm, reason, pick_restart_id. 집기 전 손 개입은 기존 이동을 취소하고 재검출합니다.
   /emergency/supervisor_ack: supervisor가 5 Hz 이상으로 발행해야 하는 확인 메시지:
@@ -403,7 +403,7 @@ class Emergency(Node):
             supervisor_fresh = now-self.supervisor_at <= self.args.supervisor_timeout
             job = self.supervisor.get('job') or {}
             job_key = (job.get('kind'), job.get('order_id'))
-            active = job.get('kind') == 'order'
+            active = job.get('kind') in ('order', 'restock')  # restock도 worker의 pick/place 게이트로 움직임
             frame_age = (self.get_clock().now().nanoseconds-reading.stamp_ns)/1e9
             healthy = (reading.valid and 0 <= frame_age <= self.args.watchdog and
                        now-reading.updated <= self.args.watchdog and now-self.joints_at <= self.args.watchdog)
