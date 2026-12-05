@@ -740,3 +740,8 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - Obstacle SCAN_J points behind need ≥ 10 points per 1 cm slice, and the hand stops on ≥ 3 points within a sphere.
   - Synthetic check (can at the front edge, flying-pixel streaks along camera rays stopping at the board and wall): push 0 mm without the view, 180 mm (to the wall margin) with it. With a taller box behind (front at −600 mm), the push is 60 mm (15 mm short of it). The trimmed box is −518..−457 mm instead of −573..−457.
   - Not run on the robot.
+- Restock table detection and registration pose (user):
+  - Before, the view was HOME_J + 150 mm (`home_lift`). Now `move_table_view` takes that TCP, moves it 50 mm along base −x (`VIEW_BACK`) and tilts the gripper 10° toward +x (`VIEW_TILT`, rotation about base y through the TCP, like a pendant jog). It moves there with controller IK.
+  - At the job start it first goes straight up from HOME_J as before. Between products it goes straight to the view. Counting, detection and FoundationPose registration all run at this pose.
+  - Model check: TCP (368, 6, 337) -> (318, 6, 337) mm, approach tilted 10.0° toward +x. The camera moves from x 444 to 352 mm (the rotation about the TCP adds about 42 mm). The optical axis tilts 11°, so the table point at the image center stays about the same (≈ x 457 -> 468 mm).
+  - Not run on the robot.

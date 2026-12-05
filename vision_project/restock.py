@@ -9,12 +9,13 @@
     ros2 launch vision_project restock.launch.py                                # supervisor·worker·emergency·클라이언트
 
 worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진행):
-1. HOME_J -> TCP를 base Z로 150 mm 올림 (home_lift): SAM3.1 하위 범주(products.json sam3_prompts) 마스크로 상품별 개수.
+1. HOME_J -> TCP를 base Z로 150 mm 올림 (home_lift) -> base -x 50 mm, 그리퍼를 +x 쪽으로 10도 기울인 테이블 자세:
+   SAM3.1 하위 범주(products.json sam3_prompts) 마스크로 상품별 개수.
 2. 가판대의 같은 상품: inventory_check와 같은 상위 -> 하위 범주 탐지 (SCAN_J 상위 범주 -> 범주 시점 접근 -> 범주 영역 안
    SAM3.1 상품 프롬프트 정밀 검출, 같은 물리 개체는 하나로) -> 상품마다 y축 정렬 ROI (실측 가판대 깊이 300 mm, 앞 끝 =
    SCAN_J 선반 판 점군 +y 끝, 선반 앞면 법선 = planning.SHELF_NORMAL). 같은 상품이 선반에 없으면 판 위 빈자리 (empty_slot).
    같은 상품 앞에 자리가 없으면 맨 앞 개체를 정면에서 잡아 충돌 · 로봇 IK가 허락하는 가장 깊은 곳까지 밀어 넣음 (restock_make_room).
-3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: HOME +150 mm 재촬영 -> 마스크 기반 FoundationPose 정합 (메쉬가 없거나
+3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: 테이블 자세 재촬영 -> 마스크 기반 FoundationPose 정합 (메쉬가 없거나
    정합 실패면 pick처럼 마스크 점군 상자, box_object: 스팸) -> 정합 점군 중심을
    위에서 수직으로, 패드는 중심보다 10 mm 깊게, 정합 단면 폭 - 15 mm까지 닫아 잡음 (손가락 끝 z >= 테이블 + 2 mm) ->
    들어 올림 -> HOME_J -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 25 mm 높이로 -y 진입, 17.5 mm
@@ -41,6 +42,8 @@ GRIPPER_MAX = .110    # m, RG2 최대 여는 폭 (onrobot max_width 1100)
 GRIP_SQUEEZE = .015   # m, 닫는 폭 = 패드 구간 단면 폭 - 15 mm (끝까지 닫으면 빼빼로 상자가 찌그러짐; pick --grip-squeeze 방식)
 INSERT = .12          # m, 선반 앞에서 들어가기 전 거리 (+y)
 LIFT = .10            # m, 집은 뒤 위로 들어 올리는 높이
+VIEW_BACK = .05       # m, 테이블 검출 자세: HOME_J + 150 mm에서 base -x로
+VIEW_TILT = 10.       # deg, 테이블 검출 자세: 그리퍼를 +x 쪽으로 기울임 (TCP 둘레)
 HOVER = .015          # m, 놓는 기준 높이: 상품 바닥과 판 사이 (그 절반까지 천천히 내려 놓음)
 RAISE = .01           # m, 선반 앞 이동 · 수평 진입은 HOVER보다 이만큼 더 높게, 그만큼 더 내려 놓음
 PUSH_STEP = .01       # m, 앞 개체를 밀어 넣는 깊이 탐색 간격
@@ -537,15 +540,19 @@ class RestockTask:
         self.state = 'restock_next'
         return f'Skipped {pid}: {reason}'
 
-    def move_raised_home(self, straight=False):
-        """HOME_J에서 TCP를 base Z로 150 mm 올린 촬영 자세 (straight: HOME_J에서 곧게 올림, 아니면 관절 이동)."""
+    def move_table_view(self, straight=False):
+        """테이블 물체 검출 · 정합 자세: HOME_J에서 TCP를 base Z로 150 mm 올린 자세(home_lift)에서 base -x로 VIEW_BACK,
+        그리퍼를 TCP 기준 +x 쪽으로 VIEW_TILT도 기울임 (펜던트 조그처럼 TCP 둘레 회전). straight: HOME_J에서 곧게 올린 뒤
+        옮김, 아니면 지금 자리에서 바로 (컨트롤러 IK 관절 이동)."""
         from vision_project.robot import home_lift
         path = home_lift(self.engine.tf)
         if straight:
             self.robot.move(np.degrees(path[0]))
             self.robot.move_path(path[1:])
-        else:
-            self.robot.move(np.degrees(path[-1]))
+        view = self.engine.tf.base_tcp(path[-1])
+        view[0, 3] -= VIEW_BACK
+        view[:3, :3] = Rotation.from_euler('y', -VIEW_TILT, degrees=True).as_matrix()@view[:3, :3]  # 접근축이 +x 쪽으로
+        self.move_tcp(view, line=False)
 
     def move_tcp(self, pinch, line=True, speed=1.):
         """pinch(4x4 base, m)로 이동. line: 지금 관절에서 모델 IK로 5 mm 간격 직선 관절 경로를 만들어 관절 스플라인으로
@@ -677,9 +684,9 @@ class RestockTask:
             self.restock_feedback(job, 'counting')
             # 주문의 start_item처럼 이동 전에 pick 단계: 손 개입은 집기 재시작(PickRestart)으로 처리됩니다.
             self.robot.gate.set_phase('pick', int(job.goal.order_id))
-            self.move_raised_home(straight=True)
+            self.move_table_view(straight=True)
             self.settle_after_motion('restock_count')
-            return bgr, 'Restock: raised HOME view; waiting for a fresh settled frame'
+            return bgr, 'Restock: table view; waiting for a fresh settled frame'
         if self.state == 'restock_next':
             job.cancel = job.cancel or job.handle.is_cancel_requested  # 취소는 상품 사이에서만
             if job.cancel or not task['queue']:
@@ -690,9 +697,9 @@ class RestockTask:
                 return bgr, self.restock_skip(job, 'no free slot in the same product lane')
             self.restock_feedback(job, 'picking')
             self.robot.gate.set_phase('pick', int(job.goal.order_id))
-            self.move_raised_home()
+            self.move_table_view()
             self.settle_after_motion('restock_pick')
-            return bgr, f'Restock {pid}: raised HOME view'
+            return bgr, f'Restock {pid}: table view'
         view = self.restock_frame(frame)
         if view is None:
             return bgr, 'Waiting for a fresh settled RGB-D frame'
