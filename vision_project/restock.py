@@ -14,7 +14,7 @@ worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진�
    SAM3.1 상품 프롬프트 정밀 검출, 같은 물리 개체는 하나로) -> 상품마다 y축 정렬 ROI (실측 가판대 깊이 300 mm, 앞 끝 =
    범주 시점들의 선반 판 점군 +y 끝, 선반 앞면 법선 = planning.SHELF_NORMAL). 같은 상품이 없으면 넣지 않습니다.
 3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: HOME +150 mm 재촬영 -> 마스크 기반 FoundationPose 정합 -> 정합 점군 중심을
-   위에서 수직으로, 패드는 중심보다 20 mm 깊게 잡음 (컨트롤러 TCP z >= 테이블 + 5 mm; 더 낮으면 5 mm까지만) ->
+   위에서 수직으로, 패드는 중심보다 10 mm 깊게 잡음 (컨트롤러 TCP z >= 테이블 + 5 mm; 더 낮으면 5 mm까지만) ->
    들어 올림 -> 같은 상품 앞 빈자리에
    세워 넣음 (손 수평, 선반 안쪽 -y로 진입) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
 """
@@ -32,7 +32,7 @@ SHELF_DEPTH = .30     # m, 실측 가판대 깊이 (앞면에서 -y로)
 FLOOR_MARGIN = .005   # m, 컨트롤러 TCP z 하한 = 테이블 윗면(base z=0) + 5 mm
 SLOT_GAP = .015       # m, 같은 상품 앞에 놓을 때 앞뒤 간격 (정합·잡기 오차로 기존 상품을 밀지 않게)
 FRONT_OVERHANG = .25  # 놓은 상품 앞면이 선반 앞 끝 밖으로 나와도 되는 비율 (상품 깊이의 1/4; 3/4은 판 위)
-PAD_DEPTH = .02       # m, 패드 중심 = 정합 중심에서 접근 방향으로 20 mm 더 (grasp.py 정면 진입과 같은 규칙)
+PAD_DEPTH = .01       # m, 패드 중심 = 정합 중심에서 접근 방향으로 10 mm 더 (실기: 20 mm는 너무 깊었음)
 OPEN_EXTRA = .01      # m, 그리퍼 여는 폭 = 패드 구간 단면 폭 + 10 mm
 INSERT = .12          # m, 선반 앞에서 들어가기 전 거리 (+y)
 LIFT = .10            # m, 집은 뒤 위로 들어 올리는 높이
@@ -221,7 +221,7 @@ def top_grasp(model_points, pinch_controller, floor=FLOOR_MARGIN, band=.012, dep
     """정합 점군 중심을 위에서 수직으로 잡는 TCP(rg2_pinch, base<-TCP 4x4, m)와 여는 폭 (m).
 
     닫는 방향 = 점군 xy의 좁은 폭 방향 (누운 캔은 축에 수직, 누운 빼빼로는 88 mm 폭), 폭 = 패드 구간(닫는 방향에 수직으로
-    +-band) 단면의 폭. grasp.py 정면 진입처럼 패드 중심 = 정합 중심 + depth (접근 방향, 아래로 20 mm), TCP = 패드 중심 -
+    +-band) 단면의 폭. grasp.py 정면 진입처럼 패드 중심 = 정합 중심 + depth (접근 방향, 아래로 10 mm), TCP = 패드 중심 -
     그 폭에서의 패드 오프셋 (planning.fingers). 컨트롤러 TCP(TCP @ pinch_controller)의 z가 floor보다 낮으면 그만큼만 올립니다.
     여는 폭 = 단면 폭 + OPEN_EXTRA.
     """
