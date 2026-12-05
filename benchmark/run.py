@@ -20,11 +20,14 @@ Each step saves labeled overlays, a mask-only preview, per-instance binary PNGs,
 an integer instance map, labels.json and a complete overlapping-mask NPZ archive.
 
 Standalone capture moves only with --move-scan. Offline run/annotate/evaluate never move the robot.
-Every model sees the exact same saved RGB and product prompts, without category ROI.
+In flat mode every model sees the same saved RGB and product prompts, without category ROI.
 Ground truth is human-confirmed visible-instance masks, never SAM3 predictions.
 Model loading/warmups, capture, GT scoring and image/JSON/CSV I/O are outside request timing.
 FastSAM uses its own internal CLIP; SAM2 uses the same CLIP/crops/selection policy.
-SAM3.1 uses native text grounding. No DINOv3, Grounding DINO or upper-category motion.
+SAM3.1 uses native text grounding. Add --hierarchical for per-model category approaches:
+  python benchmark/run.py --hierarchical --steps 20
+Upper stages then share DINOv3/CLIP; lower stages retain the above model-specific methods.
+Each visited category records up to --steps close-view frames, saved under <model>/fine/<category>.
 """
 import argparse
 from collections import Counter
@@ -47,7 +50,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 
 from annotations import annotate, digest, load_manifest, load_truth, write_json
-from artifacts import LAYOUT, dataset_directory, dataset_reference, save_step, step_directory
+from artifacts import LAYOUT, dataset_directory, dataset_reference, save_step, step_directory, model_directory as result_directory
 from backends import MODELS
 from scoring import evaluate, rates
 
@@ -109,6 +112,9 @@ def capture(args, run_models=False):
                    home_attempted=False, home_reached=False,
                    benchmark_success=False)
     try:
+        if getattr(args, 'hierarchical', False):
+            from vision_project.calibration import load
+            manifest['tcp_to_camera_mm'] = load().tolist()
         executor = spin(node)
         robot = ObservationRobot(node, ReentrantCallbackGroup(), args.robot_namespace, args.motion_timeout,
                                  configure=args.move_scan)
@@ -142,6 +148,8 @@ def capture(args, run_models=False):
                 rgb_sha256=digest(folder / 'rgb.png'), stamp_ns=int(exposure),
                 depth_stamp_ns=int(camera.depth_stamp_ns), intrinsics=camera.intrinsics,
                 joints_at_receipt_deg=joints.tolist(), width=bgr.shape[1], height=bgr.shape[0]))
+            if getattr(args, 'hierarchical', False):
+                manifest['frames'][-1]['tcp_pose_mm_deg'] = robot.pose().tolist()
             write_json(args.dataset / 'manifest.json', manifest)
             print(f'Captured {frame_id} ({index}/{args.steps})', flush=True)
             after = exposure + max(1, int(args.interval * 1e9))
@@ -188,7 +196,7 @@ def capture(args, run_models=False):
     return result
 
 
-def infer_worker(output, name):
+def infer_worker(output, name, backend=None, device=None):
     import torch
     from backends import create_backend, infer, timed
     config = json.loads((output / 'settings.json').read_text())
@@ -197,25 +205,38 @@ def infer_worker(output, name):
     if digest(dataset / 'manifest.json') != config['manifest_sha256']:
         raise ValueError('Dataset manifest changed after this benchmark run was configured')
     frames = manifest['frames'][:config['steps']]
-    folder = output / name
-    folder.mkdir()
+    folder = result_directory(output, name, config)
+    folder.mkdir(parents=True, exist_ok=config.get("model_subdirectory") is False)
     report = dict(model=name, status='running', frames=[], created=stamp())
     try:
-        device = config['device']
+        device = device or config['device']
         if device == 'auto':
             device = 'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu'
         report['device'] = device
         report['versions'] = {package: importlib.metadata.version(package) for package in
                               ('torch', 'torchvision', 'ultralytics', 'numpy')}
         with torch.inference_mode():
-            backend, load_ms = timed(torch, device, lambda: create_backend(name, config, manifest['products'], device))
+            load_ms = 0.
+            if backend is None:
+                backend, load_ms = timed(torch, device, lambda: create_backend(name, config, manifest['products'], device))
+            else:
+                from backends import ProductPrompts
+                ProductPrompts.__init__(backend, {key: row for key, row in manifest['products'].items()
+                                                if key in config['active_products']})
             report.update(load_ms=load_ms, backend=backend.metadata, warmup_requests=config['warmup'])
             first = np.asarray(Image.open(dataset / frames[0]['rgb']).convert('RGB'))
+            def request(rgb, frame):
+                if config.get('evaluation_stage') == 'fine':
+                    from hierarchical import infer_in_region
+                    with np.load(dataset / frame['depth'], allow_pickle=False) as saved:
+                        depth = saved['depth_m'].copy()
+                    return infer_in_region(backend, rgb, depth, frame, config, torch, device)
+                return infer(backend, rgb, config, torch, device)
             for _ in range(config['warmup']):
-                infer(backend, first, config, torch, device)
+                request(first, frames[0])
             for step, frame in enumerate(frames, 1):
                 rgb = np.asarray(Image.open(dataset / frame['rgb']).convert('RGB'))
-                prediction = infer(backend, rgb, config, torch, device)
+                prediction = request(rgb, frame)
                 destination = step_directory(output, name, frame, step, config)
                 masks = prediction.pop('masks')
                 scores = np.asarray(prediction.pop('scores'), float)
@@ -249,11 +270,15 @@ def distribution(values):
 
 def summarize(output, require_truth=False):
     config = json.loads((output / 'settings.json').read_text())
+    if config.get('mode') == 'hierarchical' and not config.get('evaluation_stage'):
+        from hierarchical import summarize_session
+        return summarize_session(output, require_truth)
     dataset = dataset_directory(output, config)
     manifest = load_manifest(dataset)
     if digest(dataset / 'manifest.json') != config['manifest_sha256']:
         raise ValueError('Dataset manifest changed after this benchmark run was configured')
     frames = manifest['frames'][:config['steps']]
+    evaluation_catalog = config.get('evaluation_catalog', manifest['products'])
     truths, missing_gt = {}, []
     for frame in frames:
         folder = dataset / Path(frame['rgb']).parent
@@ -266,7 +291,7 @@ def summarize(output, require_truth=False):
     evaluated = not missing_gt
     metrics, timing_rows, item_rows, model_rows, reports = [], [], [], [], []
     for name in config['models']:
-        model_path = output / name / 'model.json'
+        model_path = result_directory(output, name, config) / 'model.json'
         model = json.loads(model_path.read_text()) if model_path.exists() else dict(status='failed', error='No worker report')
         completed = model['status'] == 'completed'
         if completed and any(not (step_directory(output, name, frame, step, config) / filename).is_file()
@@ -284,6 +309,7 @@ def summarize(output, require_truth=False):
                 raise ValueError(f'Prediction refers to changed RGB: {name}/{frame["id"]}')
             timing = {key: prediction[key] for key in ('model', 'frame_id', 'step', 'inference_ms',
                                                        'segmentation_ms', 'clip_ms', 'postprocess_ms', 'raw_masks')}
+            timing.update({key: prediction[key] for key in ('dino_ms', 'region_filter_ms') if key in prediction})
             timing_rows.append(timing)
             elapsed.append(prediction['inference_ms'])
             if not evaluated or not completed:
@@ -293,16 +319,28 @@ def summarize(output, require_truth=False):
                 if 'product_ids' in saved.files and saved['product_ids'].tolist() != prediction['product_ids']:
                     raise ValueError(f'Mask archive/JSON product labels disagree: {name}/{frame["id"]}')
             gt, objects = truths[frame['id']]
+            excluded = []
+            if config.get('evaluation_stage'):
+                from hierarchical import evaluation_truth
+                gt, objects, excluded = evaluation_truth(frame, gt, objects, dataset, manifest, config)
             result = evaluate(masks, prediction['product_ids'], scores, gt, objects,
-                              manifest['products'], config['iou_threshold'])
-            result75 = evaluate(masks, prediction['product_ids'], scores, gt, objects, manifest['products'], .75)
+                              evaluation_catalog, config['iou_threshold'])
+            result75 = evaluate(masks, prediction['product_ids'], scores, gt, objects, evaluation_catalog, .75)
+            result['excluded_gt'] = excluded
+            unmeasured = {obj['product_id'] for obj in excluded if obj['reason'] == 'depth_unavailable'}
+            if unmeasured:
+                result['all_counts_correct'] = result['all_masks_correct'] = None
+                for item in result['products']:
+                    if item['product_id'] in unmeasured:
+                        item['count_correct'] = item['masks_correct'] = None
             result.update(model=name, frame_id=frame['id'], step=step, inference_ms=prediction['inference_ms'])
             write_json(prediction_path.with_name('evaluation.json'), result)
             results.append(result)
             metrics.append(dict(timing,
                 **{key: result[key] for key in ('tp', 'fp', 'fn', 'precision', 'recall', 'f1')},
                 iou_threshold=config['iou_threshold'], f1_iou75=result75['f1'], pixel_f1=result['pixel']['f1'],
-                counts_correct=result['all_counts_correct'], masks_correct=result['all_masks_correct']))
+                counts_correct=result['all_counts_correct'], masks_correct=result['all_masks_correct'],
+                excluded_gt=len(excluded), unmeasured_gt=sum(obj['reason'] == 'depth_unavailable' for obj in excluded)))
             for item in result['products']:
                 item_rows.append(dict(model=name, frame_id=frame['id'], step=step,
                     **{key: item[key] for key in ('product_id', 'gt_count', 'predicted_count', 'tp', 'fp', 'fn',
@@ -311,22 +349,24 @@ def summarize(output, require_truth=False):
         totals = rates(*(sum(row[key] for row in results) for key in ('tp', 'fp', 'fn')))
         products = {}
         if results:
-            for product in manifest['products']:
+            for product in evaluation_catalog:
                 selected = [next(item for item in row['products'] if item['product_id'] == product) for row in results]
                 products[product] = dict(**rates(*(sum(row[key] for row in selected) for key in ('tp', 'fp', 'fn'))),
                     gt_opportunities=sum(row['gt_count'] for row in selected),
                     predicted_instances=sum(row['predicted_count'] for row in selected),
-                    frames_with_correct_masks=sum(row['masks_correct'] for row in selected),
-                    frames_with_correct_counts=sum(row['count_correct'] for row in selected),
+                    frames_with_correct_masks=sum(row['masks_correct'] is True for row in selected),
+                    frames_with_correct_counts=sum(row['count_correct'] is True for row in selected),
+                    unmeasured_frames=sum(row['count_correct'] is None for row in selected),
                     measured_frames=len(selected))
         summary = dict(model=name, status=model['status'], measured_frames=len(elapsed), evaluated_frames=len(results),
                        timing=distribution(elapsed), instance_metrics=totals if results else None, products=products,
                        missed_instances=[dict(frame_id=row['frame_id'], **obj) for row in results for obj in row['missed']],
+                       excluded_gt=[dict(frame_id=row['frame_id'], **obj) for row in results for obj in row['excluded_gt']],
                        backend=model.get('backend'), error=model.get('error'))
         reports.append(summary)
-        model_folder = output / name
+        model_folder = result_directory(output, name, config)
         model_folder.mkdir(exist_ok=True)
-        write_json(model_folder / 'summary.json', summary)
+        write_json(model_folder / ('model_summary.json' if model_folder == output else 'summary.json'), summary)
         for filename, rows in (('timings.csv', timing_rows), ('frames.csv', metrics), ('products.csv', item_rows)):
             write_csv(model_folder / filename, [row for row in rows if row['model'] == name])
         model_rows.append(dict(model=name, status=model['status'], measured_frames=len(elapsed),
@@ -365,11 +405,29 @@ def run(args, output_prepared=False):
         mask_nms_iou=args.mask_nms_iou, iou_threshold=args.iou_threshold,
         prompts={product: row['sam3_prompts'] for product, row in manifest['products'].items()},
         protocol='Native SAM3 text; FastSAM internal CLIP; SAM2 + same CLIP. No DINOv3 or category ROI.')
+    hierarchical = getattr(args, 'hierarchical', False)
+    if hierarchical:
+        from hierarchical import category_catalog
+        categories = category_catalog(args.categories)
+        known = {row['label'] for row in categories['categories']}
+        if any(row.get('category') not in known for row in manifest['products'].values()):
+            raise ValueError('Every selected product must have a known upper category')
+        write_json(args.output / 'categories.json', categories)
+        config.update(mode='hierarchical', tcp_to_camera_mm=manifest['tcp_to_camera_mm'],
+            **{key: getattr(args, key) for key in ('robot_namespace', 'motion_timeout', 'pose_tolerance_deg',
+                'settle', 'interval', 'frame_timeout', 'dino_size', 'coarse_clip_model', 'coarse_sim',
+                'coarse_min_score', 'coarse_margin', 'minimum_depth')})
+        config['protocol'] = ('Model-specific upper proposals -> common DINOv3/CLIP -> independent category approach; '
+                              'native SAM3 / FastSAM internal CLIP / SAM2+CLIP lower detection within the 3D region')
     write_json(args.output / 'settings.json', config)
     for name in args.models:
         # Each process releases all accelerator memory before the next model is loaded.
-        subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '_infer',
+        process = subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()),
+                        '_hier_model' if hierarchical else '_infer',
                         '--output', str(args.output), '--model', name], check=False)
+        if hierarchical and process.returncode != 0:
+            summarize(args.output)
+            raise RuntimeError(f'Hierarchical worker failed for {name}; further approaches stopped')
     return summarize(args.output)
 
 
@@ -377,14 +435,14 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = p.add_subparsers(dest='command', required=True)
     session_id = datetime.now(ZoneInfo('Asia/Seoul')).strftime('%Y%m%dT%H%M%S_%f')
-    for command in ('live', 'capture', 'annotate', 'run', 'evaluate', '_infer'):
+    for command in ('live', 'capture', 'annotate', 'run', 'evaluate', '_infer', '_hier_model'):
         sub = commands.add_parser(command)
         if command in ('live', 'capture', 'annotate', 'run'):
             sub.add_argument('--dataset', type=Path, default=None if command == 'live' else HERE / 'data/scan')
         if command == 'annotate':
             sub.add_argument('--output', type=Path, help='Use the dataset recorded in this benchmark output')
-        if command in ('live', 'run', 'evaluate', '_infer'):
-            sub.add_argument('--output', type=Path, required=command in ('evaluate', '_infer'),
+        if command in ('live', 'run', 'evaluate', '_infer', '_hier_model'):
+            sub.add_argument('--output', type=Path, required=command in ('evaluate', '_infer', '_hier_model'),
                 default=HERE / 'data' / session_id)
         if command in ('live', 'capture', 'run'):
             sub.add_argument('--steps', type=int, choices=range(1, 21), default=20)
@@ -401,6 +459,15 @@ def parser():
             sub.add_argument('--settle', type=float, default=1.)
             sub.add_argument('--interval', type=float, default=.25)
             sub.add_argument('--frame-timeout', type=float, default=15.)
+        if command == 'live':
+            sub.add_argument('--hierarchical', action='store_true', help='Per-model upper detection and physical category approaches')
+            sub.add_argument('--categories', type=Path, default=ROOT / 'resource/upper_categories.json')
+            sub.add_argument('--dino-size', type=int, default=224)
+            sub.add_argument('--coarse-clip-model', default='ViT-B/32')
+            sub.add_argument('--coarse-sim', type=float, default=.5)
+            sub.add_argument('--coarse-min-score', type=float, default=.20)
+            sub.add_argument('--coarse-margin', type=float, default=.025)
+            sub.add_argument('--minimum-depth', type=float, default=.20)
         if command in ('live', 'run'):
             sub.add_argument('--models', nargs='+', choices=MODELS, default=list(MODELS))
             sub.add_argument('--device', choices=('auto', 'cuda', 'cpu', 'mps'), default='auto')
@@ -415,7 +482,7 @@ def parser():
             sub.add_argument('--max-mask-area', type=float, default=.8)
             sub.add_argument('--mask-nms-iou', type=float, default=.5)
             sub.add_argument('--iou-threshold', type=float, default=.5)
-        elif command == '_infer':
+        elif command in ('_infer', '_hier_model'):
             sub.add_argument('--model', choices=MODELS, required=True)
     return p
 
@@ -426,7 +493,7 @@ def main():
     if not argv or (argv[0].startswith('-') and argv[0] not in ('-h', '--help')):
         argv = ['live', *argv]
     args = p.parse_args(argv)
-    for key in ('dataset', 'output', 'products', 'sam3_checkpoint'):
+    for key in ('dataset', 'output', 'products', 'sam3_checkpoint', 'categories'):
         if getattr(args, key, None) is not None:
             setattr(args, key, getattr(args, key).expanduser().resolve())
     if args.command == 'live' and args.dataset is None:
@@ -443,13 +510,23 @@ def main():
                 not 0 <= args.sam3_confidence <= 1 or not 0 < args.mask_nms_iou <= 1 or
                 not 0 < args.iou_threshold <= 1 or not 0 <= args.min_mask_area < args.max_mask_area <= 1):
             p.error('Invalid model, threshold, mask-area or warmup setting')
+    if getattr(args, 'hierarchical', False):
+        if (args.dino_size <= 0 or args.dino_size % 16 or
+                not -1 <= args.coarse_sim <= 1 or not -1 <= args.coarse_min_score <= 1 or
+                not 0 <= args.coarse_margin <= 2 or not np.isfinite(args.minimum_depth) or args.minimum_depth < 0):
+            p.error('Invalid hierarchical DINO/CLIP/depth setting')
     if args.command == 'live':
         return 0 if capture(args, run_models=True) else 1
     elif args.command == 'capture':
         capture(args)
     elif args.command == 'annotate':
         if args.output is not None:
-            args.dataset = dataset_directory(args.output, json.loads((args.output / 'settings.json').read_text()))
+            config = json.loads((args.output / 'settings.json').read_text())
+            if config.get('mode') == 'hierarchical' and not config.get('evaluation_stage'):
+                from hierarchical import annotate_session
+                annotate_session(args.output)
+                return 0
+            args.dataset = dataset_directory(args.output, config)
         annotate(args.dataset)
     elif args.command == 'run':
         return 0 if run(args) else 1
@@ -457,6 +534,9 @@ def main():
         return 0 if summarize(args.output, require_truth=True) else 1
     elif args.command == '_infer':
         return 0 if infer_worker(args.output, args.model) else 1
+    elif args.command == '_hier_model':
+        from hierarchical import model_worker
+        return 0 if model_worker(args.output, args.model) else 1
     return 0
 
 

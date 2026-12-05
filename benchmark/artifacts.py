@@ -24,10 +24,14 @@ def dataset_reference(dataset, output):
         return str(Path(dataset).resolve())
 
 
+def model_directory(output, model, config):
+    return Path(output) if config.get('model_subdirectory') is False else Path(output) / model
+
+
 def step_directory(output, model, frame, step, config):
     # 이전 results/<model>/<frame_id> 형식의 데이터도 그대로 재평가할 수 있습니다.
     name = f'step_{step:03d}' if config.get('layout') == LAYOUT else frame['id']
-    return Path(output) / model / name
+    return model_directory(output, model, config) / name
 
 
 def save_step(destination, rgb, masks, product_ids, scores, frame, model, step, products, source_rgb):

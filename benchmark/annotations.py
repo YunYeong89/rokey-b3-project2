@@ -110,7 +110,7 @@ def annotate(dataset):
                 cv2.imshow(window, np.vstack([view, hud]))
                 key = cv2.waitKey(30) & 0xff
                 if cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1 or key in (ord('q'), 27):
-                    return
+                    return False
                 if key in (ord('n'), ord('p')):
                     selected = (selected + (1 if key == ord('n') else -1)) % len(products)
                 elif key in (8, 127) and vertices:
@@ -149,3 +149,4 @@ def annotate(dataset):
                     break
     finally:
         cv2.destroyAllWindows()
+    return True
