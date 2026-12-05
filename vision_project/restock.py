@@ -17,7 +17,7 @@ worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진�
    정합 실패면 pick처럼 마스크 점군 상자, box_object: 스팸) -> 정합 점군 중심을
    위에서 수직으로, 패드는 중심보다 10 mm 깊게, 정합 단면 폭 - 15 mm까지 닫아 잡음 (손가락 끝 z >= 테이블 + 2 mm) ->
    들어 올림 -> HOME_J -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 25 mm 높이로 -y 진입, 17.5 mm
-   천천히 내려 판 위 7.5 mm에서 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
+   내려 판 위 7.5 mm에서 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
 """
 from collections import Counter
 import json
@@ -631,10 +631,10 @@ class RestockTask:
         self.move_tcp(hover, speed=.5)
         down = hover.copy()
         down[2, 3] -= HOVER/2+RAISE  # 더 올린 RAISE만큼 더 내려, 판 위 HOVER/2에서 놓음 (힘 감지 없음)
-        self.move_tcp(down, speed=.3)
+        self.move_tcp(down)
         self.grip(width*1000, hold=False)
         down[1, 3] += INSERT
-        self.move_tcp(down, speed=.5)
+        self.move_tcp(down)
         if pid in task['lanes']:
             task['lanes'][pid] = occupy(task['lanes'][pid], slot, size)
         else:  # 빈자리에 놓은 것: 다음 빈자리 탐색에서 막힌 곳

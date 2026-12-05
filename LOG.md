@@ -717,3 +717,4 @@ ros2 run vision_project pick --instruction "Spam can" --headless
   - The move to 12 cm in front of the slot and the horizontal insert are 1 cm higher (`RAISE`): product bottom 25 mm above the planned board height (was 15 mm).
   - The slow straight descent is 1 cm longer (17.5 mm), so the release height is unchanged at 7.5 mm above the board.
   - Not run on the robot.
+- Restock release descent and back-out at the normal straight-move speed (user: too slow). They were 0.3x and 0.5x; now 1.0x, the same as the other `move_tcp` lines. The horizontal insert stays at 0.5x. Not run on the robot.
