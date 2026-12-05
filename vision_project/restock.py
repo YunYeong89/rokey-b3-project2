@@ -31,6 +31,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 RESTOCK = ('cola', 'pepsi', 'pepero', 'cup_ramen', 'spam_can')  # 실기 진열 대상 (스팸: 메쉬 없음 -> 마스크 점군 상자)
+FLIP_UP = ('spam_can',)  # 휴리스틱: 실기에서 늘 위아래가 뒤집혀 진열되는 상품 -> 위(z)를 반대로 잡음 (앞면 · 카메라 위는 그대로)
 SHELF_DEPTH = .30     # m, 실측 가판대 깊이 (앞면에서 -y로)
 TABLE_CUT = .005      # m, 테이블 위 상품 점 = base z > 5 mm (테이블 면 점 제외)
 FINGER_MARGIN = .002  # m, 손가락(패드) 끝 z 하한 = 테이블 윗면(base z=0) + 2 mm (닫는 목표 폭에서)
@@ -833,6 +834,9 @@ class RestockTask:
             self.restock_images(f'noslot_{pid}', [pid], size)
             task['lanes'][pid] = None  # 같은 상품 줄이 찼음: 남은 같은 상품은 건너뜀
             return self.restock_skip(job, 'no free slot in front of the same product')
+        if pid in FLIP_UP:  # 앞(y)은 두고 위(z) · x를 반대로: 카메라 위 규칙이 집기를 180도 돌려 반대쪽 끝이 위로 서게 놓음
+            object_pose = object_pose.copy()
+            object_pose[:3, [0, 2]] *= -1
         pinch, width, close = top_grasp(model_points, object_pose[:3, 2])  # 상품 z에 수직으로 닫음
         # 위에서 잡기는 접근축 둘레 180도가 같은 집기: 카메라 쪽(집기 점 좌표계에서 접근축에 수직인 카메라 위치)이 상품 위
         # (표준 +z)를 향하는 쪽을 골라, 세워 넣을 때 카메라가 위에 오게 함 (손목이 뒤집힌 채 넣지 않음)
