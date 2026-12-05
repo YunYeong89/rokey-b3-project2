@@ -2,13 +2,20 @@
 """Capture up to 20 SCAN-pose RGB-D frames and compare four segmentation models.
 
 Source checkout, ROS Python environment (bringup/camera only; stop pickplace launch):
+  python benchmark/run.py
+  python benchmark/run.py --device cuda --steps 20
+Default/live: move to SCAN_J, capture, run all four models, save data, return HOME_J.
+Manual GT annotation and later F1 evaluation do not delay the robot's return:
+  python benchmark/run.py annotate --output benchmark/results/<run>
+  python benchmark/run.py evaluate --output benchmark/results/<run>
+Separate capture/offline commands remain available:
   python benchmark/run.py capture --move-scan --steps 20
   python benchmark/run.py annotate
   python benchmark/run.py run
 Inference can precede annotation; then score saved predictions without rerunning models:
   python benchmark/run.py evaluate --output benchmark/results/<run>
 
-capture: --move-scan is the only option that moves the robot. Otherwise verify SCAN_J.
+Standalone capture moves only with --move-scan. Offline run/annotate/evaluate never move the robot.
 Every model sees the exact same saved RGB and product prompts, without category ROI.
 Ground truth is human-confirmed visible-instance masks, never SAM3 predictions.
 Model loading/warmups, capture, GT scoring and image/JSON/CSV I/O are outside request timing.
@@ -78,18 +85,23 @@ def catalog(path, selected):
     return result
 
 
-def capture(args):
+def capture(args, run_models=False):
     import rclpy
     from rclpy.callback_groups import ReentrantCallbackGroup
     from vision_project.realsense import RosCamera
-    from vision_project.robot import ObservationRobot, SCAN_J, spin
+    from vision_project.robot import HOME_J, ObservationRobot, SCAN_J, spin
     products = catalog(args.products, args.product_ids)
     if args.dataset.exists():
         raise FileExistsError(f'Dataset already exists; choose a new --dataset: {args.dataset}')
+    if run_models and args.output.exists():
+        raise FileExistsError(f'Output already exists; choose a new --output: {args.output}')
     rclpy.init()
     node, camera, executor = rclpy.create_node('scan_benchmark_capture'), None, None
     manifest = dict(schema='vision_project_scan_benchmark_v1', created=stamp(),
                     stage='scan_pose_full_scene', products=products, scan_joints_deg=list(SCAN_J), frames=[])
+    robot, home_error, failed, result = None, None, False, False
+    session = dict(started=stamp(), dataset=str(args.dataset), home_attempted=False, home_reached=False,
+                   benchmark_success=False)
     try:
         executor = spin(node)
         robot = ObservationRobot(node, ReentrantCallbackGroup(), args.robot_namespace, args.motion_timeout,
@@ -127,14 +139,47 @@ def capture(args):
             write_json(args.dataset / 'manifest.json', manifest)
             print(f'Captured {frame_id} ({index}/{args.steps})', flush=True)
             after = exposure + max(1, int(args.interval * 1e9))
+        camera.close()
+        camera = None
+        print(f'Dataset saved: {args.dataset}', flush=True)
+        result = run(args) if run_models else True
+        session['benchmark_success'] = bool(result)
+    except BaseException as error:
+        failed = True
+        session['error'] = f'{type(error).__name__}: {error}'
+        raise
     finally:
+        if run_models and robot is not None:
+            session['home_attempted'] = True
+            try:
+                if failed:
+                    robot.stop_motion()
+                if robot.call('motion/check_motion', robot.srv.CheckMotion.Request()).status != 0:
+                    raise RuntimeError('Controller is still moving; HOME return was not started')
+                print('Returning to HOME_J after benchmark failure' if failed else
+                      'Benchmark data saved; returning to HOME_J', flush=True)
+                robot.move(HOME_J)
+                if np.max(np.abs(robot.joints() - HOME_J)) > args.pose_tolerance_deg:
+                    raise RuntimeError('Robot did not reach HOME_J')
+                session['home_reached'] = True
+                print('HOME_J reached', flush=True)
+            except Exception as error:
+                home_error = error
+                session['home_error'] = f'{type(error).__name__}: {error}'
+                print(f'HOME return failed: {session["home_error"]}', flush=True)
         if camera is not None:
             camera.close()
         if executor is not None:
             executor.shutdown(timeout_sec=2.)
         node.destroy_node()
         rclpy.try_shutdown()
-    print(f'Dataset saved: {args.dataset}. Confirm visible masks/counts with the annotate command.', flush=True)
+        if run_models:
+            session.update(finished=stamp(), captured_frames=len(manifest['frames']))
+            args.output.mkdir(parents=True, exist_ok=True)
+            write_json(args.output / 'robot_session.json', session)
+    if home_error is not None:
+        raise RuntimeError(f'Benchmark ended but HOME return failed: {home_error}') from home_error
+    return result
 
 
 def infer_worker(output, name):
@@ -319,26 +364,33 @@ def run(args):
 def parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = p.add_subparsers(dest='command', required=True)
-    for command in ('capture', 'annotate', 'run', 'evaluate', '_infer'):
+    session_id = datetime.now(ZoneInfo('Asia/Seoul')).strftime('%Y%m%dT%H%M%S_%f')
+    for command in ('live', 'capture', 'annotate', 'run', 'evaluate', '_infer'):
         sub = commands.add_parser(command)
-        if command in ('capture', 'annotate', 'run'):
-            sub.add_argument('--dataset', type=Path, default=HERE / 'data/scan')
-        if command in ('run', 'evaluate', '_infer'):
+        if command in ('live', 'capture', 'annotate', 'run'):
+            sub.add_argument('--dataset', type=Path,
+                default=HERE / 'data' / (f'scan_{session_id}' if command == 'live' else 'scan'))
+        if command == 'annotate':
+            sub.add_argument('--output', type=Path, help='Use the dataset recorded in this benchmark output')
+        if command in ('live', 'run', 'evaluate', '_infer'):
             sub.add_argument('--output', type=Path, required=command in ('evaluate', '_infer'),
-                default=HERE / 'results' / datetime.now(ZoneInfo('Asia/Seoul')).strftime('%Y%m%dT%H%M%S_%f'))
-        if command in ('capture', 'run'):
+                default=HERE / 'results' / session_id)
+        if command in ('live', 'capture', 'run'):
             sub.add_argument('--steps', type=int, choices=range(1, 21), default=20)
-        if command == 'capture':
+        if command in ('live', 'capture'):
             sub.add_argument('--products', type=Path, default=ROOT / 'resource/products.json')
             sub.add_argument('--product-ids', nargs='+')
-            sub.add_argument('--move-scan', action='store_true', help='Explicitly initialize tool/TCP and move to SCAN_J once')
+            if command == 'capture':
+                sub.add_argument('--move-scan', action='store_true', help='Explicitly initialize tool/TCP and move to SCAN_J once')
+            else:
+                sub.set_defaults(move_scan=True)
             sub.add_argument('--robot-namespace', default='/dsr01/dsr_controller2/')
             sub.add_argument('--motion-timeout', type=float, default=120.)
             sub.add_argument('--pose-tolerance-deg', type=float, default=1.)
             sub.add_argument('--settle', type=float, default=1.)
             sub.add_argument('--interval', type=float, default=.25)
             sub.add_argument('--frame-timeout', type=float, default=15.)
-        elif command == 'run':
+        if command in ('live', 'run'):
             sub.add_argument('--models', nargs='+', choices=MODELS, default=list(MODELS))
             sub.add_argument('--device', choices=('auto', 'cuda', 'cpu', 'mps'), default='auto')
             sub.add_argument('--warmup', type=int, default=1)
@@ -359,25 +411,34 @@ def parser():
 
 def main():
     p = parser()
-    args = p.parse_args()
+    argv = sys.argv[1:]
+    if not argv or (argv[0].startswith('-') and argv[0] not in ('-h', '--help')):
+        argv = ['live', *argv]
+    args = p.parse_args(argv)
     for key in ('dataset', 'output', 'products', 'sam3_checkpoint'):
         if getattr(args, key, None) is not None:
             setattr(args, key, getattr(args, key).expanduser().resolve())
-    if args.command == 'capture':
+    if args.command in ('capture', 'live'):
         if (not np.isfinite([args.motion_timeout, args.pose_tolerance_deg, args.frame_timeout,
                              args.interval, args.settle]).all() or
                 min(args.motion_timeout, args.pose_tolerance_deg, args.frame_timeout) <= 0 or
                 min(args.interval, args.settle) < 0):
             p.error('Timeouts/tolerance must be positive and capture intervals nonnegative')
-        capture(args)
-    elif args.command == 'annotate':
-        annotate(args.dataset)
-    elif args.command == 'run':
+    if args.command in ('run', 'live'):
         if (args.warmup < 0 or args.points_per_side < 1 or len(set(args.models)) != len(args.models) or
                 not 0 <= args.clip_margin <= 2 or not -1 <= args.clip_min_score <= 1 or
                 not 0 <= args.sam3_confidence <= 1 or not 0 < args.mask_nms_iou <= 1 or
                 not 0 < args.iou_threshold <= 1 or not 0 <= args.min_mask_area < args.max_mask_area <= 1):
             p.error('Invalid model, threshold, mask-area or warmup setting')
+    if args.command == 'live':
+        return 0 if capture(args, run_models=True) else 1
+    elif args.command == 'capture':
+        capture(args)
+    elif args.command == 'annotate':
+        if args.output is not None:
+            args.dataset = Path(json.loads((args.output / 'settings.json').read_text())['dataset']).resolve()
+        annotate(args.dataset)
+    elif args.command == 'run':
         return 0 if run(args) else 1
     elif args.command == 'evaluate':
         return 0 if summarize(args.output, require_truth=True) else 1
