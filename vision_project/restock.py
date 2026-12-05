@@ -18,8 +18,8 @@ worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진�
 3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: 테이블 자세 재촬영 -> 마스크 기반 FoundationPose 정합 (메쉬가 없거나
    정합 실패면 pick처럼 마스크 점군 상자, box_object: 스팸) -> 정합 점군 중심을
    위에서 수직으로, 패드는 중심보다 10 mm 깊게, 정합 단면 폭 - 15 mm까지 닫아 잡음 (손가락 끝 z >= 테이블 + 2 mm) ->
-   들어 올림 -> HOME_J -> SCAN_J -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 25 mm 높이로 -y 진입, 17.5 mm
-   내려 판 위 7.5 mm에서 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
+   들어 올림 -> HOME_J -> SCAN_J -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 25 mm 높이로 -y 진입, 20 mm
+   내려 판 위 5 mm에서 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
 """
 from collections import Counter
 import json
@@ -44,8 +44,9 @@ INSERT = .12          # m, 선반 앞에서 들어가기 전 거리 (+y)
 LIFT = .10            # m, 집은 뒤 위로 들어 올리는 높이
 VIEW_BACK = .05       # m, 테이블 검출 자세: HOME_J + 150 mm에서 base -x로
 VIEW_TILT = 10.       # deg, 테이블 검출 자세: 그리퍼를 +x 쪽으로 기울임 (TCP 둘레)
-HOVER = .015          # m, 놓는 기준 높이: 상품 바닥과 판 사이 (그 절반까지 천천히 내려 놓음)
-RAISE = .01           # m, 선반 앞 이동 · 수평 진입은 HOVER보다 이만큼 더 높게, 그만큼 더 내려 놓음
+HOVER = .015          # m, 수평 진입 기준 높이: 상품 바닥과 판 사이
+RAISE = .01           # m, 선반 앞 이동 · 수평 진입은 HOVER보다 이만큼 더 높게
+RELEASE_GAP = .005    # m, 놓는 높이: 잡은 관계로 계산한 상품 바닥이 판 위 5 mm가 될 때까지 내려 놓음
 PUSH_STEP = .01       # m, 앞 개체를 밀어 넣는 깊이 탐색 간격
 CLEARANCE = .02       # m, 빈자리에 놓을 때 양옆 물체와의 최소 간격
 
@@ -784,8 +785,8 @@ class RestockTask:
         self.robot.gate.set_phase('place', int(job.goal.order_id))
         self.move_tcp(outside, line=False)
         self.move_tcp(hover)  # 수평 진입
-        down = hover.copy()
-        down[2, 3] -= HOVER/2+RAISE  # 더 올린 RAISE만큼 더 내려, 판 위 HOVER/2에서 놓음 (힘 감지 없음)
+        down = release.copy()
+        down[2, 3] += RELEASE_GAP  # 상품 바닥이 판 위 5 mm가 될 때까지 내려 놓음 (힘 감지 없음)
         self.move_tcp(down, speed=2.)
         self.grip(width*1000, hold=False)
         down[1, 3] += INSERT
