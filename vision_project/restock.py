@@ -18,8 +18,8 @@ worker (HOME_J에서 시작·종료, 추론 스레드가 restock_step으로 진�
 3. 레이블마다 그 상품을 다 정리한 뒤 다음 레이블: 테이블 자세 재촬영 -> 마스크 기반 FoundationPose 정합 (메쉬가 없거나
    정합 실패면 pick처럼 마스크 점군 상자, box_object: 스팸) -> 정합 점군 중심을
    위에서 수직으로, 패드는 중심보다 10 mm 깊게, 정합 단면 폭 - 15 mm까지 닫아 잡음 (손가락 끝 z >= 테이블 + 2 mm) ->
-   들어 올림 -> HOME_J -> SCAN_J -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 25 mm 높이로 -y 진입, 20 mm
-   내려 판 위 5 mm에서 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
+   들어 올림 -> HOME_J -> SCAN_J -> 같은 상품 앞 빈자리(또는 판 위 빈자리)에 세워 넣음 (손 수평, 판 위 25 mm 높이로 -y 진입, 판 위 5 mm까지
+   빠르게, 그 아래는 공구 외력을 보며 이어서 내려 닿으면 멈추고 놓음) -> 빠짐. 물체는 모두 눕혀 둔 상태라고 가정합니다.
 """
 from collections import Counter
 import json
@@ -46,7 +46,9 @@ VIEW_BACK = .05       # m, 테이블 검출 자세: HOME_J + 150 mm에서 base -
 VIEW_TILT = 10.       # deg, 테이블 검출 자세: 그리퍼를 +x 쪽으로 기울임 (TCP 둘레)
 HOVER = .015          # m, 수평 진입 기준 높이: 상품 바닥과 판 사이
 RAISE = .01           # m, 선반 앞 이동 · 수평 진입은 HOVER보다 이만큼 더 높게
-RELEASE_GAP = .005    # m, 놓는 높이: 잡은 관계로 계산한 상품 바닥이 판 위 5 mm가 될 때까지 내려 놓음
+CONTACT_ABOVE = .005  # m, 계산한 판 높이 위 이만큼까지는 빠르게 내리고, 그 아래는 힘을 보며 이어서 내림
+PRESS = .008          # m, 닿음이 감지되지 않을 때 계산한 판 높이보다 더 내려가는 한도
+CONTACT_FORCE = 3.    # N, 공구 외력 z가 내리기 직전 대비 이만큼 두 번 연속 바뀌면 판에 닿았다고 보고 멈춤
 PUSH_STEP = .01       # m, 앞 개체를 밀어 넣는 깊이 탐색 간격
 CLEARANCE = .02       # m, 빈자리에 놓을 때 양옆 물체와의 최소 간격
 
@@ -565,6 +567,44 @@ class RestockTask:
             raise RuntimeError(f'No straight joint path to TCP {np.round(pinch[:3, 3]*1000, 1).tolist()} mm')
         self.robot.move_path(path, speed)
 
+    def lower_until_contact(self, contact):
+        """contact(상품 바닥이 계산한 판 높이에 닿는 집기 자세) CONTACT_ABOVE 위까지 2배 속도로 내린 뒤, contact보다 PRESS 아래까지
+        0.5배 속도로 멈추지 않고 내리면서 공구 외력 z(aux_control/get_tool_force, base)를 계속 읽어, 내리기 직전 대비
+        CONTACT_FORCE 넘게 두 번 연속 바뀌면 그 자리에서 정지 -> 멈춘 높이의 집기 자세 (계획한 자세, z만 실측)."""
+        request = self.robot.srv.GetToolForce.Request(ref=0)
+
+        def force_z():
+            return float(self.robot.call('aux_control/get_tool_force', request).tool_force[2])
+        start, bottom = contact.copy(), contact.copy()
+        start[2, 3] += CONTACT_ABOVE
+        bottom[2, 3] -= PRESS
+        self.move_tcp(start, speed=2.)
+        path = self.line_path(bottom)
+        if path is None:
+            raise RuntimeError(f'No straight joint path to TCP {np.round(bottom[:3, 3]*1000, 1).tolist()} mm')
+        baseline = float(np.mean([force_z() for _ in range(3)]))
+        future, hits, change = self.robot.start_spline(path, .5), 0, 0.
+        while not future.done():
+            change = force_z()-baseline
+            hits = hits+1 if abs(change) >= CONTACT_FORCE else 0
+            if hits >= 2:
+                self.robot.stop_motion()
+                break
+            time.sleep(.01)
+        deadline = time.monotonic()+10.
+        while not future.done() and time.monotonic() < deadline:
+            time.sleep(.01)
+        try:
+            self.robot.finish_spline(future)
+        except RuntimeError:  # 닿아서 멈춘 경우: 관절 목표 전에 섰다는 오류는 정상
+            if hits < 2:
+                raise
+        stopped = contact.copy()
+        stopped[2, 3] = self.engine.tf.base_tcp(np.radians(self.robot.joints()))[2, 3]
+        print(f'Restock release: bottom {(stopped[2, 3]-contact[2, 3])*1000:+.0f} mm from the planned board height, '
+              f'tool force z change {change:+.1f} N ({"contact" if hits >= 2 else "no contact"})', flush=True)
+        return stopped
+
     def line_path(self, pinch):
         """지금 관절에서 pinch까지 모델 IK 5 mm 간격 직선 관절 경로 (rad), 한 걸음 0.3 rad 넘거나 수렴하지 않으면 None."""
         from vision_project.robot import solve_ik
@@ -785,9 +825,7 @@ class RestockTask:
         self.robot.gate.set_phase('place', int(job.goal.order_id))
         self.move_tcp(outside, line=False)
         self.move_tcp(hover)  # 수평 진입
-        down = release.copy()
-        down[2, 3] += RELEASE_GAP  # 상품 바닥이 판 위 5 mm가 될 때까지 내려 놓음 (힘 감지 없음)
-        self.move_tcp(down, speed=2.)
+        down = self.lower_until_contact(release)  # 힘을 보며 내려 판에 닿으면 멈추고 놓음
         self.grip(width*1000, hold=False)
         down[1, 3] += INSERT
         self.move_tcp(down)

@@ -748,3 +748,10 @@ ros2 run vision_project pick --instruction "Spam can" --headless
 - Restock opening margin 10 -> 15 mm (user): the gripper opens to the pad-band section width + 15 mm (`OPEN_EXTRA`), and to `GRIPPER_MAX` (110 mm) when that is wider. This holds for the table grasp, the shelf front grasp (make room) and the release. The closing width (section − 15 mm) and the depth are unchanged. Not run on the robot.
 - Restock carry route (user): after the grasp and lift, the arm goes HOME_J -> SCAN_J (joint moves), then to 12 cm in front of the slot. The make-room push still goes from the table view straight to the front of the shelf copy. Not run on the robot.
 - Restock release height (user): instead of half the hover height, the hand goes down until the product bottom (from the grasp relation) is 5 mm above the planned board height (`RELEASE_GAP`). That is a 20 mm descent from the 25 mm insert height (`HOVER` + `RAISE`). Release was at 7.5 mm before. Not run on the robot.
+- Restock release back to force sensing, faster (user). `lower_until_contact` replaces the fixed 5 mm release height (`RELEASE_GAP` removed):
+  - Fast descent at 2x from the 25 mm insert height to 5 mm above the planned board height (`CONTACT_ABOVE`).
+  - Then one continuous 0.5x spline down to 8 mm below it (`PRESS`), started with `robot.start_spline`, instead of the old stop-and-go 1 mm steps at 0.2x.
+  - While it runs, it polls the controller's base-z tool force (`aux_control/get_tool_force`, client back in robot.py). It sends `move_stop` when the change from the pre-descent mean of 3 reads exceeds 3 N (`CONTACT_FORCE`) on two consecutive reads. The interruptible spline's "stopped before its joint target" error is expected after a contact stop.
+  - Then open and back out from the stopped height (planned pose, measured z).
+  - Logs `Restock release: bottom ... mm ..., tool force z change ... N (contact|no contact)`.
+  - Not run on the robot. The force reading during the slow motion is untested.
