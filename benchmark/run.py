@@ -28,6 +28,11 @@ SAM3.1 uses native text grounding. Add --hierarchical for per-model category app
   python benchmark/run.py --hierarchical --steps 20
 Upper stages then share DINOv3/CLIP; lower stages retain the above model-specific methods.
 Each visited category records up to --steps close-view frames, saved under <model>/fine/<category>.
+Grasp centroid comparison (common SAM3.1 masks; observation motion, no picking):
+  python benchmark/run.py grasp --steps 20
+  python benchmark/run.py evaluate --output benchmark/data/<run>
+Grasp mode approaches categories and individual products, records --steps fresh frames per target,
+then compares FoundationPose, OctMAE, DINO heatmap sections and the production depth fallback.
 """
 import argparse
 from collections import Counter
@@ -270,6 +275,9 @@ def distribution(values):
 
 def summarize(output, require_truth=False):
     config = json.loads((output / 'settings.json').read_text())
+    if config.get('mode') == 'grasp_centroid' and not config.get('evaluation_stage'):
+        from grasp_benchmark import summarize as summarize_grasps
+        return summarize_grasps(output)
     if config.get('mode') == 'hierarchical' and not config.get('evaluation_stage'):
         from hierarchical import summarize_session
         return summarize_session(output, require_truth)
@@ -419,7 +427,27 @@ def run(args, output_prepared=False):
                 'coarse_min_score', 'coarse_margin', 'minimum_depth')})
         config['protocol'] = ('Model-specific upper proposals -> common DINOv3/CLIP -> independent category approach; '
                               'native SAM3 / FastSAM internal CLIP / SAM2+CLIP lower detection within the 3D region')
+    if args.command == 'grasp':
+        from grasp_benchmark import METHODS, DEFINITIONS
+        from vision_project.model_loader import package_resource
+        policy = args.mesh_grasp_config or package_resource('mesh_grasp.json')
+        write_json(args.output / 'mesh_policy.json', json.loads(policy.read_text()))
+        config.update(mode='grasp_centroid', methods=list(METHODS), centroid_definitions=DEFINITIONS,
+                      mesh_grasp_config='mesh_policy.json', shelf_normal=args.shelf_normal)
+        config['protocol'] = ('Common SAM3.1 masks at category/product close views; paired model centroids against '
+                              'accepted FoundationPose frontal center. Observation only, no grasp execution.')
     write_json(args.output / 'settings.json', config)
+    if args.command == 'grasp':
+        from grasp_benchmark import METHODS
+        process = subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '_grasp_capture',
+                                  '--output', str(args.output)], check=False)
+        if process.returncode != 0:
+            summarize(args.output)
+            raise RuntimeError('Grasp capture failed; further observation motion stopped')
+        for method in METHODS:
+            subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '_grasp_infer',
+                            '--output', str(args.output), '--method', method], check=False)
+        return summarize(args.output)
     for name in args.models:
         # Each process releases all accelerator memory before the next model is loaded.
         process = subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()),
@@ -435,18 +463,18 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = p.add_subparsers(dest='command', required=True)
     session_id = datetime.now(ZoneInfo('Asia/Seoul')).strftime('%Y%m%dT%H%M%S_%f')
-    for command in ('live', 'capture', 'annotate', 'run', 'evaluate', '_infer', '_hier_model'):
+    for command in ('live', 'grasp', 'capture', 'annotate', 'run', 'evaluate', '_infer', '_hier_model', '_grasp_capture', '_grasp_infer'):
         sub = commands.add_parser(command)
-        if command in ('live', 'capture', 'annotate', 'run'):
-            sub.add_argument('--dataset', type=Path, default=None if command == 'live' else HERE / 'data/scan')
+        if command in ('live', 'grasp', 'capture', 'annotate', 'run'):
+            sub.add_argument('--dataset', type=Path, default=None if command in ('live', 'grasp') else HERE / 'data/scan')
         if command == 'annotate':
             sub.add_argument('--output', type=Path, help='Use the dataset recorded in this benchmark output')
-        if command in ('live', 'run', 'evaluate', '_infer', '_hier_model'):
-            sub.add_argument('--output', type=Path, required=command in ('evaluate', '_infer', '_hier_model'),
+        if command in ('live', 'grasp', 'run', 'evaluate', '_infer', '_hier_model', '_grasp_capture', '_grasp_infer'):
+            sub.add_argument('--output', type=Path, required=command in ('evaluate', '_infer', '_hier_model', '_grasp_capture', '_grasp_infer'),
                 default=HERE / 'data' / session_id)
-        if command in ('live', 'capture', 'run'):
+        if command in ('live', 'grasp', 'capture', 'run'):
             sub.add_argument('--steps', type=int, choices=range(1, 21), default=20)
-        if command in ('live', 'capture'):
+        if command in ('live', 'grasp', 'capture'):
             sub.add_argument('--products', type=Path, default=ROOT / 'resource/products.json')
             sub.add_argument('--product-ids', nargs='+')
             if command == 'capture':
@@ -459,7 +487,11 @@ def parser():
             sub.add_argument('--settle', type=float, default=1.)
             sub.add_argument('--interval', type=float, default=.25)
             sub.add_argument('--frame-timeout', type=float, default=15.)
-        if command == 'live':
+        if command == 'grasp':
+            sub.set_defaults(hierarchical=True, models=['sam3.1'])
+            sub.add_argument('--mesh-grasp-config', type=Path)
+            sub.add_argument('--shelf-normal', type=float, nargs=3, default=[0., 1., 0.])
+        if command in ('live', 'grasp'):
             sub.add_argument('--hierarchical', action='store_true', help='Per-model upper detection and physical category approaches')
             sub.add_argument('--categories', type=Path, default=ROOT / 'resource/upper_categories.json')
             sub.add_argument('--dino-size', type=int, default=224)
@@ -468,8 +500,9 @@ def parser():
             sub.add_argument('--coarse-min-score', type=float, default=.20)
             sub.add_argument('--coarse-margin', type=float, default=.025)
             sub.add_argument('--minimum-depth', type=float, default=.20)
-        if command in ('live', 'run'):
-            sub.add_argument('--models', nargs='+', choices=MODELS, default=list(MODELS))
+        if command in ('live', 'grasp', 'run'):
+            if command != 'grasp':
+                sub.add_argument('--models', nargs='+', choices=MODELS, default=list(MODELS))
             sub.add_argument('--device', choices=('auto', 'cuda', 'cpu', 'mps'), default='auto')
             sub.add_argument('--warmup', type=int, default=1)
             sub.add_argument('--sam3-checkpoint', type=Path)
@@ -484,6 +517,9 @@ def parser():
             sub.add_argument('--iou-threshold', type=float, default=.5)
         elif command in ('_infer', '_hier_model'):
             sub.add_argument('--model', choices=MODELS, required=True)
+        elif command == '_grasp_infer':
+            from grasp_benchmark import METHODS
+            sub.add_argument('--method', choices=METHODS, required=True)
     return p
 
 
@@ -493,18 +529,18 @@ def main():
     if not argv or (argv[0].startswith('-') and argv[0] not in ('-h', '--help')):
         argv = ['live', *argv]
     args = p.parse_args(argv)
-    for key in ('dataset', 'output', 'products', 'sam3_checkpoint', 'categories'):
+    for key in ('dataset', 'output', 'products', 'sam3_checkpoint', 'categories', 'mesh_grasp_config'):
         if getattr(args, key, None) is not None:
             setattr(args, key, getattr(args, key).expanduser().resolve())
-    if args.command == 'live' and args.dataset is None:
+    if args.command in ('live', 'grasp') and args.dataset is None:
         args.dataset = args.output / 'inputs'
-    if args.command in ('capture', 'live'):
+    if args.command in ('capture', 'live', 'grasp'):
         if (not np.isfinite([args.motion_timeout, args.pose_tolerance_deg, args.frame_timeout,
                              args.interval, args.settle]).all() or
                 min(args.motion_timeout, args.pose_tolerance_deg, args.frame_timeout) <= 0 or
                 min(args.interval, args.settle) < 0):
             p.error('Timeouts/tolerance must be positive and capture intervals nonnegative')
-    if args.command in ('run', 'live'):
+    if args.command in ('run', 'live', 'grasp'):
         if (args.warmup < 0 or args.points_per_side < 1 or len(set(args.models)) != len(args.models) or
                 not 0 <= args.clip_margin <= 2 or not -1 <= args.clip_min_score <= 1 or
                 not 0 <= args.sam3_confidence <= 1 or not 0 < args.mask_nms_iou <= 1 or
@@ -515,7 +551,10 @@ def main():
                 not -1 <= args.coarse_sim <= 1 or not -1 <= args.coarse_min_score <= 1 or
                 not 0 <= args.coarse_margin <= 2 or not np.isfinite(args.minimum_depth) or args.minimum_depth < 0):
             p.error('Invalid hierarchical DINO/CLIP/depth setting')
-    if args.command == 'live':
+    if args.command == 'grasp':
+        if not np.isfinite(args.shelf_normal).all() or np.linalg.norm(np.asarray(args.shelf_normal)[:2]) < 1e-6:
+            p.error('Shelf normal must have a finite nonzero horizontal component')
+    if args.command in ('live', 'grasp'):
         return 0 if capture(args, run_models=True) else 1
     elif args.command == 'capture':
         capture(args)
@@ -537,6 +576,12 @@ def main():
     elif args.command == '_hier_model':
         from hierarchical import model_worker
         return 0 if model_worker(args.output, args.model) else 1
+    elif args.command == '_grasp_capture':
+        from grasp_benchmark import capture_worker
+        return 0 if capture_worker(args.output) else 1
+    elif args.command == '_grasp_infer':
+        from grasp_benchmark import method_worker
+        return 0 if method_worker(args.output, args.method) else 1
     return 0
 
 
